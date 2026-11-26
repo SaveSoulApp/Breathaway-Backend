@@ -15,6 +15,7 @@ import {
   MockPrismaService,
   createPrismaMock,
 } from '@infrastructure/database/tests/mocks/prisma.mock';
+import { IdentityAlreadyClaimedException } from '@modules/identities/application/exceptions';
 import { IdentitiesService } from '@modules/identities/identities.service';
 import { InstagramService } from '@modules/instagram/instagram.service';
 import { MatchResolverService } from '@modules/match-resolver/match-resolver.service';
@@ -254,6 +255,39 @@ describe('IdentityWorkflowsService', () => {
         }),
       );
       expect(instagramService.sendDirectMessage).not.toHaveBeenCalled();
+    });
+
+    it('should notify user via push and DM when Instagram handle is already claimed by another account', async () => {
+      oneTimePasswordsService.verifyAndConsumeOtp.mockResolvedValue('user_123');
+      socialidentitiesService.verifyInstagramIdentity.mockResolvedValue({
+        username: 'taken_user',
+      } as unknown as SocialIdentityResponseDto);
+      identitiesService.getPendingInstagramHandle.mockResolvedValue(
+        'taken_user',
+      );
+      identitiesService.claimOrCreateIdentity.mockRejectedValue(
+        new IdentityAlreadyClaimedException(),
+      );
+
+      await service.handleInstagramOtpReceived(defaultData, defaultMessageId);
+
+      expect(contextualLogger.warn).toHaveBeenCalledWith(
+        'Instagram handle already verified by another account',
+        expect.objectContaining({
+          userId: 'user_123',
+          step: 'claim_identity_conflict',
+        }),
+      );
+      expect(instagramService.sendDirectMessage).toHaveBeenCalledWith(
+        'sender_1',
+        'The Instagram account @taken_user is already linked to another Breathaway account.',
+      );
+      expect(notificationsService.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userIds: ['user_123'],
+          title: 'Instagram Verification Failed',
+        }),
+      );
     });
 
     it('should not consume OTP if Instagram identity verification fails', async () => {

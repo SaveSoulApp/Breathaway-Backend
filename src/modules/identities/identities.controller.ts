@@ -74,6 +74,11 @@ export class IdentitiesController extends BaseController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Create a new identity' })
   @ApiResponse({ status: HttpStatus.CREATED, type: IdentityResponseDto })
+  @ApiResponse({
+    status: HttpStatus.CONFLICT,
+    description:
+      'Caller already has a verified Instagram identity (type: IDENTITY_ALREADY_VERIFIED), or non-Instagram identity already belongs to another user',
+  })
   @SerializeExpose(IdentityResponseDto)
   async create(
     @CurrentUserId() userId: string,

@@ -16,8 +16,9 @@ import { RedisService } from '@infrastructure/redis';
 import { PubSubPublisherService } from '@modules/pubsub/pubsub-publisher.service';
 
 import {
-  IdentityAlreadyExistsException,
   IdentityAlreadyClaimedException,
+  IdentityAlreadyExistsException,
+  IdentityAlreadyVerifiedException,
   IdentityNotFoundException,
 } from '../application/exceptions';
 import {
@@ -293,43 +294,59 @@ describe('IdentitiesService', () => {
       );
     });
 
-    it('should throw IdentityAlreadyExistsException if Instagram handle is already verified by someone', async () => {
+    it('should store pending Instagram handle in Redis even if handle is owned by another user (deferred check)', async () => {
       const instagramDto = {
         type: IdentityType.INSTAGRAM,
         publicValue: 'mohit_insta',
       };
+      prisma.identity.findFirst.mockResolvedValue(null);
       encryption.processPublicValue.mockResolvedValue(mockEncryptedData);
+      redisService.set.mockResolvedValue('OK');
+
+      const result = await service.create(mockUserId, instagramDto);
+
+      expect(prisma.identity.findFirst).toHaveBeenCalledTimes(1);
+      expect(prisma.identity.findFirst).toHaveBeenCalledWith({
+        where: {
+          userId: mockUserId,
+          type: IdentityType.INSTAGRAM,
+          isVerified: true,
+          deletedAt: null,
+        },
+      });
+      expect(redisService.set).toHaveBeenCalledWith(
+        `pending_identity:instagram:${mockUserId}`,
+        'mohit_insta',
+        'EX',
+        900,
+      );
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: `pending_${mockUserId}_instagram`,
+          type: IdentityType.INSTAGRAM,
+          isVerified: false,
+          userId: mockUserId,
+        }),
+      );
+    });
+
+    it('should throw IdentityAlreadyVerifiedException if caller already has a verified Instagram identity', async () => {
+      const instagramDto = {
+        type: IdentityType.INSTAGRAM,
+        publicValue: 'mohit_insta',
+      };
       prisma.identity.findFirst.mockResolvedValue({
         ...mockIdentityData,
         type: IdentityType.INSTAGRAM,
-        userId: 'other-user',
+        userId: mockUserId,
         isVerified: true,
       } as Identity);
 
-      await expect(service.create(mockUserId, instagramDto)).rejects.toThrow(
-        IdentityAlreadyExistsException,
-      );
-      expect(redisService.set).not.toHaveBeenCalled();
-    });
-
-    it('should throw IdentityAlreadyExistsException if caller already has a verified Instagram identity', async () => {
-      const instagramDto = {
-        type: IdentityType.INSTAGRAM,
-        publicValue: 'mohit_insta',
-      };
-      encryption.processPublicValue.mockResolvedValue(mockEncryptedData);
-      prisma.identity.findFirst
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({
-          ...mockIdentityData,
-          type: IdentityType.INSTAGRAM,
-          userId: mockUserId,
-          isVerified: true,
-        } as Identity);
-
-      await expect(service.create(mockUserId, instagramDto)).rejects.toThrow(
-        IdentityAlreadyExistsException,
-      );
+      const promise = service.create(mockUserId, instagramDto);
+      await expect(promise).rejects.toThrow(IdentityAlreadyVerifiedException);
+      await expect(promise).rejects.toMatchObject({
+        code: 'IDENTITY_ALREADY_VERIFIED',
+      });
       expect(redisService.set).not.toHaveBeenCalled();
     });
   });
