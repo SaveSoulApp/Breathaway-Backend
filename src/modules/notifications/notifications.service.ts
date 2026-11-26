@@ -301,17 +301,36 @@ export class NotificationsService extends BaseService {
     }
 
     const appUrl = (
-      this.configService.get<string>('APP_URL') ?? 'https://www.breathaway.app'
+      this.configService.get<string>('APP_URL') ?? 'https://breathaway.app/app'
     ).replace(/\/+$/, '');
     const logoUrl =
       this.configService.get<string>('EMAIL_LOGO_URL') ||
       'https://okrhhvapirxwelcqfbhi.supabase.co/storage/v1/object/public/public-assets/logo/breathaway-wordmark.png';
 
+    const rawPayload = dto.payload ?? {};
+    const emailPayload: Record<string, unknown> = { ...rawPayload };
+
+    if (
+      typeof emailPayload.chatUrl === 'string' &&
+      emailPayload.chatUrl.startsWith('/')
+    ) {
+      emailPayload.chatUrl = `${appUrl}${emailPayload.chatUrl}`;
+    }
+    if (
+      typeof emailPayload.ctaUrl === 'string' &&
+      emailPayload.ctaUrl.startsWith('/')
+    ) {
+      emailPayload.ctaUrl = `${appUrl}${emailPayload.ctaUrl}`;
+    } else if (!emailPayload.ctaUrl && typeof emailPayload.link === 'string') {
+      const link = emailPayload.link;
+      emailPayload.ctaUrl = link.startsWith('/') ? `${appUrl}${link}` : link;
+    }
+
     await this.emailService.send({
       emailType,
       userIds: emailEnabledUserIds,
       templateData: {
-        ...(dto.payload ?? {}),
+        ...emailPayload,
         appUrl,
         logoUrl,
         currentYear: DateUtil.now().getFullYear(),

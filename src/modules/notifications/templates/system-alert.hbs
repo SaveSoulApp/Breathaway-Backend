@@ -21,7 +21,7 @@
 
 {{#if ctaUrl}}
   <div style='text-align: center;'>
-    <a href='{{ctaUrl}}' class='email-btn'>{{#if
+    <a href='{{absoluteUrl ctaUrl appUrl}}' class='email-btn'>{{#if
         ctaLabel
       }}{{ctaLabel}}{{else}}Take Action →{{/if}}</a>
   </div>

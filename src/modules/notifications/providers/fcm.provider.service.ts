@@ -360,7 +360,7 @@ export class FcmProviderService
 
   private resolveBaseAppUrl(): string {
     return (
-      this.configService.get<string>('APP_URL') || 'https://www.breathaway.app'
+      this.configService.get<string>('APP_URL') || 'https://breathaway.app/app'
     ).replace(/\/+$/, '');
   }
 

@@ -273,16 +273,45 @@ export class EmailService extends BaseService implements OnModuleInit {
     contentTemplate: Handlebars.TemplateDelegate,
     data: Record<string, unknown>,
   ): Promise<void> {
-    const defaultData = {
-      appUrl:
-        this.configService?.get<string>('APP_URL') ||
-        'https://www.breathaway.app',
+    const rawAppUrl =
+      this.configService?.get<string>('APP_URL') ||
+      'https://breathaway.app/app';
+    const appUrl = rawAppUrl.replace(/\/+$/, '');
+    const defaultData: Record<string, unknown> = {
+      appUrl,
       logoUrl:
         this.configService?.get<string>('EMAIL_LOGO_URL') ||
         'https://okrhhvapirxwelcqfbhi.supabase.co/storage/v1/object/public/public-assets/logo/breathaway-wordmark.png',
       currentYear: new Date().getFullYear(),
     };
-    const mergedData = { ...defaultData, ...data };
+    const mergedData: Record<string, unknown> = { ...defaultData, ...data };
+
+    // Normalize relative URLs to absolute URLs for email clients
+    if (
+      typeof mergedData.chatUrl === 'string' &&
+      mergedData.chatUrl.startsWith('/')
+    ) {
+      mergedData.chatUrl = `${appUrl}${mergedData.chatUrl}`;
+    } else if (
+      !mergedData.chatUrl &&
+      typeof mergedData.matchId === 'string' &&
+      mergedData.matchId
+    ) {
+      mergedData.chatUrl = `${appUrl}/matches/${mergedData.matchId}`;
+    }
+    if (
+      typeof mergedData.ctaUrl === 'string' &&
+      mergedData.ctaUrl.startsWith('/')
+    ) {
+      mergedData.ctaUrl = `${appUrl}${mergedData.ctaUrl}`;
+    } else if (
+      !mergedData.ctaUrl &&
+      typeof mergedData.link === 'string' &&
+      mergedData.link.startsWith('/')
+    ) {
+      mergedData.ctaUrl = `${appUrl}${mergedData.link}`;
+    }
+
     const subject = Handlebars.compile(subjectTemplate)(mergedData);
     const contentHtml = contentTemplate(mergedData);
     const html = this.layoutTemplate({ ...mergedData, body: contentHtml });

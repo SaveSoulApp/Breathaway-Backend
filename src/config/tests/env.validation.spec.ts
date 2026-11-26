@@ -32,7 +32,7 @@ describe('envValidationSchema', () => {
       expect(value.PORT).toBe(3000);
       expect(value.DEPLOYMENT_ENV).toBe('gcp');
       expect(value.APP_NAME).toBe('BreathAway');
-      expect(value.APP_URL).toBe('https://www.breathaway.app');
+      expect(value.APP_URL).toBe('https://breathaway.app/app');
       expect(value.WEBPUSH_ICON_URL).toBeUndefined();
       expect(value.WEBPUSH_BADGE_URL).toBeUndefined();
       expect(value.EMAIL_LOGO_URL).toBeUndefined();

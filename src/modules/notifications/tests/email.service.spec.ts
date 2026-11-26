@@ -686,6 +686,17 @@ describe('EmailService', () => {
         'The stars aligned — you and\n  <strong>+918765432345</strong>\n  have both liked each other.',
       );
       expect(htmlWithoutName).not.toContain('someone');
+
+      // Case 3: Verify CTA resolves to absolute URL when appUrl is provided
+      const htmlWithAppUrl = compiled({
+        name: 'Alice',
+        matchName: 'Bob',
+        chatUrl: '/matches/01M8CBKDGQNASHVT2YB1MGDBK5',
+        appUrl: 'https://dev.breathaway.app/app/',
+      });
+      expect(htmlWithAppUrl).toContain(
+        "href='https://dev.breathaway.app/app/matches/01M8CBKDGQNASHVT2YB1MGDBK5'",
+      );
     });
   });
 
@@ -731,6 +742,21 @@ describe('EmailService', () => {
       );
       expect(Handlebars.helpers.pluralize(0, 'credit', 'credits')).toBe(
         'credits',
+      );
+      expect(
+        Handlebars.helpers.absoluteUrl(
+          '/matches/123',
+          'https://dev.breathaway.app/app/',
+        ),
+      ).toBe('https://dev.breathaway.app/app/matches/123');
+      expect(
+        Handlebars.helpers.absoluteUrl(
+          'https://custom.com/chat',
+          'https://dev.breathaway.app/app/',
+        ),
+      ).toBe('https://custom.com/chat');
+      expect(Handlebars.helpers.absoluteUrl('/matches/123', '')).toBe(
+        '/matches/123',
       );
     });
 

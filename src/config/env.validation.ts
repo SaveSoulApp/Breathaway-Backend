@@ -31,7 +31,7 @@ export const envValidationSchema = Joi.object({
     .valid('gcp', 'local', 'development', 'production')
     .default('gcp'),
   APP_NAME: Joi.string().default('BreathAway'),
-  APP_URL: Joi.string().uri().default('https://www.breathaway.app'),
+  APP_URL: Joi.string().uri().default('https://breathaway.app/app'),
   APP_VERSION: Joi.string().default('1.0.0'),
   MIN_APP_VERSION: Joi.string().default('1.0.0'),
   REQUIRED_PLATFORMS: Joi.string().default('["ios","android","web","postman"]'),

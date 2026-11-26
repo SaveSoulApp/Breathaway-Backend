@@ -29,6 +29,7 @@ fi
 
 # Application & Logging Defaults
 export APP_NAME="${APP_NAME:-BreathAway}"
+export APP_URL="${APP_URL:-https://breathaway.app/app}"
 export DEPLOYMENT_ENV="${DEPLOYMENT_ENV:-gcp}"
 export LOG_LEVEL="${LOG_LEVEL:-info}"
 export SHOULD_LOG_RESPONSE="${SHOULD_LOG_RESPONSE:-false}"

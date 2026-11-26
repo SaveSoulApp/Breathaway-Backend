@@ -44,7 +44,9 @@
 </div>
 
 <div style='text-align: center;'>
-  <a href='{{chatUrl}}' class='email-btn'>Say Hello{{#if matchName}}
+  <a href='{{absoluteUrl chatUrl appUrl}}' class='email-btn'>Say Hello{{#if
+      matchName
+    }}
       to
       {{matchName}}{{/if}}
     →</a>

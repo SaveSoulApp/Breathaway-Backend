@@ -9,6 +9,7 @@ import * as Handlebars from 'handlebars';
  * - `lte`: Less than or equal (a <= b)
  * - `eq`: Equality comparison (a === b or Number(a) === Number(b))
  * - `pluralize`: Pluralization helper (count === 1 ? singular : plural)
+ * - `absoluteUrl`: Converts relative URL path to absolute URL using app base URL
  */
 export function registerNotificationHandlebarsHelpers(): void {
   Handlebars.registerHelper(
@@ -36,6 +37,14 @@ export function registerNotificationHandlebarsHelpers(): void {
     (count: unknown, singular: string, plural: string) =>
       Number(count) === 1 ? singular : plural,
   );
+  Handlebars.registerHelper('absoluteUrl', (url: unknown, baseUrl: unknown) => {
+    if (typeof url !== 'string' || !url) return '';
+    if (url.startsWith('http://') || url.startsWith('https://')) return url;
+    const base = typeof baseUrl === 'string' ? baseUrl.replace(/\/+$/, '') : '';
+    if (!base) return url;
+    const path = url.startsWith('/') ? url : `/${url}`;
+    return `${base}${path}`;
+  });
 }
 
 // Ensure helpers are registered immediately upon module import

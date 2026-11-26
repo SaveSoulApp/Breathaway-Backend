@@ -10,6 +10,7 @@ export NODE_ENV='production'
 # Allowed Origins & Auth Issuers
 export CORS_ORIGINS='["https://breathaway.app","https://www.breathaway.app"]'
 export JWT_ISSUER='https://breathaway.app'
+export APP_URL='https://breathaway.app/app'
 
 # Google Cloud OIDC Audience (Internal Services)
 export GCP_OIDC_AUDIENCE='https://backend-service-at7g3x4m6q-el.a.run.app'
