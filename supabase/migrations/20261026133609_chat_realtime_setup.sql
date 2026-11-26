@@ -55,3 +55,21 @@ USING (
     )
   )
 );
+
+-- 6. Grant Table Privileges to Supabase Roles
+-- In PostgreSQL, table-level grants are evaluated before RLS policies.
+-- Even with BYPASSRLS, service_role requires table-level grants to execute PostgREST queries.
+--
+-- service_role: Used by NestJS backend (ChatsService) via SUPABASE_SERVICE_ROLE_KEY
+GRANT ALL ON TABLE public."ChatRoom" TO service_role;
+GRANT ALL ON TABLE public."Message" TO service_role;
+
+-- authenticated: Used by mobile/web clients for Supabase Realtime WebSocket subscriptions (governed by RLS)
+GRANT SELECT ON TABLE public."ChatRoom" TO authenticated;
+GRANT SELECT ON TABLE public."Message" TO authenticated;
+
+-- 7. Ensure future tables created by postgres in public schema inherit these grants automatically
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO authenticated;

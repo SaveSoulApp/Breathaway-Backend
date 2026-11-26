@@ -63,6 +63,8 @@ The following are **Supabase-specific** and live exclusively in [`supabase/migra
 - `ALTER PUBLICATION supabase_realtime ADD TABLE ...` — registers the tables with the logical replication stream.
 - `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` — ensures direct client access is locked down.
 - `CREATE POLICY ... FOR SELECT USING ((auth.jwt() ->> 'sub') = ...)` — restricts client read streams to rooms the user participates in.
+- `GRANT ALL ON TABLE ... TO service_role` & `GRANT SELECT ... TO authenticated` — grants required PostgreSQL table privileges to Supabase roles for backend operations (PostgREST) and client WebSocket subscriptions.
+- `ALTER DEFAULT PRIVILEGES ...` — guarantees any future tables created by `postgres` in the `public` schema automatically inherit required role permissions.
 
 ### API Composition (The Profile Bridge)
 
@@ -136,26 +138,47 @@ WHERE table_name IN ('ChatRoom', 'Message') AND column_name = 'id';
 
 ---
 
-### Step 2: Apply Supabase Realtime Publication & RLS
+### Step 2: Apply Supabase Realtime Publication, Table Grants & RLS
 
 Open the **Supabase Dashboard → SQL Editor** for the target environment and execute [`supabase/migrations/20261026133609_chat_realtime_setup.sql`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/supabase/migrations/20261026133609_chat_realtime_setup.sql):
 
 ```sql
--- 1. Wire both tables into Supabase Realtime
-ALTER PUBLICATION supabase_realtime ADD TABLE "ChatRoom";
-ALTER PUBLICATION supabase_realtime ADD TABLE "Message";
+-- 1. Ensure room-level encryption columns exist on ChatRoom (defensive check)
+ALTER TABLE public."ChatRoom"
+ADD COLUMN IF NOT EXISTS "wrappedRoomKey" TEXT,
+ADD COLUMN IF NOT EXISTS "roomKeyId" VARCHAR(64);
 
--- 2. Enable Row Level Security
+-- 2. Wire both tables into Supabase Realtime
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'ChatRoom'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public."ChatRoom";
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'Message'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public."Message";
+  END IF;
+END $$;
+
+-- 3. Enable Row Level Security (RLS)
 ALTER TABLE public."ChatRoom" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."Message" ENABLE ROW LEVEL SECURITY;
 
--- 3. Client RLS: Users can only READ chat rooms they participate in
+-- 4. Client RLS: Users can only READ chat rooms they participate in
+DROP POLICY IF EXISTS "Users can read their own chat rooms" ON public."ChatRoom";
 CREATE POLICY "Users can read their own chat rooms"
 ON public."ChatRoom"
 FOR SELECT
 USING ((auth.jwt() ->> 'sub') = "userOneId" OR (auth.jwt() ->> 'sub') = "userTwoId");
 
--- 4. Client RLS: Users can only READ messages in their chat rooms
+-- 5. Client RLS: Users can only READ messages in their chat rooms
+DROP POLICY IF EXISTS "Users can read messages in their chat rooms" ON public."Message";
 CREATE POLICY "Users can read messages in their chat rooms"
 ON public."Message"
 FOR SELECT
@@ -169,9 +192,30 @@ USING (
     )
   )
 );
+
+-- 6. Grant Table Privileges to Supabase Roles
+-- In PostgreSQL, table-level grants are evaluated before RLS policies.
+-- Even with BYPASSRLS, service_role requires table-level grants to execute PostgREST queries.
+--
+-- service_role: Used by NestJS backend (ChatsService) via SUPABASE_SERVICE_ROLE_KEY
+GRANT ALL ON TABLE public."ChatRoom" TO service_role;
+GRANT ALL ON TABLE public."Message" TO service_role;
+
+-- authenticated: Used by mobile/web clients for Supabase Realtime WebSocket subscriptions (governed by RLS)
+GRANT SELECT ON TABLE public."ChatRoom" TO authenticated;
+GRANT SELECT ON TABLE public."Message" TO authenticated;
+
+-- 7. Ensure future tables created by postgres in public schema inherit these grants automatically
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO authenticated;
 ```
 
 > [!IMPORTANT]
+> **Why Table Privileges are Mandatory**:
+> In PostgreSQL, table privileges (`GRANT SELECT, INSERT...`) are checked **before** evaluating Row Level Security. Because Prisma creates tables connecting as `postgres`, newly created tables belong exclusively to `postgres`. Even though `service_role` has PostgreSQL's `BYPASSRLS` attribute, `BYPASSRLS` only bypasses row policies—it does **not** bypass table-level grants. Without `GRANT ALL ... TO service_role`, backend calls via `@supabase/supabase-js` fail with error `42501 (permission denied for table ChatRoom)`.
+>
 > Client access is strictly `FOR SELECT`. Clients **never** write directly to Supabase via WebSockets or the Supabase client. All message sends, read receipts, and deletions MUST pass through the NestJS backend API (`POST /api/v1/chats/messages`).
 
 ---
@@ -392,7 +436,7 @@ Before opening chat features to real users in production, ensure this checklist 
 
 - [ ] **DDL Applied**: `prisma migrate deploy` executed on Cloud SQL production database.
 - [ ] **UUID Defaults Verified**: `ChatRoom.id` and `Message.id` have `DEFAULT gen_random_uuid()`.
-- [ ] **RLS & Publication Applied**: `supabase/migrations/20261026133609_chat_realtime_setup.sql` executed in production Supabase SQL Editor.
+- [ ] **RLS, Publication & Table Grants Applied**: `supabase/migrations/20261026133609_chat_realtime_setup.sql` executed in production Supabase SQL Editor.
 - [ ] **Publication Enabled**: `ChatRoom` and `Message` tables confirmed in `supabase_realtime` publication.
 - [ ] **Production Key Imported**: Production ES256 key imported into production Supabase JWT Signing Keys.
 - [ ] **Key Rotated**: Production key promoted to "Current" in Supabase Dashboard.
