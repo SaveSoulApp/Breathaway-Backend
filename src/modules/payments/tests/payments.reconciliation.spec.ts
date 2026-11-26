@@ -126,10 +126,10 @@ describe('PaymentsReconciliationService', () => {
       expect(result).toEqual({ total: 0, settled: 0, failed: 0, expired: 0 });
     });
 
-    it('should expire orders older than 30 minutes', async () => {
+    it('should expire orders older than 60 minutes when still PENDING at gateway', async () => {
       // Arrange
       const now = DateUtil.now();
-      const oldCreatedAt = DateUtil.dayjs(now).subtract(35, 'minute').toDate(); // 35 min ago
+      const oldCreatedAt = DateUtil.dayjs(now).subtract(65, 'minute').toDate(); // 65 min ago
 
       const staleOrder = {
         id: 'order_old_1',
@@ -145,17 +145,62 @@ describe('PaymentsReconciliationService', () => {
       (prisma.paymentOrder.findMany as jest.Mock).mockResolvedValue([
         staleOrder,
       ]);
+      razorpayGatewayMock.fetchOrderStatus.mockResolvedValue(
+        GatewayOrderStatus.PENDING,
+      );
       (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
 
       // Act
-      await service.reconcileStaleOrders();
+      const result = await service.reconcileStaleOrders();
 
       // Assert
+      expect(razorpayGatewayMock.fetchOrderStatus).toHaveBeenCalledWith(
+        'order_rzp_old',
+      );
       expect(prisma.paymentOrder.update).toHaveBeenCalledWith({
         where: { id: 'order_old_1', status: PaymentOrderStatus.PENDING },
         data: { status: PaymentOrderStatus.EXPIRED },
       });
-      expect(razorpayGatewayMock.fetchOrderStatus).not.toHaveBeenCalled();
+      expect(result).toEqual({ total: 1, settled: 0, failed: 0, expired: 1 });
+    });
+
+    it('should fulfil orders older than 60 minutes if gateway reports CAPTURED', async () => {
+      // Arrange
+      const now = DateUtil.now();
+      const oldCreatedAt = DateUtil.dayjs(now).subtract(65, 'minute').toDate();
+
+      const staleOrder = {
+        id: 'order_old_paid',
+        userId: 'user_1',
+        planId: 'plan_1',
+        amount: 49900,
+        currency: 'INR',
+        countryCode: 'IN',
+        gateway: PaymentGateway.RAZORPAY,
+        gatewayOrderId: 'order_rzp_old_paid',
+        status: PaymentOrderStatus.PENDING,
+        createdAt: oldCreatedAt,
+        plan: { id: 'plan_1', creditsGranted: 10, validityDays: 30 },
+      };
+
+      (prisma.paymentOrder.findMany as jest.Mock).mockResolvedValue([
+        staleOrder,
+      ]);
+      razorpayGatewayMock.fetchOrderStatus.mockResolvedValue(
+        GatewayOrderStatus.CAPTURED,
+      );
+      (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
+
+      // Act
+      const result = await service.reconcileStaleOrders();
+
+      // Assert
+      expect(razorpayGatewayMock.fetchOrderStatus).toHaveBeenCalledWith(
+        'order_rzp_old_paid',
+      );
+      expect(transactionsServiceMock.record).toHaveBeenCalled();
+      expect(creditsServiceMock.grantCredits).toHaveBeenCalled();
+      expect(result).toEqual({ total: 1, settled: 1, failed: 0, expired: 0 });
     });
 
     it('should fulfil captured orders between 15 and 30 minutes old', async () => {

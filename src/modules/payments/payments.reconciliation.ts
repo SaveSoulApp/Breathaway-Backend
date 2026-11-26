@@ -31,8 +31,8 @@ import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
 
 /** PENDING orders older than this are eligible for reconciliation. */
 const STALE_AFTER_MINUTES = 15;
-/** PENDING orders older than this are expired without a gateway check. */
-const EXPIRE_AFTER_MINUTES = 30;
+/** PENDING orders older than this (and still PENDING at the gateway) are expired. */
+const EXPIRE_AFTER_MINUTES = 60;
 
 /**
  * Reconciles stale PENDING payment orders by polling the gateway for their
@@ -81,7 +81,7 @@ export class PaymentsReconciliationService extends BaseService {
    *
    * - Captured → fulfil (mark PAID, grant credits, emit PAYMENT_COMPLETED_EVENT).
    * - Failed / cancelled → mark FAILED.
-   * - Still pending + older than 30 min → mark EXPIRED.
+   * - Still pending on gateway + older than 60 min → mark EXPIRED.
    *
    * Called by `MaintenanceController` via `POST /api/v1/internal/jobs/reconcile-payments`,
    * which is itself triggered by GCP Cloud Scheduler every 2 minutes.
@@ -141,21 +141,8 @@ export class PaymentsReconciliationService extends BaseService {
           continue;
         }
 
-        // Orders older than EXPIRE_AFTER_MINUTES are expired without polling.
-        const expireThreshold = DateUtil.dayjs(now)
-          .subtract(EXPIRE_AFTER_MINUTES, 'minute')
-          .toDate();
-
-        if (order.createdAt < expireThreshold) {
-          await this.prisma.paymentOrder.update({
-            where: { id: order.id, status: PaymentOrderStatus.PENDING },
-            data: { status: PaymentOrderStatus.EXPIRED },
-          });
-          expired++;
-          this.logger.log('Reconciliation: order expired', ctx);
-          continue;
-        }
-
+        // Always poll the gateway first so a paid order is never expired
+        // even if a cron tick was delayed past EXPIRE_AFTER_MINUTES.
         const gatewayStatus = await adapter.fetchOrderStatus(
           order.gatewayOrderId,
         );
@@ -179,8 +166,21 @@ export class PaymentsReconciliationService extends BaseService {
           });
           failed++;
           this.logger.log('Reconciliation: order marked FAILED', ctx);
+        } else {
+          const expireThreshold = DateUtil.dayjs(now)
+            .subtract(EXPIRE_AFTER_MINUTES, 'minute')
+            .toDate();
+
+          if (order.createdAt < expireThreshold) {
+            await this.prisma.paymentOrder.update({
+              where: { id: order.id, status: PaymentOrderStatus.PENDING },
+              data: { status: PaymentOrderStatus.EXPIRED },
+            });
+            expired++;
+            this.logger.log('Reconciliation: order expired', ctx);
+          }
+          // Otherwise still PENDING within expiry window — do nothing this tick.
         }
-        // PENDING = still waiting, do nothing this tick.
       } catch (error) {
         this.logger.error('Reconciliation: error processing order', {
           ...ctx,
