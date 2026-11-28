@@ -2,7 +2,6 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Notification, Prisma } from '@prisma/client';
 
-import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
@@ -300,21 +299,11 @@ export class NotificationsService extends BaseService {
       return;
     }
 
-    const appUrl = (
-      this.configService.get<string>('APP_URL') ?? 'https://www.breathaway.app'
-    ).replace(/\/+$/, '');
-    const logoUrl =
-      this.configService.get<string>('EMAIL_LOGO_URL') ||
-      'https://okrhhvapirxwelcqfbhi.supabase.co/storage/v1/object/public/public-assets/logo/breathaway-wordmark.png';
-
     await this.emailService.send({
       emailType,
       userIds: emailEnabledUserIds,
       templateData: {
         ...(dto.payload ?? {}),
-        appUrl,
-        logoUrl,
-        currentYear: DateUtil.now().getFullYear(),
       },
       recipientData: dto.recipientData,
     });

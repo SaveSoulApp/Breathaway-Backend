@@ -7,6 +7,7 @@ import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { AuditActionType } from '@modules/audit/dto';
+import { IdentityAlreadyClaimedException } from '@modules/identities/application/exceptions';
 import { IdentitiesService } from '@modules/identities/identities.service';
 import { InstagramService } from '@modules/instagram/instagram.service';
 import { ACTIVE_LIKE_FILTER } from '@modules/likes/likes.types';
@@ -160,9 +161,6 @@ export class IdentityWorkflowsService extends BaseService {
           }
         }
 
-        // Clear the pending intent now that it's matched/verified
-        await this.identitiesService.clearPendingInstagramHandle(userId);
-
         this.logger.debug(
           'Instagram identity found, claiming/linking identity',
           {
@@ -170,12 +168,66 @@ export class IdentityWorkflowsService extends BaseService {
             step: 'claim_identity',
           },
         );
-        await this.identitiesService.claimOrCreateIdentity(
-          IdentityType.INSTAGRAM,
-          username,
-          senderId,
-          userId,
-        );
+        try {
+          await this.identitiesService.claimOrCreateIdentity(
+            IdentityType.INSTAGRAM,
+            username,
+            senderId,
+            userId,
+          );
+          await this.identitiesService.clearPendingInstagramHandle(userId);
+        } catch (claimError) {
+          if (claimError instanceof IdentityAlreadyClaimedException) {
+            await this.identitiesService.clearPendingInstagramHandle(userId);
+            this.logger.warn(
+              'Instagram handle already verified by another account',
+              {
+                ...resolvedCtx,
+                step: 'claim_identity_conflict',
+              },
+            );
+
+            this.instagramService
+              .sendDirectMessage(
+                senderId,
+                `The Instagram account @${username} is already linked to another Breathaway account.`,
+              )
+              .catch((err) => {
+                this.logger.error(
+                  'Failed to send Instagram conflict reply DM',
+                  {
+                    ...resolvedCtx,
+                    step: 'send_instagram_conflict_reply',
+                    err: serializeError(err),
+                  },
+                );
+              });
+
+            this.notificationsService
+              .dispatch({
+                userIds: [userId],
+                channels: [NotificationChannel.PUSH],
+                title: 'Instagram Verification Failed',
+                body: `The Instagram account (@${username}) is already linked to another account.`,
+                type: NotificationType.SYSTEM_ALERT,
+                category: NotificationCategory.SECURITY,
+                priority: NotificationPriority.HIGH,
+              })
+              .catch((err) => {
+                this.logger.error(
+                  'Failed to dispatch identity conflict notification',
+                  {
+                    ...resolvedCtx,
+                    step: 'notify_conflict',
+                    err: serializeError(err),
+                  },
+                );
+              });
+
+            return;
+          }
+          throw claimError;
+        }
         this.logger.event(LOG_EVENT.INSTAGRAM_IDENTITY_LINKED, {
           ...resolvedCtx,
         });
@@ -201,7 +253,7 @@ export class IdentityWorkflowsService extends BaseService {
           .dispatch({
             userIds: [userId],
             channels: [NotificationChannel.PUSH],
-            title: 'Identity Claimed',
+            title: 'Instagram Connected',
             body: `Your Instagram identity (${username}) has been successfully linked to your account.`,
             type: NotificationType.SYSTEM_ALERT,
             category: NotificationCategory.SECURITY,

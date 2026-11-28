@@ -10,13 +10,14 @@ import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { EmailType } from '@modules/notifications/enums/email-type.enum';
 
+import { registerNotificationHandlebarsHelpers } from '../handlebars.helpers';
+import { NotificationRecipientResolverService } from '../recipient/notification-recipient-resolver.service';
 import {
   EMAIL_ADAPTER_TOKEN,
   EmailPayload,
   type IEmailAdapter,
 } from './adapters/email-adapter.interface';
 import { EMAIL_TEMPLATE_MAP } from './email-template.registry';
-import { NotificationRecipientResolverService } from '../recipient/notification-recipient-resolver.service';
 
 export interface SendEmailOptions {
   /** The type of email — drives template and subject selection */
@@ -272,16 +273,45 @@ export class EmailService extends BaseService implements OnModuleInit {
     contentTemplate: Handlebars.TemplateDelegate,
     data: Record<string, unknown>,
   ): Promise<void> {
-    const defaultData = {
-      appUrl:
-        this.configService?.get<string>('APP_URL') ||
-        'https://www.breathaway.app',
+    const rawAppUrl =
+      this.configService?.get<string>('APP_URL') ||
+      'https://breathaway.app/app';
+    const appUrl = rawAppUrl.replace(/\/+$/, '');
+    const defaultData: Record<string, unknown> = {
+      appUrl,
       logoUrl:
         this.configService?.get<string>('EMAIL_LOGO_URL') ||
         'https://okrhhvapirxwelcqfbhi.supabase.co/storage/v1/object/public/public-assets/logo/breathaway-wordmark.png',
       currentYear: new Date().getFullYear(),
     };
-    const mergedData = { ...defaultData, ...data };
+    const mergedData: Record<string, unknown> = { ...defaultData, ...data };
+
+    // Normalize relative URLs to absolute URLs for email clients
+    if (
+      typeof mergedData.chatUrl === 'string' &&
+      mergedData.chatUrl.startsWith('/')
+    ) {
+      mergedData.chatUrl = `${appUrl}${mergedData.chatUrl}`;
+    } else if (
+      !mergedData.chatUrl &&
+      typeof mergedData.matchId === 'string' &&
+      mergedData.matchId
+    ) {
+      mergedData.chatUrl = `${appUrl}/matches/${mergedData.matchId}`;
+    }
+    if (
+      typeof mergedData.ctaUrl === 'string' &&
+      mergedData.ctaUrl.startsWith('/')
+    ) {
+      mergedData.ctaUrl = `${appUrl}${mergedData.ctaUrl}`;
+    } else if (
+      !mergedData.ctaUrl &&
+      typeof mergedData.link === 'string' &&
+      mergedData.link.startsWith('/')
+    ) {
+      mergedData.ctaUrl = `${appUrl}${mergedData.link}`;
+    }
+
     const subject = Handlebars.compile(subjectTemplate)(mergedData);
     const contentHtml = contentTemplate(mergedData);
     const html = this.layoutTemplate({ ...mergedData, body: contentHtml });
@@ -312,23 +342,7 @@ export class EmailService extends BaseService implements OnModuleInit {
   }
 
   private registerHelpers(): void {
-    Handlebars.registerHelper(
-      'gt',
-      (a: unknown, b: unknown) => Number(a) > Number(b),
-    );
-    Handlebars.registerHelper(
-      'gte',
-      (a: unknown, b: unknown) => Number(a) >= Number(b),
-    );
-    Handlebars.registerHelper(
-      'lt',
-      (a: unknown, b: unknown) => Number(a) < Number(b),
-    );
-    Handlebars.registerHelper(
-      'lte',
-      (a: unknown, b: unknown) => Number(a) <= Number(b),
-    );
-    Handlebars.registerHelper('eq', (a: unknown, b: unknown) => a === b);
+    registerNotificationHandlebarsHelpers();
   }
 
   private registerPartials(): void {

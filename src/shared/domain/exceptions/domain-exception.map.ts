@@ -35,6 +35,7 @@ export const DOMAIN_EXCEPTION_HTTP_MAP: Record<string, HttpStatus> = {
   AdminUserNotFoundException: HttpStatus.NOT_FOUND,
   IdentityAlreadyExistsException: HttpStatus.CONFLICT,
   IdentityAlreadyClaimedException: HttpStatus.CONFLICT,
+  IdentityAlreadyVerifiedException: HttpStatus.CONFLICT,
   UnsupportedSecondaryIdentityException: HttpStatus.CONFLICT,
   IdentityAlreadyInUseException: HttpStatus.CONFLICT,
   UnsupportedUnlinkMethodException: HttpStatus.CONFLICT,

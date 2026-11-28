@@ -19,6 +19,7 @@ import { PubSubPublisherService } from '@modules/pubsub/pubsub-publisher.service
 import {
   IdentityAlreadyClaimedException,
   IdentityAlreadyExistsException,
+  IdentityAlreadyVerifiedException,
   IdentityNotFoundException,
 } from './application/exceptions';
 import {
@@ -169,26 +170,9 @@ export class IdentitiesService extends BaseService {
 
     // --- Ephemeral Instagram flow ---
     // For Instagram, we do NOT allocate a database row with userId until verified via DM OTP.
-    // This prevents unverified handles from squatting or hanging in PostgreSQL.
+    // This prevents unverified handles from squatting or hanging in PostgreSQL, and avoids
+    // leaking whether a handle is already owned by another user before DM ownership is proved.
     if (dto.type === IdentityType.INSTAGRAM) {
-      const publicValueData = await this.encryption.processPublicValue(
-        dto.publicValue,
-        dto.type,
-      );
-
-      // Check if this handle is already actively owned (verified) by another user
-      const existing = await this.prisma.identity.findFirst({
-        where: {
-          type: dto.type,
-          publicValueHash: publicValueData.publicValueHash,
-          deletedAt: null,
-        },
-      });
-
-      if (existing && this.isActivelyOwned(existing)) {
-        throw new IdentityAlreadyExistsException();
-      }
-
       // Check if caller already has a verified Instagram identity
       const userVerified = await this.prisma.identity.findFirst({
         where: {
@@ -200,8 +184,15 @@ export class IdentitiesService extends BaseService {
       });
 
       if (userVerified) {
-        throw new IdentityAlreadyExistsException();
+        throw new IdentityAlreadyVerifiedException(
+          'You already have a verified Instagram identity',
+        );
       }
+
+      const publicValueData = await this.encryption.processPublicValue(
+        dto.publicValue,
+        dto.type,
+      );
 
       await this.setPendingInstagramHandle(userId, dto.publicValue);
 

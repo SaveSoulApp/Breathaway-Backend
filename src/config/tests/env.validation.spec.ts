@@ -32,7 +32,7 @@ describe('envValidationSchema', () => {
       expect(value.PORT).toBe(3000);
       expect(value.DEPLOYMENT_ENV).toBe('gcp');
       expect(value.APP_NAME).toBe('BreathAway');
-      expect(value.APP_URL).toBe('https://www.breathaway.app');
+      expect(value.APP_URL).toBe('https://breathaway.app/app');
       expect(value.WEBPUSH_ICON_URL).toBeUndefined();
       expect(value.WEBPUSH_BADGE_URL).toBeUndefined();
       expect(value.EMAIL_LOGO_URL).toBeUndefined();
@@ -63,7 +63,7 @@ describe('envValidationSchema', () => {
       expect(value.REDIS_CONNECT_TIMEOUT_MS).toBe(5000);
       expect(value.REDIS_COMMAND_TIMEOUT_MS).toBe(3000);
       expect(value.IS_THROTTLING_ENABLED_VIA_REDIS).toBe(true);
-      expect(value.OTP_TTL).toBe(300);
+      expect(value.OTP_TTL).toBe(900);
       expect(value.OTP_RATE_LIMIT_TTL).toBe(120);
 
       // Domain expiration defaults

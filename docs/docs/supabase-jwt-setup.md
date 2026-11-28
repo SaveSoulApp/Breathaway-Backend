@@ -230,6 +230,20 @@ Since this is a fresh Supabase project, execute the chat Realtime publication an
        )
      )
    );
+
+   -- 6. Grant Table Privileges to Supabase Roles
+   -- In PostgreSQL, table-level grants are evaluated before RLS policies.
+   -- Even with BYPASSRLS, service_role requires table-level grants to execute PostgREST queries.
+   GRANT ALL ON TABLE public."ChatRoom" TO service_role;
+   GRANT ALL ON TABLE public."Message" TO service_role;
+
+   GRANT SELECT ON TABLE public."ChatRoom" TO authenticated;
+   GRANT SELECT ON TABLE public."Message" TO authenticated;
+
+   -- 7. Ensure future tables created by postgres in public schema inherit service_role grants automatically.
+   -- Do NOT grant default SELECT to authenticated; Realtime/client-readable tables must opt in explicitly with RLS.
+   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+   ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO service_role;
    ```
 
 ---

@@ -642,6 +642,62 @@ describe('EmailService', () => {
         "We'll anonymously let them know someone likes them",
       );
     });
+
+    it('should render new-match template cleanly with and without recipient name and with liked identity', () => {
+      const realFs = jest.requireActual('fs');
+      const realPath = jest.requireActual('path');
+      const HandlebarsActual = jest.requireActual('handlebars');
+      const templatesDir = realPath.resolve(__dirname, '../templates');
+      const templatePath = realPath.join(templatesDir, 'new-match.hbs');
+      const templateSource = realFs.readFileSync(templatePath, 'utf-8');
+      const compiled = HandlebarsActual.compile(templateSource);
+
+      const subjectTemplate = HandlebarsActual.compile(
+        EMAIL_TEMPLATE_MAP[EmailType.NEW_MATCH].subject,
+      );
+
+      // Case 1: Recipient has name, match is an Instagram handle
+      const htmlWithName = compiled({
+        name: 'Alice',
+        matchName: '@rahul.dravid',
+        chatUrl: '/matches/123',
+      });
+      const subjectWithName = subjectTemplate({ name: 'Alice' });
+
+      expect(subjectWithName).toBe("It's a Match, Alice! 💫");
+      expect(htmlWithName).toContain("You've got a match,\n    Alice! 💫");
+      expect(htmlWithName).toContain(
+        'The stars aligned — you and\n  <strong>@rahul.dravid</strong>\n  have both liked each other.',
+      );
+      expect(htmlWithName).not.toContain('someone');
+
+      // Case 2: Recipient has NO name, match is a Phone number
+      const htmlWithoutName = compiled({
+        name: '',
+        matchName: '+918765432345',
+        chatUrl: '/matches/123',
+      });
+      const subjectWithoutName = subjectTemplate({ name: '' });
+
+      expect(subjectWithoutName).toBe("It's a Match! 💫");
+      expect(htmlWithoutName).toContain("You've got a match! 💫");
+      expect(htmlWithoutName).not.toContain("You've got a match,");
+      expect(htmlWithoutName).toContain(
+        'The stars aligned — you and\n  <strong>+918765432345</strong>\n  have both liked each other.',
+      );
+      expect(htmlWithoutName).not.toContain('someone');
+
+      // Case 3: Verify CTA resolves to absolute URL when appUrl is provided
+      const htmlWithAppUrl = compiled({
+        name: 'Alice',
+        matchName: 'Bob',
+        chatUrl: '/matches/01M8CBKDGQNASHVT2YB1MGDBK5',
+        appUrl: 'https://dev.breathaway.app/app/',
+      });
+      expect(htmlWithAppUrl).toContain(
+        "href='https://dev.breathaway.app/app/matches/01M8CBKDGQNASHVT2YB1MGDBK5'",
+      );
+    });
   });
 
   describe('Handlebars helpers & template compilation', () => {
@@ -675,6 +731,37 @@ describe('EmailService', () => {
       expect(Handlebars.helpers.lte(5, 4)).toBe(false);
       expect(Handlebars.helpers.eq('same', 'same')).toBe(true);
       expect(Handlebars.helpers.eq('a', 'b')).toBe(false);
+      expect(Handlebars.helpers.eq(1, 1)).toBe(true);
+      expect(Handlebars.helpers.eq('1', 1)).toBe(true);
+      expect(Handlebars.helpers.eq(2, 1)).toBe(false);
+      expect(Handlebars.helpers.eq('', 0)).toBe(false);
+      expect(Handlebars.helpers.eq(null, 0)).toBe(false);
+      expect(Handlebars.helpers.eq(false, 0)).toBe(false);
+      expect(Handlebars.helpers.eq(0, 0)).toBe(true);
+      expect(Handlebars.helpers.pluralize(1, 'credit', 'credits')).toBe(
+        'credit',
+      );
+      expect(Handlebars.helpers.pluralize(2, 'credit', 'credits')).toBe(
+        'credits',
+      );
+      expect(Handlebars.helpers.pluralize(0, 'credit', 'credits')).toBe(
+        'credits',
+      );
+      expect(
+        Handlebars.helpers.absoluteUrl(
+          '/matches/123',
+          'https://dev.breathaway.app/app/',
+        ),
+      ).toBe('https://dev.breathaway.app/app/matches/123');
+      expect(
+        Handlebars.helpers.absoluteUrl(
+          'https://custom.com/chat',
+          'https://dev.breathaway.app/app/',
+        ),
+      ).toBe('https://custom.com/chat');
+      expect(Handlebars.helpers.absoluteUrl('/matches/123', '')).toBe(
+        '/matches/123',
+      );
     });
 
     it('should warn when partials directory does not exist and continue', () => {

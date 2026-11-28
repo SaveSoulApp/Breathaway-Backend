@@ -29,6 +29,7 @@ fi
 
 # Application & Logging Defaults
 export APP_NAME="${APP_NAME:-BreathAway}"
+export APP_URL="${APP_URL:-https://breathaway.app/app}"
 export DEPLOYMENT_ENV="${DEPLOYMENT_ENV:-gcp}"
 export LOG_LEVEL="${LOG_LEVEL:-info}"
 export SHOULD_LOG_RESPONSE="${SHOULD_LOG_RESPONSE:-false}"
@@ -45,7 +46,7 @@ export FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-${PROJECT_ID:-breathaway-deve
 export JWT_EXPIRES_IN="${JWT_EXPIRES_IN:-15m}"
 export JWT_REFRESH_EXPIRES_IN="${JWT_REFRESH_EXPIRES_IN:-14d}"
 export JWT_AUDIENCE="${JWT_AUDIENCE:-breathaway-mobile-app}"
-export OTP_TTL="${OTP_TTL:-300}"
+export OTP_TTL="${OTP_TTL:-900}"
 export OTP_RATE_LIMIT_TTL="${OTP_RATE_LIMIT_TTL:-120}"
 
 # Mail Provider Configuration

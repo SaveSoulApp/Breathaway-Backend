@@ -31,8 +31,12 @@ import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
 
 /** PENDING orders older than this are eligible for reconciliation. */
 const STALE_AFTER_MINUTES = 15;
-/** PENDING orders older than this are expired without a gateway check. */
-const EXPIRE_AFTER_MINUTES = 30;
+/** PENDING orders older than this (and still PENDING at the gateway) are expired. */
+const EXPIRE_AFTER_MINUTES = 60;
+/** Hard ceiling after which orders are expired even if gateway polling fails. */
+const HARD_EXPIRE_AFTER_MINUTES = 120;
+/** Maximum number of orders polled concurrently per reconciliation batch. */
+const RECONCILE_CONCURRENCY = 5;
 
 /**
  * Reconciles stale PENDING payment orders by polling the gateway for their
@@ -81,7 +85,7 @@ export class PaymentsReconciliationService extends BaseService {
    *
    * - Captured → fulfil (mark PAID, grant credits, emit PAYMENT_COMPLETED_EVENT).
    * - Failed / cancelled → mark FAILED.
-   * - Still pending + older than 30 min → mark EXPIRED.
+   * - Still pending on gateway + older than 60 min → mark EXPIRED.
    *
    * Called by `MaintenanceController` via `POST /api/v1/internal/jobs/reconcile-payments`,
    * which is itself triggered by GCP Cloud Scheduler every 2 minutes.
@@ -125,68 +129,100 @@ export class PaymentsReconciliationService extends BaseService {
     let failed = 0;
     let expired = 0;
 
-    for (const order of staleOrders) {
-      const ctx = {
-        orderId: order.id,
-        userId: order.userId,
-        gateway: order.gateway,
-        gatewayOrderId: order.gatewayOrderId,
-        step: 'reconcile_order',
-      };
+    const expireThreshold = DateUtil.dayjs(now)
+      .subtract(EXPIRE_AFTER_MINUTES, 'minute')
+      .toDate();
+    const hardExpireThreshold = DateUtil.dayjs(now)
+      .subtract(HARD_EXPIRE_AFTER_MINUTES, 'minute')
+      .toDate();
 
-      try {
-        const adapter = this.gatewayMap.get(order.gateway);
-        if (!adapter) {
-          this.logger.warn('Reconciliation: no adapter for gateway', ctx);
-          continue;
-        }
+    for (let i = 0; i < staleOrders.length; i += RECONCILE_CONCURRENCY) {
+      const batch = staleOrders.slice(i, i + RECONCILE_CONCURRENCY);
+      const outcomes = await Promise.all(
+        batch.map(async (order) => {
+          const ctx = {
+            orderId: order.id,
+            userId: order.userId,
+            gateway: order.gateway,
+            gatewayOrderId: order.gatewayOrderId,
+            step: 'reconcile_order',
+          };
 
-        // Orders older than EXPIRE_AFTER_MINUTES are expired without polling.
-        const expireThreshold = DateUtil.dayjs(now)
-          .subtract(EXPIRE_AFTER_MINUTES, 'minute')
-          .toDate();
+          try {
+            const adapter = this.gatewayMap.get(order.gateway);
+            if (!adapter) {
+              this.logger.warn('Reconciliation: no adapter for gateway', ctx);
+              return 'noop' as const;
+            }
 
-        if (order.createdAt < expireThreshold) {
-          await this.prisma.paymentOrder.update({
-            where: { id: order.id, status: PaymentOrderStatus.PENDING },
-            data: { status: PaymentOrderStatus.EXPIRED },
-          });
-          expired++;
-          this.logger.log('Reconciliation: order expired', ctx);
-          continue;
-        }
+            // Always poll the gateway first so a paid order is never expired
+            // even if a cron tick was delayed past EXPIRE_AFTER_MINUTES.
+            const gatewayStatus = await adapter.fetchOrderStatus(
+              order.gatewayOrderId,
+            );
 
-        const gatewayStatus = await adapter.fetchOrderStatus(
-          order.gatewayOrderId,
-        );
+            if (
+              gatewayStatus === GatewayOrderStatus.CAPTURED ||
+              gatewayStatus === GatewayOrderStatus.AUTHORIZED
+            ) {
+              await this.fulfilFromReconciliation(order, ctx);
+              return 'settled' as const;
+            } else if (
+              gatewayStatus === GatewayOrderStatus.FAILED ||
+              gatewayStatus === GatewayOrderStatus.CANCELLED
+            ) {
+              await this.prisma.paymentOrder.update({
+                where: { id: order.id, status: PaymentOrderStatus.PENDING },
+                data: { status: PaymentOrderStatus.FAILED },
+              });
+              this.logger.log('Reconciliation: order marked FAILED', ctx);
+              return 'failed' as const;
+            } else if (order.createdAt < expireThreshold) {
+              await this.prisma.paymentOrder.update({
+                where: { id: order.id, status: PaymentOrderStatus.PENDING },
+                data: { status: PaymentOrderStatus.EXPIRED },
+              });
+              this.logger.log('Reconciliation: order expired', ctx);
+              return 'expired' as const;
+            }
+            return 'noop' as const;
+          } catch (error) {
+            this.logger.error('Reconciliation: error processing order', {
+              ...ctx,
+              err: serializeError(error),
+            });
 
-        if (
-          gatewayStatus === GatewayOrderStatus.CAPTURED ||
-          gatewayStatus === GatewayOrderStatus.AUTHORIZED
-        ) {
-          // We don't have the payment id from the gateway poll alone.
-          // Use the gatewayOrderId as the gatewayTransactionId for deduplication.
-          // In practice, Razorpay returns full payment data when we call fetchPayments.
-          await this.fulfilFromReconciliation(order, ctx);
-          settled++;
-        } else if (
-          gatewayStatus === GatewayOrderStatus.FAILED ||
-          gatewayStatus === GatewayOrderStatus.CANCELLED
-        ) {
-          await this.prisma.paymentOrder.update({
-            where: { id: order.id, status: PaymentOrderStatus.PENDING },
-            data: { status: PaymentOrderStatus.FAILED },
-          });
-          failed++;
-          this.logger.log('Reconciliation: order marked FAILED', ctx);
-        }
-        // PENDING = still waiting, do nothing this tick.
-      } catch (error) {
-        this.logger.error('Reconciliation: error processing order', {
-          ...ctx,
-          err: serializeError(error),
-        });
-        // Do not rethrow — continue processing remaining orders.
+            if (order.createdAt < hardExpireThreshold) {
+              try {
+                await this.prisma.paymentOrder.update({
+                  where: { id: order.id, status: PaymentOrderStatus.PENDING },
+                  data: { status: PaymentOrderStatus.EXPIRED },
+                });
+                this.logger.warn(
+                  'Reconciliation: order hard-expired after gateway polling failure',
+                  ctx,
+                );
+                return 'expired' as const;
+              } catch (expireErr) {
+                this.logger.error(
+                  'Reconciliation: failed to hard-expire order',
+                  {
+                    ...ctx,
+                    err: serializeError(expireErr),
+                  },
+                );
+              }
+            }
+            // Do not rethrow — continue processing remaining orders.
+            return 'noop' as const;
+          }
+        }),
+      );
+
+      for (const outcome of outcomes) {
+        if (outcome === 'settled') settled++;
+        else if (outcome === 'failed') failed++;
+        else if (outcome === 'expired') expired++;
       }
     }
 

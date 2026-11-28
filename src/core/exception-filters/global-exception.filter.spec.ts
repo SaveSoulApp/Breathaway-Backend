@@ -2,6 +2,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ArgumentsHost } from '@nestjs/common';
 import { GlobalExceptionFilter } from './global-exception.filter';
 import { LoggerService } from '@core/logger';
+import { IdentityAlreadyVerifiedException } from '@modules/identities/application/exceptions';
 import { ProfileAlreadyExistsException } from '../../modules/profiles/application/exceptions/profile-already-exists.exception';
 
 function mockArgumentsHost(
@@ -129,6 +130,24 @@ describe('GlobalExceptionFilter', () => {
         expect.objectContaining({
           type: 'CONFLICT',
           status: 409,
+        }),
+      );
+    });
+
+    it('should use custom exception.code as problem+json type when provided', () => {
+      // Arrange
+      const exception = new IdentityAlreadyVerifiedException(
+        'You already have a verified Instagram identity',
+      );
+      // Act
+      filter.catch(exception, mockArgumentsHost(mockResponse));
+      // Assert
+      expect(mockResponse.status).toHaveBeenCalledWith(409);
+      expect(mockResponse.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'IDENTITY_ALREADY_VERIFIED',
+          status: 409,
+          detail: 'You already have a verified Instagram identity',
         }),
       );
     });

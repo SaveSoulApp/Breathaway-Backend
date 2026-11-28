@@ -158,7 +158,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       DOMAIN_EXCEPTION_HTTP_MAP[exception.name] ??
       HttpStatus.INTERNAL_SERVER_ERROR;
     const title = HttpStatus[status]?.replace(/_/g, ' ') ?? 'Error';
-    const type = title.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+    const type =
+      exception.code ?? title.toUpperCase().replace(/[^A-Z0-9]/g, '_');
 
     return { status, type, title, detail: exception.message };
   }

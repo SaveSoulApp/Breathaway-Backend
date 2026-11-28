@@ -101,9 +101,14 @@ source "${ENV_CONFIG_FILE}"
 : "${REGION:?Variable REGION is not set}"
 : "${WHATSAPP_PROVIDER:?Variable WHATSAPP_PROVIDER is not set}"
 : "${LITEAPP_WHATSAPP_URL:?Variable LITEAPP_WHATSAPP_URL is not set}"
+: "${APP_URL:?Variable APP_URL is not set}"
 
 if [[ ! "${LITEAPP_WHATSAPP_URL}" =~ ^https?:// ]]; then
     print_error "LITEAPP_WHATSAPP_URL must be a valid HTTP/HTTPS URL: ${LITEAPP_WHATSAPP_URL}"
+fi
+
+if [[ ! "${APP_URL}" =~ ^https?:// ]]; then
+    print_error "APP_URL must be a valid HTTP/HTTPS URL: ${APP_URL}"
 fi
 
 # Bind image tag to Git Commit Hash
@@ -211,6 +216,7 @@ build_env_vars_string() {
         "SHOULD_LOG_RESPONSE=${SHOULD_LOG_RESPONSE}"
         "DEPLOYMENT_ENV=${DEPLOYMENT_ENV}"
         "APP_NAME=${APP_NAME}"
+        "APP_URL=${APP_URL}"
         "REQUIRED_PLATFORMS=${REQUIRED_PLATFORMS}"
         "MIN_APP_VERSION=${MIN_APP_VERSION}"
         "CORS_ORIGINS=${CORS_ORIGINS}"
