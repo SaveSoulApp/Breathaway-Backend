@@ -271,6 +271,9 @@ describe('IdentityWorkflowsService', () => {
 
       await service.handleInstagramOtpReceived(defaultData, defaultMessageId);
 
+      expect(
+        identitiesService.clearPendingInstagramHandle,
+      ).toHaveBeenCalledWith('user_123');
       expect(contextualLogger.warn).toHaveBeenCalledWith(
         'Instagram handle already verified by another account',
         expect.objectContaining({
@@ -286,6 +289,31 @@ describe('IdentityWorkflowsService', () => {
         expect.objectContaining({
           userIds: ['user_123'],
           title: 'Instagram Verification Failed',
+        }),
+      );
+    });
+
+    it('should not clear pending Instagram handle if claimOrCreateIdentity fails with a transient error', async () => {
+      oneTimePasswordsService.verifyAndConsumeOtp.mockResolvedValue('user_123');
+      socialidentitiesService.verifyInstagramIdentity.mockResolvedValue({
+        username: 'JohnDoe',
+      } as unknown as SocialIdentityResponseDto);
+      identitiesService.getPendingInstagramHandle.mockResolvedValue('JohnDoe');
+      identitiesService.claimOrCreateIdentity.mockRejectedValue(
+        new Error('Database connection lost'),
+      );
+
+      await service.handleInstagramOtpReceived(defaultData, defaultMessageId);
+
+      expect(
+        identitiesService.clearPendingInstagramHandle,
+      ).not.toHaveBeenCalled();
+      expect(contextualLogger.error).toHaveBeenCalledWith(
+        'Error during OTP verification flow',
+        expect.objectContaining({
+          messageId: 'msg_1',
+          senderId: 'sender_1',
+          step: 'verify_otp',
         }),
       );
     });

@@ -340,5 +340,76 @@ describe('PaymentsReconciliationService', () => {
       // Act & Assert — should not throw
       await expect(service.reconcileStaleOrders()).resolves.not.toThrow();
     });
+
+    it('should hard-expire orders older than 120 minutes when gateway polling fails', async () => {
+      // Arrange
+      const now = DateUtil.now();
+      const veryOldCreatedAt = DateUtil.dayjs(now)
+        .subtract(125, 'minute')
+        .toDate();
+
+      const staleOrder = {
+        id: 'order_hard_expire_1',
+        userId: 'user_1',
+        planId: 'plan_1',
+        gateway: PaymentGateway.RAZORPAY,
+        gatewayOrderId: 'order_rzp_hard_expire',
+        status: PaymentOrderStatus.PENDING,
+        createdAt: veryOldCreatedAt,
+        plan: { id: 'plan_1', creditsGranted: 10, validityDays: 30 },
+      };
+
+      (prisma.paymentOrder.findMany as jest.Mock).mockResolvedValue([
+        staleOrder,
+      ]);
+      razorpayGatewayMock.fetchOrderStatus.mockRejectedValue(
+        new Error('Gateway 404'),
+      );
+      (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
+
+      // Act
+      const result = await service.reconcileStaleOrders();
+
+      // Assert
+      expect(prisma.paymentOrder.update).toHaveBeenCalledWith({
+        where: {
+          id: 'order_hard_expire_1',
+          status: PaymentOrderStatus.PENDING,
+        },
+        data: { status: PaymentOrderStatus.EXPIRED },
+      });
+      expect(result).toEqual({ total: 1, settled: 0, failed: 0, expired: 1 });
+    });
+
+    it('should not expire orders between 60 and 120 minutes when gateway polling fails', async () => {
+      // Arrange
+      const now = DateUtil.now();
+      const oldCreatedAt = DateUtil.dayjs(now).subtract(75, 'minute').toDate();
+
+      const staleOrder = {
+        id: 'order_transient_fail_1',
+        userId: 'user_1',
+        planId: 'plan_1',
+        gateway: PaymentGateway.RAZORPAY,
+        gatewayOrderId: 'order_rzp_transient',
+        status: PaymentOrderStatus.PENDING,
+        createdAt: oldCreatedAt,
+        plan: { id: 'plan_1', creditsGranted: 10, validityDays: 30 },
+      };
+
+      (prisma.paymentOrder.findMany as jest.Mock).mockResolvedValue([
+        staleOrder,
+      ]);
+      razorpayGatewayMock.fetchOrderStatus.mockRejectedValue(
+        new Error('Network timeout'),
+      );
+
+      // Act
+      const result = await service.reconcileStaleOrders();
+
+      // Assert
+      expect(prisma.paymentOrder.update).not.toHaveBeenCalled();
+      expect(result).toEqual({ total: 1, settled: 0, failed: 0, expired: 0 });
+    });
   });
 });

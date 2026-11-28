@@ -734,6 +734,10 @@ describe('EmailService', () => {
       expect(Handlebars.helpers.eq(1, 1)).toBe(true);
       expect(Handlebars.helpers.eq('1', 1)).toBe(true);
       expect(Handlebars.helpers.eq(2, 1)).toBe(false);
+      expect(Handlebars.helpers.eq('', 0)).toBe(false);
+      expect(Handlebars.helpers.eq(null, 0)).toBe(false);
+      expect(Handlebars.helpers.eq(false, 0)).toBe(false);
+      expect(Handlebars.helpers.eq(0, 0)).toBe(true);
       expect(Handlebars.helpers.pluralize(1, 'credit', 'credits')).toBe(
         'credit',
       );

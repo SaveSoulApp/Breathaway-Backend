@@ -161,9 +161,6 @@ export class IdentityWorkflowsService extends BaseService {
           }
         }
 
-        // Clear the pending intent now that it's matched/verified
-        await this.identitiesService.clearPendingInstagramHandle(userId);
-
         this.logger.debug(
           'Instagram identity found, claiming/linking identity',
           {
@@ -178,8 +175,10 @@ export class IdentityWorkflowsService extends BaseService {
             senderId,
             userId,
           );
+          await this.identitiesService.clearPendingInstagramHandle(userId);
         } catch (claimError) {
           if (claimError instanceof IdentityAlreadyClaimedException) {
+            await this.identitiesService.clearPendingInstagramHandle(userId);
             this.logger.warn(
               'Instagram handle already verified by another account',
               {

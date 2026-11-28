@@ -28,10 +28,20 @@ export function registerNotificationHandlebarsHelpers(): void {
     'lte',
     (a: unknown, b: unknown) => Number(a) <= Number(b),
   );
-  Handlebars.registerHelper(
-    'eq',
-    (a: unknown, b: unknown) => a === b || Number(a) === Number(b),
-  );
+  Handlebars.registerHelper('eq', (a: unknown, b: unknown) => {
+    if (a === b) return true;
+    if (
+      a == null ||
+      b == null ||
+      typeof a === 'boolean' ||
+      typeof b === 'boolean' ||
+      a === '' ||
+      b === ''
+    ) {
+      return false;
+    }
+    return Number(a) === Number(b);
+  });
   Handlebars.registerHelper(
     'pluralize',
     (count: unknown, singular: string, plural: string) =>

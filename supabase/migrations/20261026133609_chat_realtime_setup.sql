@@ -68,8 +68,7 @@ GRANT ALL ON TABLE public."Message" TO service_role;
 GRANT SELECT ON TABLE public."ChatRoom" TO authenticated;
 GRANT SELECT ON TABLE public."Message" TO authenticated;
 
--- 7. Ensure future tables created by postgres in public schema inherit these grants automatically
+-- 7. Ensure future tables created by postgres in public schema inherit service_role grants automatically.
+-- Do NOT grant default SELECT to authenticated; Realtime/client-readable tables must opt in explicitly with RLS.
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO authenticated;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO service_role;
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO authenticated;
