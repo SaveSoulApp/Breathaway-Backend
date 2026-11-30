@@ -7,6 +7,10 @@
 export PROJECT_ID="breathaway"
 export NODE_ENV='production'
 
+# GCS Buckets (Globally unique per environment)
+export GCP_BUCKET_NAME='breathaway-documents'
+export DSAR_EXPORT_BUCKET_NAME='breathaway-dsar-exports'
+
 # Allowed Origins & Auth Issuers
 export CORS_ORIGINS='["https://breathaway.app","https://www.breathaway.app"]'
 export JWT_ISSUER='https://breathaway.app'

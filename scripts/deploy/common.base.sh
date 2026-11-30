@@ -24,7 +24,6 @@ if [[ -n "${PROJECT_ID:-}" ]]; then
     export MAINTENANCE_SERVICE_ACCOUNT="maintenance-runner@${PROJECT_ID}.iam.gserviceaccount.com"
     export IMAGE_BASE_URL="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${SERVICE_NAME}"
     export GCP_PROJECT_ID="${PROJECT_ID}"
-    export DSAR_EXPORT_BUCKET_NAME="${PROJECT_ID}-dsar-exports"
 fi
 
 # Application & Logging Defaults
@@ -36,7 +35,6 @@ export SHOULD_LOG_RESPONSE="${SHOULD_LOG_RESPONSE:-false}"
 export IS_THROTTLING_ENABLED_VIA_REDIS="${IS_THROTTLING_ENABLED_VIA_REDIS:-false}"
 export REQUIRED_PLATFORMS="${REQUIRED_PLATFORMS:-[\"ios\",\"android\",\"web\"]}"
 export MIN_APP_VERSION="${MIN_APP_VERSION:-1.0.0}"
-export GCP_BUCKET_NAME="${GCP_BUCKET_NAME:-breathaway-documents}"
 export META_VERIFY_TOKEN="${META_VERIFY_TOKEN:-my_meta_verification_token}"
 
 # Firebase Admin SDK Configuration
