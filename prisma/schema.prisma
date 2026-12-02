@@ -241,6 +241,9 @@ model Match {
   intentOne IntentType
   intentTwo IntentType
 
+  userOneAcknowledgedAt DateTime? @db.Timestamptz
+  userTwoAcknowledgedAt DateTime? @db.Timestamptz
+
   status MatchStatus @default(ACTIVE)
 
   matchedAt DateTime  @default(now()) @db.Timestamptz

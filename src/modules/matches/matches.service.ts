@@ -46,6 +46,8 @@ interface MatchWithUsers {
   intentTwo: IntentType;
   userOneId: string;
   userTwoId: string;
+  userOneAcknowledgedAt: Date | null;
+  userTwoAcknowledgedAt: Date | null;
   userOne: {
     id: string;
     profile: {
@@ -141,6 +143,8 @@ export class MatchesService extends BaseService {
           intentTwo: true,
           userOneId: true,
           userTwoId: true,
+          userOneAcknowledgedAt: true,
+          userTwoAcknowledgedAt: true,
           userOne: {
             select: {
               id: true,
@@ -262,6 +266,8 @@ export class MatchesService extends BaseService {
         intentTwo: true,
         userOneId: true,
         userTwoId: true,
+        userOneAcknowledgedAt: true,
+        userTwoAcknowledgedAt: true,
         userOne: {
           select: {
             id: true,
@@ -332,6 +338,149 @@ export class MatchesService extends BaseService {
     });
 
     return await this.mapToResponseDto(match, userId);
+  }
+
+  /**
+   * Marks an active match as acknowledged for the calling user.
+   *
+   * Each participant's acknowledgment is stored independently (`userOneAcknowledgedAt`
+   * vs `userTwoAcknowledgedAt`) so acknowledging on one end never alters the other
+   * participant's view state. Idempotent: repeat calls preserve the original timestamp.
+   *
+   * @param matchId - ID of the match to acknowledge.
+   * @param userId  - The authenticated user's ID.
+   * @returns Minimal acknowledgment state (`id`, `isAcknowledged`, `acknowledgedAt`).
+   * @throws {MatchNotFoundException} When no active, non-deleted match exists with
+   *   the given ID where the caller is a participant.
+   */
+  async acknowledgeMatch(matchId: string, userId: string) {
+    const ctx = { userId, matchId };
+
+    this.logger.log('Acknowledging match started', { ...ctx, step: 'init' });
+
+    const match = await this.prisma.match.findFirst({
+      where: {
+        id: matchId,
+        OR: [{ userOneId: userId }, { userTwoId: userId }],
+        status: MatchStatus.ACTIVE,
+        deletedAt: null,
+        userOne: { deletedAt: null },
+        userTwo: { deletedAt: null },
+      },
+      select: {
+        id: true,
+        userOneId: true,
+        userTwoId: true,
+        userOneAcknowledgedAt: true,
+        userTwoAcknowledgedAt: true,
+      },
+    });
+
+    if (!match) {
+      this.logger.warn('Match not found or inactive for acknowledgment', {
+        ...ctx,
+        step: 'existence_check',
+      });
+      throw new MatchNotFoundException('Match not found or already inactive');
+    }
+
+    const isUserOne = match.userOneId === userId;
+    const existingAcknowledgedAt = isUserOne
+      ? match.userOneAcknowledgedAt
+      : match.userTwoAcknowledgedAt;
+
+    if (existingAcknowledgedAt !== null) {
+      this.logger.debug('Match already acknowledged by user', {
+        ...ctx,
+        step: 'complete',
+        acknowledgedAt: existingAcknowledgedAt,
+      });
+      return {
+        id: match.id,
+        isAcknowledged: true,
+        acknowledgedAt: existingAcknowledgedAt,
+      };
+    }
+
+    const now = DateUtil.now();
+    const ackField = isUserOne
+      ? 'userOneAcknowledgedAt'
+      : 'userTwoAcknowledgedAt';
+
+    try {
+      const updateResult = await this.prisma.match.updateMany({
+        where: {
+          id: matchId,
+          status: MatchStatus.ACTIVE,
+          deletedAt: null,
+          [ackField]: null,
+        },
+        data: {
+          [ackField]: now,
+        },
+      });
+
+      if (updateResult.count === 0) {
+        const latest = await this.prisma.match.findFirst({
+          where: {
+            id: matchId,
+            OR: [{ userOneId: userId }, { userTwoId: userId }],
+            status: MatchStatus.ACTIVE,
+            deletedAt: null,
+          },
+          select: {
+            id: true,
+            userOneAcknowledgedAt: true,
+            userTwoAcknowledgedAt: true,
+          },
+        });
+
+        const persistedAt = isUserOne
+          ? latest?.userOneAcknowledgedAt
+          : latest?.userTwoAcknowledgedAt;
+
+        if (!latest || !persistedAt) {
+          throw new MatchNotFoundException(
+            'Match not found or already inactive',
+          );
+        }
+
+        return {
+          id: latest.id,
+          isAcknowledged: true,
+          acknowledgedAt: persistedAt,
+        };
+      }
+    } catch (error) {
+      if (error instanceof MatchNotFoundException) {
+        throw error;
+      }
+      this.logger.error('Failed to acknowledge match', {
+        ...ctx,
+        step: 'persist_acknowledge',
+        err: serializeError(error),
+      });
+      throw error;
+    }
+
+    this.emitAuditLog({
+      actionType: AuditActionType.MATCH_ACKNOWLEDGED,
+      userId,
+      resourceId: matchId,
+      metadata: { acknowledgedAt: now.toISOString() },
+    });
+
+    this.logger.log('Match acknowledged successfully', {
+      ...ctx,
+      step: 'complete',
+      acknowledgedAt: now,
+    });
+
+    return {
+      id: match.id,
+      isAcknowledged: true,
+      acknowledgedAt: now,
+    };
   }
 
   /**
@@ -493,6 +642,9 @@ export class MatchesService extends BaseService {
     const me = isUserOne ? match.userOne : match.userTwo;
     const otherUser = isUserOne ? match.userTwo : match.userOne;
     const myLike = isUserOne ? match.likeOne : match.likeTwo;
+    const acknowledgedAt = isUserOne
+      ? match.userOneAcknowledgedAt
+      : match.userTwoAcknowledgedAt;
 
     const label = await this.resolveLikeLabel(myLike);
 
@@ -500,6 +652,8 @@ export class MatchesService extends BaseService {
       id: match.id,
       status: match.status,
       matchedAt: match.matchedAt,
+      isAcknowledged: acknowledgedAt !== null,
+      acknowledgedAt,
       myIntent: isUserOne ? match.intentOne : match.intentTwo,
       theirIntent: isUserOne ? match.intentTwo : match.intentOne,
       me: {

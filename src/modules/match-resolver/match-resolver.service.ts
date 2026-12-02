@@ -370,6 +370,8 @@ export class MatchResolverService extends BaseService {
             likeTwoId: likeTwo.id,
             intentOne: likeOne.intent,
             intentTwo: likeTwo.intent,
+            userOneAcknowledgedAt: null,
+            userTwoAcknowledgedAt: null,
             status: MatchStatus.ACTIVE,
             deletedAt: null,
             matchedAt: DateUtil.now(),

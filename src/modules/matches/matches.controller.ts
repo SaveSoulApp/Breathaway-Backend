@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -22,6 +23,7 @@ import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 
 import {
+  MatchAcknowledgeResponseDto,
   MatchListQueryRequestDto,
   MatchResponseDto,
   PaginatedMatchResponseDto,
@@ -87,6 +89,28 @@ export class MatchesController extends BaseController {
   @SerializeExpose(MatchResponseDto)
   async findOne(@CurrentUserId() userId: string, @Param('id') id: string) {
     return this.matchesService.findOneForUser(id, userId);
+  }
+
+  /**
+   * Marks an active match as acknowledged for the authenticated user so the
+   * client can skip showing the one-time match acknowledgment screen on
+   * subsequent visits.
+   *
+   * @param id - ID of the match to acknowledge.
+   * @returns Minimal acknowledgment state (`id`, `isAcknowledged`, `acknowledgedAt`).
+   * @throws {NotFoundException} When no active match exists with the given ID
+   *   for the authenticated user.
+   */
+  @Post(':id/acknowledge')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Acknowledge a match for the authenticated user' })
+  @ApiResponse({
+    status: HttpStatus.CREATED,
+    type: MatchAcknowledgeResponseDto,
+  })
+  @SerializeExpose(MatchAcknowledgeResponseDto)
+  async acknowledge(@CurrentUserId() userId: string, @Param('id') id: string) {
+    return this.matchesService.acknowledgeMatch(id, userId);
   }
 
   /**

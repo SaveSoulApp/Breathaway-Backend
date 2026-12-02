@@ -57,6 +57,22 @@ export class MatchResponseDto {
   matchedAt: Date;
 
   @ApiProperty({
+    description: 'Whether the calling user has acknowledged seeing this match',
+    example: false,
+  })
+  @Expose()
+  isAcknowledged: boolean;
+
+  @ApiProperty({
+    description:
+      'Timestamp when the calling user acknowledged this match, or null if not yet acknowledged',
+    nullable: true,
+    required: false,
+  })
+  @Expose()
+  acknowledgedAt: Date | null;
+
+  @ApiProperty({
     enum: IntentType,
     description:
       'The intent of the calling user (the one who made this request)',
