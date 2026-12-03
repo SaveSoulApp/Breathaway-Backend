@@ -18,6 +18,8 @@ describe('MatchesController', () => {
     id: matchId,
     status: MatchStatus.ACTIVE,
     matchedAt: DateUtil.now(),
+    isAcknowledged: false,
+    acknowledgedAt: null,
     myIntent: IntentType.CASUAL,
     theirIntent: IntentType.CASUAL,
     me: {
@@ -39,6 +41,7 @@ describe('MatchesController', () => {
     const mockService = {
       findAllForUser: jest.fn(),
       findOneForUser: jest.fn(),
+      acknowledgeMatch: jest.fn(),
       unmatch: jest.fn(),
     };
 
@@ -107,6 +110,25 @@ describe('MatchesController', () => {
       // Assert
       expect(service.findOneForUser).toHaveBeenCalledWith(matchId, userId);
       expect(result).toEqual(mockMatchResponse);
+    });
+  });
+
+  describe('acknowledge', () => {
+    it('should acknowledge a match for the authenticated user', async () => {
+      // Arrange
+      const ackResponse = {
+        id: matchId,
+        isAcknowledged: true,
+        acknowledgedAt: DateUtil.now(),
+      };
+      service.acknowledgeMatch.mockResolvedValue(ackResponse);
+
+      // Act
+      const result = await controller.acknowledge(userId, matchId);
+
+      // Assert
+      expect(service.acknowledgeMatch).toHaveBeenCalledWith(matchId, userId);
+      expect(result).toEqual(ackResponse);
     });
   });
 

@@ -316,6 +316,7 @@ deploy_cloud_run_service() {
 
     local gcloud_run_args=(
         run deploy "${target_service}"
+        --project="${PROJECT_ID}"
         --image="${IMAGE_TAG_WITH_COMMIT}"
         --region="${REGION}"
         --cpu="${cpu}"
