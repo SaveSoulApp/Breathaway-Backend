@@ -811,6 +811,34 @@ describe('MatchesService', () => {
         isAcknowledged: true,
         acknowledgedAt: concurrentDate,
       });
+      expect(prisma.match.findFirst).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userOne: { deletedAt: null },
+            userTwo: { deletedAt: null },
+          }),
+        }),
+      );
+    });
+
+    it('should throw MatchNotFoundException when match or participant is deleted before fallback read', async () => {
+      // Arrange
+      prisma.match.findFirst
+        .mockResolvedValueOnce({
+          id: matchId,
+          userOneId: currentUserId,
+          userTwoId: otherUserId,
+          userOneAcknowledgedAt: null,
+          userTwoAcknowledgedAt: null,
+        } as any)
+        .mockResolvedValueOnce(null);
+      prisma.match.updateMany.mockResolvedValue({ count: 0 } as any);
+
+      // Act & Assert
+      await expect(
+        service.acknowledgeMatch(matchId, currentUserId),
+      ).rejects.toThrow(MatchNotFoundException);
     });
 
     it('should throw MatchNotFoundException when match is not found or user is not a participant', async () => {

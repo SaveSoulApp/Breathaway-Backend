@@ -115,6 +115,10 @@ SECRETS_SPEC=(
     "${SECRET_SWAGGER_PASSWORD}|docs|${ENV_LABEL}|manual"
 )
 
+if [[ "${#SECRETS_SPEC[@]}" -ne "${#COMMON_SECRETS[@]}" ]]; then
+    print_error "Secret inventory drift detected: SECRETS_SPEC (${#SECRETS_SPEC[@]}) != COMMON_SECRETS (${#COMMON_SECRETS[@]}) in scripts/deploy/common.secrets.sh"
+fi
+
 print_status "Configuring ${#SECRETS_SPEC[@]} secrets for project [${PROJECT_ID}] (env=${ENV_LABEL}, payments=${PAYMENTS_ENV_LABEL})"
 
 if [[ "${DRY_RUN}" == "false" ]]; then

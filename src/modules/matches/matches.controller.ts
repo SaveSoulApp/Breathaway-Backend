@@ -102,10 +102,10 @@ export class MatchesController extends BaseController {
    *   for the authenticated user.
    */
   @Post(':id/acknowledge')
-  @HttpCode(HttpStatus.CREATED)
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Acknowledge a match for the authenticated user' })
   @ApiResponse({
-    status: HttpStatus.CREATED,
+    status: HttpStatus.OK,
     type: MatchAcknowledgeResponseDto,
   })
   @SerializeExpose(MatchAcknowledgeResponseDto)

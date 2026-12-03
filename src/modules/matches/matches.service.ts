@@ -5,6 +5,7 @@ import {
   IntentType,
   LikeStatus,
   MatchStatus,
+  Prisma,
 } from '@prisma/client';
 import { parsePhoneNumberWithError } from 'libphonenumber-js';
 
@@ -341,6 +342,24 @@ export class MatchesService extends BaseService {
   }
 
   /**
+   * Builds the canonical Prisma filter for an active, non-deleted match where
+   * the given user is a participant and neither user has been soft-deleted.
+   */
+  private activeParticipantWhere(
+    matchId: string,
+    userId: string,
+  ): Prisma.MatchWhereInput {
+    return {
+      id: matchId,
+      OR: [{ userOneId: userId }, { userTwoId: userId }],
+      status: MatchStatus.ACTIVE,
+      deletedAt: null,
+      userOne: { deletedAt: null },
+      userTwo: { deletedAt: null },
+    };
+  }
+
+  /**
    * Marks an active match as acknowledged for the calling user.
    *
    * Each participant's acknowledgment is stored independently (`userOneAcknowledgedAt`
@@ -358,15 +377,10 @@ export class MatchesService extends BaseService {
 
     this.logger.log('Acknowledging match started', { ...ctx, step: 'init' });
 
+    const activeWhere = this.activeParticipantWhere(matchId, userId);
+
     const match = await this.prisma.match.findFirst({
-      where: {
-        id: matchId,
-        OR: [{ userOneId: userId }, { userTwoId: userId }],
-        status: MatchStatus.ACTIVE,
-        deletedAt: null,
-        userOne: { deletedAt: null },
-        userTwo: { deletedAt: null },
-      },
+      where: activeWhere,
       select: {
         id: true,
         userOneId: true,
@@ -422,12 +436,7 @@ export class MatchesService extends BaseService {
 
       if (updateResult.count === 0) {
         const latest = await this.prisma.match.findFirst({
-          where: {
-            id: matchId,
-            OR: [{ userOneId: userId }, { userTwoId: userId }],
-            status: MatchStatus.ACTIVE,
-            deletedAt: null,
-          },
+          where: activeWhere,
           select: {
             id: true,
             userOneAcknowledgedAt: true,
