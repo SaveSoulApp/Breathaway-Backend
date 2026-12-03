@@ -54,6 +54,8 @@ describe('MatchesService', () => {
     intentTwo: IntentType.CASUAL,
     userOneId: currentUserId,
     userTwoId: otherUserId,
+    userOneAcknowledgedAt: null,
+    userTwoAcknowledgedAt: null,
     userOne: {
       id: currentUserId,
       profile: {
@@ -106,6 +108,8 @@ describe('MatchesService', () => {
     id: matchId,
     status: MatchStatus.ACTIVE,
     matchedAt: mockMatchDataUserOne.matchedAt,
+    isAcknowledged: false,
+    acknowledgedAt: null,
     myIntent: IntentType.CASUAL,
     theirIntent: IntentType.CASUAL,
     me: {
@@ -127,6 +131,8 @@ describe('MatchesService', () => {
     id: matchId,
     status: MatchStatus.ACTIVE,
     matchedAt: mockMatchDataUserTwo.matchedAt,
+    isAcknowledged: false,
+    acknowledgedAt: null,
     myIntent: IntentType.CASUAL,
     theirIntent: IntentType.CASUAL,
     me: {
@@ -152,6 +158,8 @@ describe('MatchesService', () => {
     intentTwo: true,
     userOneId: true,
     userTwoId: true,
+    userOneAcknowledgedAt: true,
+    userTwoAcknowledgedAt: true,
     userOne: {
       select: {
         id: true,
@@ -683,6 +691,201 @@ describe('MatchesService', () => {
       expect(
         service.isIntentCompatible(IntentType.RELATIONSHIP, IntentType.CASUAL),
       ).toBe(false);
+    });
+  });
+
+  describe('acknowledgeMatch', () => {
+    it('should set userOneAcknowledgedAt when called by userOne without touching userTwoAcknowledgedAt', async () => {
+      // Arrange
+      prisma.match.findFirst.mockResolvedValue({
+        id: matchId,
+        userOneId: currentUserId,
+        userTwoId: otherUserId,
+        userOneAcknowledgedAt: null,
+        userTwoAcknowledgedAt: null,
+      } as any);
+      prisma.match.updateMany.mockResolvedValue({ count: 1 } as any);
+
+      // Act
+      const result = await service.acknowledgeMatch(matchId, currentUserId);
+
+      // Assert
+      expect(prisma.match.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: matchId,
+          status: MatchStatus.ACTIVE,
+          deletedAt: null,
+          userOneAcknowledgedAt: null,
+        },
+        data: {
+          userOneAcknowledgedAt: expect.any(Date),
+        },
+      });
+      expect(result).toEqual({
+        id: matchId,
+        isAcknowledged: true,
+        acknowledgedAt: expect.any(Date),
+      });
+    });
+
+    it('should set userTwoAcknowledgedAt when called by userTwo without touching userOneAcknowledgedAt', async () => {
+      // Arrange
+      prisma.match.findFirst.mockResolvedValue({
+        id: matchId,
+        userOneId: otherUserId,
+        userTwoId: currentUserId,
+        userOneAcknowledgedAt: null,
+        userTwoAcknowledgedAt: null,
+      } as any);
+      prisma.match.updateMany.mockResolvedValue({ count: 1 } as any);
+
+      // Act
+      const result = await service.acknowledgeMatch(matchId, currentUserId);
+
+      // Assert
+      expect(prisma.match.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: matchId,
+          status: MatchStatus.ACTIVE,
+          deletedAt: null,
+          userTwoAcknowledgedAt: null,
+        },
+        data: {
+          userTwoAcknowledgedAt: expect.any(Date),
+        },
+      });
+      expect(result).toEqual({
+        id: matchId,
+        isAcknowledged: true,
+        acknowledgedAt: expect.any(Date),
+      });
+    });
+
+    it('should be idempotent and return existing timestamp when already acknowledged', async () => {
+      // Arrange
+      const existingDate = new Date('2026-12-01T10:00:00Z');
+      prisma.match.findFirst.mockResolvedValue({
+        id: matchId,
+        userOneId: currentUserId,
+        userTwoId: otherUserId,
+        userOneAcknowledgedAt: existingDate,
+        userTwoAcknowledgedAt: null,
+      } as any);
+
+      // Act
+      const result = await service.acknowledgeMatch(matchId, currentUserId);
+
+      // Assert
+      expect(prisma.match.updateMany).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        id: matchId,
+        isAcknowledged: true,
+        acknowledgedAt: existingDate,
+      });
+    });
+
+    it('should return persisted timestamp when concurrent update wins the race', async () => {
+      // Arrange
+      const concurrentDate = new Date('2026-12-02T12:00:00Z');
+      prisma.match.findFirst
+        .mockResolvedValueOnce({
+          id: matchId,
+          userOneId: currentUserId,
+          userTwoId: otherUserId,
+          userOneAcknowledgedAt: null,
+          userTwoAcknowledgedAt: null,
+        } as any)
+        .mockResolvedValueOnce({
+          id: matchId,
+          userOneAcknowledgedAt: concurrentDate,
+          userTwoAcknowledgedAt: null,
+        } as any);
+      prisma.match.updateMany.mockResolvedValue({ count: 0 } as any);
+
+      // Act
+      const result = await service.acknowledgeMatch(matchId, currentUserId);
+
+      // Assert
+      expect(result).toEqual({
+        id: matchId,
+        isAcknowledged: true,
+        acknowledgedAt: concurrentDate,
+      });
+      expect(prisma.match.findFirst).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userOne: { deletedAt: null },
+            userTwo: { deletedAt: null },
+          }),
+        }),
+      );
+    });
+
+    it('should throw MatchNotFoundException when match or participant is deleted before fallback read', async () => {
+      // Arrange
+      prisma.match.findFirst
+        .mockResolvedValueOnce({
+          id: matchId,
+          userOneId: currentUserId,
+          userTwoId: otherUserId,
+          userOneAcknowledgedAt: null,
+          userTwoAcknowledgedAt: null,
+        } as any)
+        .mockResolvedValueOnce(null);
+      prisma.match.updateMany.mockResolvedValue({ count: 0 } as any);
+
+      // Act & Assert
+      await expect(
+        service.acknowledgeMatch(matchId, currentUserId),
+      ).rejects.toThrow(MatchNotFoundException);
+    });
+
+    it('should throw MatchNotFoundException when match is not found or user is not a participant', async () => {
+      // Arrange
+      prisma.match.findFirst.mockResolvedValue(null);
+
+      // Act & Assert
+      await expect(
+        service.acknowledgeMatch(matchId, currentUserId),
+      ).rejects.toThrow(MatchNotFoundException);
+      expect(prisma.match.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('per-user acknowledgment visibility in responses', () => {
+    it('should expose isAcknowledged=false for userTwo even when userOne has acknowledged', async () => {
+      // Arrange
+      const userOneAckAt = new Date('2026-12-01T10:00:00Z');
+      prisma.match.findFirst.mockResolvedValue({
+        ...mockMatchDataUserTwo,
+        userOneAcknowledgedAt: userOneAckAt,
+        userTwoAcknowledgedAt: null,
+      } as any);
+
+      // Act
+      const result = await service.findOneForUser(matchId, currentUserId);
+
+      // Assert
+      expect(result.isAcknowledged).toBe(false);
+      expect(result.acknowledgedAt).toBeNull();
+    });
+
+    it('should expose isAcknowledged=true for userOne when userOneAcknowledgedAt is set', async () => {
+      // Arrange
+      const userOneAckAt = new Date('2026-12-01T10:00:00Z');
+      prisma.match.findFirst.mockResolvedValue({
+        ...mockMatchDataUserOne,
+        userOneAcknowledgedAt: userOneAckAt,
+        userTwoAcknowledgedAt: null,
+      } as any);
+
+      // Act
+      const result = await service.findOneForUser(matchId, currentUserId);
+
+      // Assert
+      expect(result.isAcknowledged).toBe(true);
+      expect(result.acknowledgedAt).toEqual(userOneAckAt);
     });
   });
 });

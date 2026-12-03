@@ -99,6 +99,8 @@ source "${ENV_CONFIG_FILE}"
 : "${IMAGE_BASE_URL:?Variable IMAGE_BASE_URL is not set}"
 : "${SERVICE_NAME:?Variable SERVICE_NAME is not set}"
 : "${REGION:?Variable REGION is not set}"
+: "${GCP_BUCKET_NAME:?Variable GCP_BUCKET_NAME is not set}"
+: "${DSAR_EXPORT_BUCKET_NAME:?Variable DSAR_EXPORT_BUCKET_NAME is not set}"
 : "${WHATSAPP_PROVIDER:?Variable WHATSAPP_PROVIDER is not set}"
 : "${LITEAPP_WHATSAPP_URL:?Variable LITEAPP_WHATSAPP_URL is not set}"
 : "${APP_URL:?Variable APP_URL is not set}"
@@ -314,6 +316,7 @@ deploy_cloud_run_service() {
 
     local gcloud_run_args=(
         run deploy "${target_service}"
+        --project="${PROJECT_ID}"
         --image="${IMAGE_TAG_WITH_COMMIT}"
         --region="${REGION}"
         --cpu="${cpu}"

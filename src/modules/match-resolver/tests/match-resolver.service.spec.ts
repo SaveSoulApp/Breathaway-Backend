@@ -384,6 +384,8 @@ describe('MatchResolverService', () => {
           likeTwoId: 'like-2',
           intentOne: IntentType.RELATIONSHIP,
           intentTwo: IntentType.RELATIONSHIP,
+          userOneAcknowledgedAt: null,
+          userTwoAcknowledgedAt: null,
           status: MatchStatus.ACTIVE,
           deletedAt: null,
           matchedAt: expect.any(Date),
