@@ -27,7 +27,7 @@ export BACKEND_MAX_INSTANCES='20'
 export MAX_INSTANCES="${BACKEND_MAX_INSTANCES}"
 
 # Supabase Realtime JWT Key ID for production
-export SUPABASE_JWT_KEY_ID='07a5a024-3d60-4f91-a3e3-39645975dac1'
+export SUPABASE_JWT_KEY_ID='0a9a5b55-b526-4e3e-9cc8-791966874e3b'
 
 # Supported client platforms (Production strictly excludes Postman)
 export REQUIRED_PLATFORMS='["ios","android","web"]'
