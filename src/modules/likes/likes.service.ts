@@ -983,6 +983,10 @@ export class LikesService extends BaseService {
 
     const notifyAnonymously = dto.notifyRecipientAnonymously ?? true;
     if (!notifyAnonymously) {
+      this.logger.warn(
+        'Masked identity hint rejected: notifyRecipientAnonymously is false',
+        { userId, step: 'resolve_masked_hint' },
+      );
       throw new InvalidMaskedHintException(
         'Masked identity hint can only be used when notifyRecipientAnonymously is enabled',
       );
@@ -1007,24 +1011,51 @@ export class LikesService extends BaseService {
     });
 
     if (!senderIdentity) {
+      this.logger.warn(
+        'Masked identity hint rejected: identity not found for user',
+        {
+          userId,
+          senderHintIdentityId: identityId,
+          step: 'resolve_masked_hint',
+        },
+      );
       throw new InvalidMaskedHintException(
         'Referenced hint identity was not found for this user',
       );
     }
 
     if (!senderIdentity.isVerified) {
+      this.logger.warn(
+        'Masked identity hint rejected: identity is not verified',
+        {
+          userId,
+          senderHintIdentityId: senderIdentity.id,
+          step: 'resolve_masked_hint',
+        },
+      );
       throw new InvalidMaskedHintException(
         'Masked identity hint can only be generated from a verified identity',
       );
     }
 
-    const decryptedValue = await this.identityCryptoService.decryptPublicValue({
-      publicValueCiphertext: senderIdentity.publicValueCiphertext,
-      publicValueIv: senderIdentity.publicValueIv,
-      publicValueTag: senderIdentity.publicValueTag,
-      publicValueWrappedKey: senderIdentity.publicValueWrappedKey,
-      publicValueKeyId: senderIdentity.publicValueKeyId,
-    });
+    let decryptedValue: string;
+    try {
+      decryptedValue = await this.identityCryptoService.decryptPublicValue({
+        publicValueCiphertext: senderIdentity.publicValueCiphertext,
+        publicValueIv: senderIdentity.publicValueIv,
+        publicValueTag: senderIdentity.publicValueTag,
+        publicValueWrappedKey: senderIdentity.publicValueWrappedKey,
+        publicValueKeyId: senderIdentity.publicValueKeyId,
+      });
+    } catch (err) {
+      this.logger.error('Failed to decrypt sender identity for masked hint', {
+        userId,
+        senderHintIdentityId: senderIdentity.id,
+        step: 'resolve_masked_hint',
+        err: serializeError(err),
+      });
+      throw err;
+    }
 
     const result = buildMaskedIdentityHint(
       senderIdentity.type,
@@ -1033,8 +1064,22 @@ export class LikesService extends BaseService {
     );
 
     if (!result.valid) {
+      this.logger.warn('Masked identity hint rejected: invalid hint config', {
+        userId,
+        senderHintIdentityId: senderIdentity.id,
+        reason: result.reason,
+        step: 'resolve_masked_hint',
+      });
       throw new InvalidMaskedHintException(result.reason);
     }
+
+    this.logger.debug('Masked identity hint resolved', {
+      userId,
+      senderHintIdentityId: senderIdentity.id,
+      hintIdentityType: senderIdentity.type,
+      revealedCount: result.revealedCount,
+      step: 'resolve_masked_hint',
+    });
 
     return {
       senderHintIdentityId: senderIdentity.id,

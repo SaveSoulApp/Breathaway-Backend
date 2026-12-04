@@ -505,6 +505,32 @@ describe('LikesService', () => {
       ).rejects.toThrow(InvalidMaskedHintException);
     });
 
+    it('should rethrow and log when decryptPublicValue fails during masked hint resolution', async () => {
+      prisma.identity.findFirst.mockResolvedValue({
+        id: 'sender-phone-id-1',
+        type: IdentityType.PHONE,
+        isVerified: true,
+        publicValueCiphertext: Buffer.from('cipher'),
+        publicValueIv: Buffer.from('iv'),
+        publicValueTag: Buffer.from('tag'),
+        publicValueWrappedKey: Buffer.from('key'),
+        publicValueKeyId: 'k1',
+      } as any);
+      identityCryptoServiceMock.decryptPublicValue.mockRejectedValueOnce(
+        new Error('KMS decrypt failed'),
+      );
+
+      await expect(
+        service.create(userId, {
+          ...dtoWithId,
+          maskedIdentityHint: {
+            identityId: 'sender-phone-id-1',
+            revealedIndices: [1, 5, 8],
+          },
+        }),
+      ).rejects.toThrow('KMS decrypt failed');
+    });
+
     it('should emit LIKE_SENT event with isMatched: true when reciprocal match forms', async () => {
       const mockMatch = { id: 'match-id-abc' } as any;
       prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);

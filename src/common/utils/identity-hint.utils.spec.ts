@@ -26,9 +26,12 @@ describe('identity-hint.utils', () => {
       ).toBe('alice.smith');
     });
 
-    it('should return null for unsupported types or empty values', () => {
+    it('should return null for unsupported types, malformed phones, or empty values', () => {
       expect(
         extractCanonicalMaskableValue(IdentityType.EMAIL, 'a@b.com'),
+      ).toBeNull();
+      expect(
+        extractCanonicalMaskableValue(IdentityType.PHONE, '919876543210'),
       ).toBeNull();
       expect(
         extractCanonicalMaskableValue(IdentityType.PHONE, '   '),

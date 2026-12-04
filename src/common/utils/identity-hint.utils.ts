@@ -37,10 +37,9 @@ export function extractCanonicalMaskableValue(
         return parsed.nationalNumber;
       }
     } catch {
-      // Fallback for non-E.164 digit strings
+      return null;
     }
-    const digitsOnly = trimmed.replace(/\D/g, '');
-    return digitsOnly.length > 0 ? digitsOnly : null;
+    return null;
   }
 
   if (type === IdentityType.INSTAGRAM) {
