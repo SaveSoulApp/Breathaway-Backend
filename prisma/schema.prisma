@@ -208,6 +208,10 @@ model Like {
   status LikeStatus @default(PENDING)
   label  String?
 
+  notifyRecipientAnonymously Boolean @default(true)
+  senderHintIdentityId       String?
+  senderMaskedHint           String?
+
   matchAsLikeOne Match? @relation("MatchLikeOne")
   matchAsLikeTwo Match? @relation("MatchLikeTwo")
 

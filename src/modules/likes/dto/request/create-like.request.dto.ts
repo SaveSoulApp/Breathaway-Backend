@@ -2,6 +2,9 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IdentityType, IntentType } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -55,6 +58,38 @@ export class TargetIdentityInputDto {
     typeof value === 'string' ? value.toLowerCase() : value,
   )
   platformId?: string;
+}
+
+/**
+ * Optional masked identity hint configuration supplied by the sender when
+ * `notifyRecipientAnonymously` is true.
+ *
+ * The client specifies one of the sender's own verified PHONE or INSTAGRAM
+ * identities and up to 3 character/digit positions to expose. The server
+ * validates ownership and constructs the masked string.
+ */
+export class MaskedIdentityHintDto {
+  @ApiProperty({
+    description:
+      'Verified PHONE or INSTAGRAM Identity ID owned by the sender to generate the hint from',
+    example: '01M5F3E5DA9G9DMEM93V3K1T5F',
+  })
+  @IsString()
+  @IsNotEmpty()
+  identityId: string;
+
+  @ApiProperty({
+    description:
+      '0-based character/digit positions in the canonical identity value to reveal (1 to 3 unique indices)',
+    type: [Number],
+    example: [1, 5, 8],
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @IsInt({ each: true })
+  @Min(0, { each: true })
+  revealedIndices: number[];
 }
 
 /**
@@ -134,4 +169,19 @@ export class CreateLikeRequestDto {
   @IsOptional()
   @IsBoolean()
   notifyRecipientAnonymously?: boolean = true;
+
+  /**
+   * Optional masked identity hint allowing the sender to expose up to 3 positions
+   * of their own verified PHONE or INSTAGRAM identity in the anonymous WhatsApp alert.
+   * Requires `notifyRecipientAnonymously` to be true.
+   */
+  @ApiPropertyOptional({
+    type: MaskedIdentityHintDto,
+    description:
+      'Optional masked identity hint to include in the anonymous WhatsApp notification. Only valid when notifyRecipientAnonymously is true.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => MaskedIdentityHintDto)
+  maskedIdentityHint?: MaskedIdentityHintDto;
 }

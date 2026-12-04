@@ -114,4 +114,38 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
       return payload;
     },
   },
+
+  /**
+   * PLACEHOLDER: Recipient alert when liked with a masked sender identity hint.
+   * Update `template` and variable order once Meta approves the template.
+   * - Body placeholders: {{1}} = recipient name, {{2}} = masked sender hint (e.g. "•8•••••4••1•")
+   */
+  [NotificationType.LIKE_RECEIVED_WITH_HINT]: {
+    template: 'breathaway_someone_liked_you_hint_v1',
+    language: 'en',
+    buildPayload: (data) => {
+      const name =
+        typeof data.name === 'string' && data.name.trim().length > 0
+          ? data.name.trim()
+          : 'there';
+      const maskedHint =
+        typeof data.maskedHint === 'string' && data.maskedHint.trim().length > 0
+          ? data.maskedHint.trim()
+          : '';
+      const variables =
+        Array.isArray(data.variables) && data.variables.length > 0
+          ? data.variables
+          : [name, maskedHint];
+      const payload: Record<string, unknown> = {
+        variables,
+      };
+      if (
+        typeof data.buttonUrlVariable === 'string' &&
+        data.buttonUrlVariable.trim().length > 0
+      ) {
+        payload.buttonUrlVariable = data.buttonUrlVariable.trim();
+      }
+      return payload;
+    },
+  },
 };

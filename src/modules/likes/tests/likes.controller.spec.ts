@@ -29,6 +29,8 @@ describe('LikesController', () => {
     intent: IntentType.RELATIONSHIP,
     status: LikeStatus.PENDING,
     label: null,
+    notifyRecipientAnonymously: true,
+    senderMaskedHint: null,
     matchId: null,
     createdAt: DateUtil.now(),
     expiresAt: DateUtil.now(),

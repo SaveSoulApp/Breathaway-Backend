@@ -382,6 +382,32 @@ export class NotificationEventsListener extends BaseService {
     const bufferTtlSeconds = bufferDays * 24 * 60 * 60;
     const dedupKey = `whatsapp:like_buffer:${CryptoUtils.toHex(targetIdentity.publicValueHash)}`;
 
+    const senderMaskedHint = event.senderMaskedHint?.trim() || null;
+
+    if (senderMaskedHint) {
+      this.logger.debug(
+        'Dispatching WhatsApp like notification with masked identity hint',
+        {
+          senderUserId: event.userId,
+          targetIdentityId: event.targetIdentityId,
+          likeId: event.likeId,
+          step: 'whatsapp_like_hint_dispatch',
+        },
+      );
+
+      await this.whatsAppProvider.sendDirectPhone({
+        to: recipientPhone.phoneDigits,
+        type: NotificationType.LIKE_RECEIVED_WITH_HINT,
+        params: {
+          ...(recipientFirstName ? { name: recipientFirstName } : {}),
+          maskedHint: senderMaskedHint,
+        },
+        dedupKey,
+        dedupTtlSeconds: bufferTtlSeconds,
+      });
+      return;
+    }
+
     await this.whatsAppProvider.sendDirectPhone({
       to: recipientPhone.phoneDigits,
       type: NotificationType.LIKE_RECEIVED,

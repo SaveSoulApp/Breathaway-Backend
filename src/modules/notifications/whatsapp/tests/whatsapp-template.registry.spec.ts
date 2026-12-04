@@ -104,4 +104,26 @@ describe('WhatsAppTemplateRegistry', () => {
       expect(payload?.buttonUrlVariable).toBeUndefined();
     });
   });
+
+  describe('LIKE_RECEIVED_WITH_HINT template', () => {
+    const config =
+      WHATSAPP_TEMPLATE_MAP[NotificationType.LIKE_RECEIVED_WITH_HINT];
+
+    it('should have placeholder template name and language', () => {
+      expect(config).toBeDefined();
+      expect(config?.template).toBe('breathaway_someone_liked_you_hint_v1');
+      expect(config?.language).toBe('en');
+    });
+
+    it('should include recipient name (or "there") and maskedHint in variables', () => {
+      expect(
+        config?.buildPayload?.({ maskedHint: '•8•••4••1•' })?.variables,
+      ).toEqual(['there', '•8•••4••1•']);
+
+      expect(
+        config?.buildPayload?.({ name: '  Priya  ', maskedHint: '@j••••d•••9' })
+          ?.variables,
+      ).toEqual(['Priya', '@j••••d•••9']);
+    });
+  });
 });
