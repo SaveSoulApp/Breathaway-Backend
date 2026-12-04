@@ -3,7 +3,6 @@ import { IdentityType, IntentType } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
-  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsEnum,
@@ -69,27 +68,27 @@ export class TargetIdentityInputDto {
  * validates ownership and constructs the masked string.
  */
 export class MaskedIdentityHintDto {
-  @ApiProperty({
+  @ApiPropertyOptional({
     description:
-      'Verified PHONE or INSTAGRAM Identity ID owned by the sender to generate the hint from',
+      'Verified PHONE or INSTAGRAM Identity ID owned by the sender to generate the hint from. If omitted/empty, no hint is sent.',
     example: '01M5F3E5DA9G9DMEM93V3K1T5F',
   })
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  identityId: string;
+  identityId?: string;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     description:
-      '0-based character/digit positions in the canonical identity value to reveal (1 to 3 unique indices)',
+      '0-based character/digit positions in the canonical identity value to reveal (up to 3 unique indices). If omitted/empty, no hint is sent.',
     type: [Number],
     example: [1, 5, 8],
   })
+  @IsOptional()
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(3)
   @IsInt({ each: true })
   @Min(0, { each: true })
-  revealedIndices: number[];
+  revealedIndices?: number[];
 }
 
 /**

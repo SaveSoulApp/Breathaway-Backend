@@ -974,7 +974,10 @@ export class LikesService extends BaseService {
     hintIdentityType?: IdentityType;
     hintRevealedCount?: number;
   }> {
-    if (!dto.maskedIdentityHint) {
+    const identityId = dto.maskedIdentityHint?.identityId?.trim();
+    const revealedIndices = dto.maskedIdentityHint?.revealedIndices;
+
+    if (!identityId || !revealedIndices || revealedIndices.length === 0) {
       return { senderHintIdentityId: null, senderMaskedHint: null };
     }
 
@@ -985,7 +988,6 @@ export class LikesService extends BaseService {
       );
     }
 
-    const { identityId, revealedIndices } = dto.maskedIdentityHint;
     const senderIdentity = await this.prisma.identity.findFirst({
       where: {
         id: identityId,

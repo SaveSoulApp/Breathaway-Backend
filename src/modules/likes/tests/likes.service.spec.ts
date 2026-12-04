@@ -440,6 +440,40 @@ describe('LikesService', () => {
       );
     });
 
+    it('should fall back to standard anonymous like (no error, no hint) when maskedIdentityHint has empty revealedIndices or missing identityId', async () => {
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      prisma.like.findFirst.mockResolvedValue(null);
+      prisma.match.findUnique.mockResolvedValue(null);
+      prisma.like.create.mockResolvedValue(mockLikeData);
+
+      await service.create(userId, {
+        ...dtoWithId,
+        notifyRecipientAnonymously: true,
+        maskedIdentityHint: {
+          identityId: 'sender-phone-id-1',
+          revealedIndices: [],
+        },
+      });
+
+      expect(prisma.like.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            notifyRecipientAnonymously: true,
+            senderHintIdentityId: null,
+            senderMaskedHint: null,
+          }),
+        }),
+      );
+
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        LIKE_SENT_EVENT,
+        expect.objectContaining({
+          notifyRecipientAnonymously: true,
+          senderMaskedHint: null,
+        }),
+      );
+    });
+
     it('should throw InvalidMaskedHintException when maskedIdentityHint is provided with notifyRecipientAnonymously=false', async () => {
       await expect(
         service.create(userId, {
