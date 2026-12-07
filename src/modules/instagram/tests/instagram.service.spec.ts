@@ -382,6 +382,29 @@ describe('InstagramService', () => {
       expect(result.messageId).toBe('meta-msg-custom-ver');
     });
 
+    it('should use configured INSTAGRAM_ACCOUNT_ID when set in ConfigService', async () => {
+      gcpSecretManager.getSecret.mockResolvedValueOnce('secret-manager-token');
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'INSTAGRAM_ACCOUNT_ID') return ' 17841400008460000 ';
+        return undefined;
+      });
+      mockHttpClient.post.mockResolvedValueOnce({
+        data: {
+          recipient_id: recipientId,
+          message_id: 'meta-msg-ig-id',
+        },
+      });
+
+      const result = await service.sendDirectMessage(recipientId, messageText);
+
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://graph.facebook.com/v24.0/17841400008460000/messages',
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(result.messageId).toBe('meta-msg-ig-id');
+    });
+
     it('should fall back to ConfigService if Secret Manager fails and send message', async () => {
       gcpSecretManager.getSecret.mockRejectedValueOnce(
         new Error('Secret Manager error'),

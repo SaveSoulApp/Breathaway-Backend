@@ -219,7 +219,9 @@ export class InstagramService extends BaseService {
       const apiVersion =
         this.configService.get<string>('INSTAGRAM_GRAPH_API_VERSION') ||
         this.defaultApiVersion;
-      const url = `${this.baseUrl}/${apiVersion}/me/messages`;
+      const accountId =
+        this.configService.get<string>('INSTAGRAM_ACCOUNT_ID')?.trim() || 'me';
+      const url = `${this.baseUrl}/${apiVersion}/${encodeURIComponent(accountId)}/messages`;
       const response = await this.httpClient.post<{
         recipient_id: string;
         message_id: string;

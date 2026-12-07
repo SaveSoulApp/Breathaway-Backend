@@ -191,6 +191,7 @@ export const envValidationSchema = Joi.object({
   // 11. Integrations & External Webhooks
   // ============================================================================
   INSTAGRAM_ACCESS_TOKEN: Joi.string().optional(),
+  INSTAGRAM_ACCOUNT_ID: Joi.string().allow('').required(),
   INSTAGRAM_GRAPH_API_VERSION: Joi.string().default('v21.0'),
   IPINFO_TOKEN: Joi.string().optional(),
   IPINFO_TIMEOUT_MS: Joi.number().integer().min(100).default(1500),
