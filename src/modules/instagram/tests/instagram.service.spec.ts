@@ -91,7 +91,7 @@ describe('InstagramService', () => {
       const result = await service.refreshAccessToken(currentToken);
 
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',
@@ -116,7 +116,7 @@ describe('InstagramService', () => {
       const result = await service.refreshAccessToken(currentToken);
 
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',
@@ -175,7 +175,7 @@ describe('InstagramService', () => {
         'INSTAGRAM_ACCESS_TOKEN',
       );
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',
@@ -217,7 +217,7 @@ describe('InstagramService', () => {
       );
       expect(configService.get).toHaveBeenCalledWith('INSTAGRAM_ACCESS_TOKEN');
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',
@@ -308,7 +308,7 @@ describe('InstagramService', () => {
         GcpSecretName.INSTAGRAM_ACCESS_TOKEN,
       );
       expect(mockHttpClient.post).toHaveBeenCalledWith(
-        'https://graph.instagram.com/v24.0/me/messages',
+        'https://graph.facebook.com/v24.0/me/messages',
         {
           recipient: { id: recipientId },
           message: { text: messageText },
@@ -349,7 +349,7 @@ describe('InstagramService', () => {
       const result = await service.sendDirectMessage(recipientId, longText);
 
       expect(mockHttpClient.post).toHaveBeenCalledWith(
-        'https://graph.instagram.com/v24.0/me/messages',
+        'https://graph.facebook.com/v24.0/me/messages',
         {
           recipient: { id: recipientId },
           message: { text: expectedText },
@@ -375,7 +375,7 @@ describe('InstagramService', () => {
       const result = await service.sendDirectMessage(recipientId, messageText);
 
       expect(mockHttpClient.post).toHaveBeenCalledWith(
-        'https://graph.instagram.com/v25.0/me/messages',
+        'https://graph.facebook.com/v25.0/me/messages',
         expect.anything(),
         expect.anything(),
       );
@@ -401,7 +401,7 @@ describe('InstagramService', () => {
 
       expect(configService.get).toHaveBeenCalledWith('INSTAGRAM_ACCESS_TOKEN');
       expect(mockHttpClient.post).toHaveBeenCalledWith(
-        'https://graph.instagram.com/v24.0/me/messages',
+        'https://graph.facebook.com/v24.0/me/messages',
         expect.anything(),
         {
           headers: {

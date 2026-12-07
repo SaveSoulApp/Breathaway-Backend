@@ -36,7 +36,7 @@ export class InstagramService extends BaseService {
     super(logger);
   }
 
-  private readonly baseUrl = 'https://graph.instagram.com';
+  private readonly baseUrl = 'https://graph.facebook.com';
 
   /**
    * Graph API version for Instagram endpoints.
@@ -139,6 +139,7 @@ export class InstagramService extends BaseService {
       accessToken = this.configService.get<string>('INSTAGRAM_ACCESS_TOKEN');
     }
 
+    accessToken = accessToken?.trim();
     if (!accessToken) {
       this.logger.error('INSTAGRAM_ACCESS_TOKEN is not configured', {
         step: 'refresh_system',
@@ -205,6 +206,7 @@ export class InstagramService extends BaseService {
       accessToken = this.configService.get<string>('INSTAGRAM_ACCESS_TOKEN');
     }
 
+    accessToken = accessToken?.trim();
     if (!accessToken) {
       this.logger.error('INSTAGRAM_ACCESS_TOKEN is not configured', {
         ...ctx,
