@@ -51,7 +51,7 @@ describe('identity-hint.utils', () => {
   });
 
   describe('buildMaskedIdentityHint', () => {
-    it('should mask PHONE national digits revealing only selected indices with bullet character', () => {
+    it('should mask PHONE national digits with country calling code and bullet character', () => {
       // Arrange & Act
       const result = buildMaskedIdentityHint(
         IdentityType.PHONE,
@@ -62,7 +62,7 @@ describe('identity-hint.utils', () => {
       // Assert
       expect(result).toEqual({
         valid: true,
-        maskedHint: '•8•••4••1•',
+        maskedHint: '+91 •8•••4••1•',
         revealedCount: 3,
       });
     });

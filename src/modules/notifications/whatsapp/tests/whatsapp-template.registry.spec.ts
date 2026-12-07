@@ -115,15 +115,47 @@ describe('WhatsAppTemplateRegistry', () => {
       expect(config?.language).toBe('en');
     });
 
-    it('should include recipient name (or "there") and maskedHint in variables', () => {
+    it('should include recipient name (or "there") and formatted clue hint in variables', () => {
       expect(
-        config?.buildPayload?.({ maskedHint: '•8•••4••1•' })?.variables,
-      ).toEqual(['there', '•8•••4••1•']);
+        config?.buildPayload?.({
+          maskedHint: '+91 •8•••4••1•',
+          hintIdentityType: 'PHONE',
+        })?.variables,
+      ).toEqual([
+        'there',
+        'They chose to show you part of their number as a clue: +91 •8•••4••1•',
+      ]);
 
       expect(
-        config?.buildPayload?.({ name: '  Priya  ', maskedHint: '@j••••d•••9' })
-          ?.variables,
-      ).toEqual(['Priya', '@j••••d•••9']);
+        config?.buildPayload?.({
+          name: '  Priya  ',
+          maskedHint: '@j••••d•••9',
+          hintIdentityType: 'INSTAGRAM',
+        })?.variables,
+      ).toEqual([
+        'Priya',
+        'They chose to show you part of their Instagram handle as a clue: @j••••d•••9',
+      ]);
+
+      expect(
+        config?.buildPayload?.({
+          name: 'Anamika',
+          maskedHint: '@j••••d•••9',
+        })?.variables,
+      ).toEqual([
+        'Anamika',
+        'They chose to show you part of their Instagram handle as a clue: @j••••d•••9',
+      ]);
+
+      expect(
+        config?.buildPayload?.({
+          name: 'Anamika',
+          maskedHint: '+91 •8•••4••1•',
+        })?.variables,
+      ).toEqual([
+        'Anamika',
+        'They chose to show you part of their number as a clue: +91 •8•••4••1•',
+      ]);
     });
   });
 });

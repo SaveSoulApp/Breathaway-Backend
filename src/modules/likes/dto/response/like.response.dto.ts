@@ -75,7 +75,7 @@ export class LikeResponseDto extends BaseAuditExcludeDto {
   @ApiPropertyOptional({
     description:
       'Server-generated masked hint of the sender identity if the sender opted to reveal partial characters.',
-    example: '•8•••••4••1•',
+    example: '+91 •8•••4••1•',
     nullable: true,
   })
   @Expose()

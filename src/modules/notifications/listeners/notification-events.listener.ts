@@ -401,6 +401,9 @@ export class NotificationEventsListener extends BaseService {
         params: {
           ...(recipientFirstName ? { name: recipientFirstName } : {}),
           maskedHint: senderMaskedHint,
+          ...(event.senderHintIdentityType
+            ? { hintIdentityType: event.senderHintIdentityType }
+            : {}),
         },
         dedupKey,
         dedupTtlSeconds: bufferTtlSeconds,

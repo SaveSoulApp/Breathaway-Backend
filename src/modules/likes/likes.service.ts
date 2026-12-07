@@ -647,6 +647,7 @@ export class LikesService extends BaseService {
         matchId !== null,
         notifyRecipientAnonymously,
         resolvedHint.senderMaskedHint,
+        resolvedHint.hintIdentityType ?? null,
       ),
     );
 

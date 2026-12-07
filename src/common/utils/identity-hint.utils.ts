@@ -132,12 +132,34 @@ export function buildMaskedIdentityHint(
     uniqueIndices.has(idx) ? ch : MASKED_HINT_CHAR,
   ).join('');
 
-  const formattedHint =
-    type === IdentityType.INSTAGRAM ? `@${maskedChars}` : maskedChars;
+  const formattedHint = formatMaskedHint(type, rawPublicValue, maskedChars);
 
   return {
     valid: true,
     maskedHint: formattedHint,
     revealedCount: uniqueIndices.size,
   };
+}
+
+function formatMaskedHint(
+  type: IdentityType,
+  rawPublicValue: string,
+  maskedChars: string,
+): string {
+  if (type === IdentityType.INSTAGRAM) {
+    return `@${maskedChars}`;
+  }
+
+  if (type === IdentityType.PHONE) {
+    try {
+      const parsed = parsePhoneNumberWithError(rawPublicValue.trim());
+      if (parsed.countryCallingCode) {
+        return `+${parsed.countryCallingCode} ${maskedChars}`;
+      }
+    } catch {
+      return maskedChars;
+    }
+  }
+
+  return maskedChars;
 }

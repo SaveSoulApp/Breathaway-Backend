@@ -651,7 +651,8 @@ describe('NotificationEventsListener', () => {
         'like-1',
         false,
         true,
-        '•8•••4••1•',
+        '+91 •8•••4••1•',
+        IdentityType.PHONE,
       );
 
       await listener.handleLikeSent(event);
@@ -660,7 +661,11 @@ describe('NotificationEventsListener', () => {
       expect(whatsAppProvider.sendDirectPhone).toHaveBeenCalledWith({
         to: '919876543210',
         type: NotificationType.LIKE_RECEIVED_WITH_HINT,
-        params: { name: 'Anamika', maskedHint: '•8•••4••1•' },
+        params: {
+          name: 'Anamika',
+          maskedHint: '+91 •8•••4••1•',
+          hintIdentityType: IdentityType.PHONE,
+        },
         dedupKey: `whatsapp:like_buffer:${Buffer.from(
           'hash-indian-hint',
         ).toString('hex')}`,
