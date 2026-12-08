@@ -66,7 +66,7 @@ describe('WhatsAppTemplateRegistry', () => {
 
     it('should have correct template name and language', () => {
       expect(config).toBeDefined();
-      expect(config?.template).toBe('breathaway_someone_liked_you_v2');
+      expect(config?.template).toBe('breathaway_someone_liked_you_v3');
       expect(config?.language).toBe('en');
     });
 

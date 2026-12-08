@@ -431,7 +431,7 @@ describe('WhatsAppProviderService', () => {
       expect(mockWhatsAppAdapter.send).toHaveBeenCalledTimes(1);
       expect(mockWhatsAppAdapter.send).toHaveBeenCalledWith({
         to: '919876543210',
-        template: 'breathaway_someone_liked_you_v2',
+        template: 'breathaway_someone_liked_you_v3',
         language: 'en',
         params: { variables: ['Anamika'] },
       });
@@ -449,7 +449,7 @@ describe('WhatsAppProviderService', () => {
       expect(mockWhatsAppAdapter.send).toHaveBeenCalledTimes(1);
       expect(mockWhatsAppAdapter.send).toHaveBeenCalledWith({
         to: '919876543210',
-        template: 'breathaway_someone_liked_you_v2',
+        template: 'breathaway_someone_liked_you_v3',
         language: 'en',
         params: { variables: ['there'] },
       });
