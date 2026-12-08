@@ -81,6 +81,10 @@ describe('CashfreeGateway', () => {
           customer_name: 'Test User',
           customer_email: undefined,
         },
+        order_meta: {
+          return_url:
+            'https://breathaway.app/app/pay/return?order_id={order_id}',
+        },
       });
       expect(result).toEqual({
         gatewayOrderId: 'rcpt_123',
@@ -96,6 +100,58 @@ describe('CashfreeGateway', () => {
           },
         },
       });
+    });
+
+    it('should derive order_meta.return_url from configured APP_URL and strip trailing slashes', async () => {
+      // Arrange
+      const customConfigMock = {
+        getOrThrow: jest.fn().mockImplementation((key: string) => {
+          if (key === 'CASHFREE_APP_ID') return mockAppId;
+          if (key === 'CASHFREE_SECRET_KEY') return mockSecretKey;
+          throw new Error(`Unexpected key: ${key}`);
+        }),
+        get: jest.fn().mockImplementation((key: string) => {
+          if (key === 'NODE_ENV') return 'development';
+          if (key === 'APP_URL') return 'https://dev.breathaway.app/app/';
+          return undefined;
+        }),
+      } as unknown as jest.Mocked<ConfigService>;
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          CashfreeGateway,
+          { provide: ConfigService, useValue: customConfigMock },
+        ],
+      }).compile();
+      const devGateway = module.get<CashfreeGateway>(CashfreeGateway);
+      const client = (devGateway as any).client;
+      jest.spyOn(client, 'PGCreateOrder').mockResolvedValue({
+        data: {
+          order_id: 'rcpt_456',
+          order_amount: 199.0,
+          order_currency: 'INR',
+          payment_session_id: 'session_dev_123',
+          created_at: '2026-10-08T12:00:00Z',
+        },
+      } as any);
+
+      // Act
+      await devGateway.createOrder({
+        amount: 19900,
+        currency: 'INR',
+        receipt: 'rcpt_456',
+        userId: 'user_ulid_456',
+      });
+
+      // Assert
+      expect(client.PGCreateOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          order_meta: {
+            return_url:
+              'https://dev.breathaway.app/app/pay/return?order_id={order_id}',
+          },
+        }),
+      );
     });
 
     it('should throw GatewayOrderCreationException when Cashfree API call fails', async () => {

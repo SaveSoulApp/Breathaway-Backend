@@ -33,12 +33,16 @@ export class CashfreeGateway implements PaymentGatewayAdapter {
   private readonly client: Cashfree;
   private readonly appId: string;
   private readonly secretKey: string;
+  private readonly appUrl: string;
 
   constructor(private readonly configService: ConfigService) {
     this.appId = this.configService.getOrThrow<string>('CASHFREE_APP_ID');
     this.secretKey = this.configService.getOrThrow<string>(
       'CASHFREE_SECRET_KEY',
     );
+    this.appUrl = (
+      this.configService.get<string>('APP_URL') || 'https://breathaway.app/app'
+    ).replace(/\/+$/, '');
 
     const isProduction =
       this.configService.get<string>('NODE_ENV') === 'production';
@@ -79,6 +83,9 @@ export class CashfreeGateway implements PaymentGatewayAdapter {
         customer_phone: params.userContact || '9999999999',
         customer_name: params.userName || undefined,
         customer_email: params.userEmail || undefined,
+      },
+      order_meta: {
+        return_url: `${this.appUrl}/pay/return?order_id={order_id}`,
       },
     };
 
