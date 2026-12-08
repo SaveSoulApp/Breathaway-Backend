@@ -30,6 +30,7 @@ export const TRUNCATED_DATABASE_TABLES = [
   'SubscriptionEvent',
   'Transaction',
   'User',
+  'UserLegalConsent',
   'UserProfile',
   'UserSession',
   'UserSubscription',
@@ -231,9 +232,9 @@ export class AdminService extends BaseService {
   /**
    * Truncates database contents for internal and staging testing from scratch.
    *
-   * Executes atomic CASCADE truncation across all 20 user, session, interaction,
-   * ledger, and order tables, while completely preserving subscription plans,
-   * pricing history, and payment gateway configurations.
+   * Executes atomic CASCADE truncation across all 21 user, session, interaction,
+   * ledger, consent, and order tables, while completely preserving subscription plans,
+   * pricing history, legal document versions, and payment gateway configurations.
    *
    * @param dto - Container for confirmation keyword and operational reason.
    * @returns Summary of successfully truncated tables and execution timestamp.
@@ -268,6 +269,7 @@ export class AdminService extends BaseService {
           "SubscriptionEvent",
           "Transaction",
           "User",
+          "UserLegalConsent",
           "UserProfile",
           "UserSession",
           "UserSubscription"

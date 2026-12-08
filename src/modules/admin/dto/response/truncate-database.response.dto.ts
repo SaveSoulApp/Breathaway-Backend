@@ -29,6 +29,7 @@ export class TruncateDatabaseResponseDto {
       'SubscriptionEvent',
       'Transaction',
       'User',
+      'UserLegalConsent',
       'UserProfile',
       'UserSession',
       'UserSubscription',
