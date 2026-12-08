@@ -36,7 +36,7 @@ export class InstagramService extends BaseService {
     super(logger);
   }
 
-  private readonly baseUrl = 'https://graph.instagram.com';
+  private readonly baseUrl = 'https://graph.facebook.com';
 
   /**
    * Graph API version for Instagram endpoints.
@@ -104,9 +104,9 @@ export class InstagramService extends BaseService {
    * refreshing it via the Graph API, and persisting the updated token back to
    * GCP Secret Manager.
    *
-   * Designed for automated rotation jobs — no token needs to be supplied externally.
-   * Logs and throws immediately if the config value is absent, preventing a silent
-   * no-op rotation.
+   * @deprecated No longer needed for scheduled rotation because the Instagram
+   * System User access token never expires under the unified Facebook/Instagram
+   * login experience.
    *
    * @returns The raw Graph API response containing the new token and its expiry.
    * @throws {MissingInstagramConfigException} When `INSTAGRAM_ACCESS_TOKEN` is not
@@ -139,6 +139,7 @@ export class InstagramService extends BaseService {
       accessToken = this.configService.get<string>('INSTAGRAM_ACCESS_TOKEN');
     }
 
+    accessToken = accessToken?.trim();
     if (!accessToken) {
       this.logger.error('INSTAGRAM_ACCESS_TOKEN is not configured', {
         step: 'refresh_system',
@@ -205,6 +206,7 @@ export class InstagramService extends BaseService {
       accessToken = this.configService.get<string>('INSTAGRAM_ACCESS_TOKEN');
     }
 
+    accessToken = accessToken?.trim();
     if (!accessToken) {
       this.logger.error('INSTAGRAM_ACCESS_TOKEN is not configured', {
         ...ctx,
@@ -217,7 +219,9 @@ export class InstagramService extends BaseService {
       const apiVersion =
         this.configService.get<string>('INSTAGRAM_GRAPH_API_VERSION') ||
         this.defaultApiVersion;
-      const url = `${this.baseUrl}/${apiVersion}/me/messages`;
+      const accountId =
+        this.configService.get<string>('INSTAGRAM_ACCOUNT_ID')?.trim() || 'me';
+      const url = `${this.baseUrl}/${apiVersion}/${encodeURIComponent(accountId)}/messages`;
       const response = await this.httpClient.post<{
         recipient_id: string;
         message_id: string;

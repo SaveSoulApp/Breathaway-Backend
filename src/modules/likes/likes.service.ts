@@ -5,6 +5,7 @@ import { SortOrder } from '@common/enums';
 import { DateUtil, dayjs } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { isE164Phone } from '@common/utils/identity.utils';
+import { buildMaskedIdentityHint } from '@common/utils/identity-hint.utils';
 import { BaseService } from '@core/base';
 import { CryptoUtils } from '@core/crypto/crypto.utils';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
@@ -21,6 +22,7 @@ import {
   IdentityNotFoundException,
   InsufficientCreditsException,
   InvalidLikeStateException,
+  InvalidMaskedHintException,
   LikeNotFoundException,
   MissingTargetIdentityException,
   SelfLikeException,
@@ -82,6 +84,8 @@ export class LikesService extends BaseService {
       ...ctx,
       step: 'init',
     });
+
+    await this.resolveMaskedIdentityHint(userId, dto);
 
     let targetIdentityId = dto.targetIdentityId;
 
@@ -197,6 +201,10 @@ export class LikesService extends BaseService {
     this.logger.log('Like creation started', { ...ctx, step: 'init' });
 
     // Step 1: Credit check
+    // Validate and construct masked identity hint before mutating state
+    const resolvedHint = await this.resolveMaskedIdentityHint(userId, dto);
+    const notifyRecipientAnonymously = dto.notifyRecipientAnonymously ?? true;
+
     const hasSufficient = await this.creditsService.hasSufficientCredits(
       userId,
       LikesConfig.CREDITS_PER_LIKE,
@@ -466,6 +474,9 @@ export class LikesService extends BaseService {
               intent: dto.intent,
               status: LikeStatus.PENDING,
               label: encryptedLabel,
+              notifyRecipientAnonymously,
+              senderHintIdentityId: resolvedHint.senderHintIdentityId,
+              senderMaskedHint: resolvedHint.senderMaskedHint,
               expiresAt,
               deletedAt: null,
             },
@@ -498,6 +509,9 @@ export class LikesService extends BaseService {
               intent: dto.intent,
               status: LikeStatus.PENDING,
               label: encryptedLabel,
+              notifyRecipientAnonymously,
+              senderHintIdentityId: resolvedHint.senderHintIdentityId,
+              senderMaskedHint: resolvedHint.senderMaskedHint,
               expiresAt,
             },
             select: {
@@ -600,6 +614,15 @@ export class LikesService extends BaseService {
         targetIdentityType: targetIdentity.type,
         maskedValue: targetIdentity.publicValueMasked,
         publicValueHash: CryptoUtils.toHex(targetIdentity.publicValueHash),
+        notifyRecipientAnonymously,
+        hasMaskedIdentityHint: resolvedHint.senderMaskedHint !== null,
+        ...(resolvedHint.senderMaskedHint
+          ? {
+              hintIdentityType: resolvedHint.hintIdentityType,
+              hintRevealedCount: resolvedHint.hintRevealedCount,
+              senderMaskedHint: resolvedHint.senderMaskedHint,
+            }
+          : {}),
       },
     });
 
@@ -607,6 +630,8 @@ export class LikesService extends BaseService {
       ...ctx,
       likeId: like.id,
       targetIdentityId: targetIdentity.id,
+      notifyRecipientAnonymously,
+      hasMaskedIdentityHint: resolvedHint.senderMaskedHint !== null,
     });
 
     this.eventEmitter.emit(
@@ -620,7 +645,9 @@ export class LikesService extends BaseService {
         targetIdentity.id,
         like.id,
         matchId !== null,
-        dto.notifyRecipientAnonymously ?? true,
+        notifyRecipientAnonymously,
+        resolvedHint.senderMaskedHint,
+        resolvedHint.hintIdentityType ?? null,
       ),
     );
 
@@ -929,6 +956,139 @@ export class LikesService extends BaseService {
   }
 
   // ----- Private helpers -----
+
+  /**
+   * Validates and builds the server-side masked identity hint when requested.
+   *
+   * Enforces:
+   * - `notifyRecipientAnonymously` must be `true` (default).
+   * - `identityId` must belong to `userId`, be active (`deletedAt: null`),
+   *   be verified (`isVerified: true`), and be of type `PHONE` or `INSTAGRAM`.
+   * - `revealedIndices` must pass length, bounds, and overexposure checks.
+   */
+  private async resolveMaskedIdentityHint(
+    userId: string,
+    dto: CreateLikeRequestDto,
+  ): Promise<{
+    senderHintIdentityId: string | null;
+    senderMaskedHint: string | null;
+    hintIdentityType?: IdentityType;
+    hintRevealedCount?: number;
+  }> {
+    const identityId = dto.maskedIdentityHint?.identityId?.trim();
+    const revealedIndices = dto.maskedIdentityHint?.revealedIndices;
+
+    if (!identityId || !revealedIndices || revealedIndices.length === 0) {
+      return { senderHintIdentityId: null, senderMaskedHint: null };
+    }
+
+    const notifyAnonymously = dto.notifyRecipientAnonymously ?? true;
+    if (!notifyAnonymously) {
+      this.logger.warn(
+        'Masked identity hint rejected: notifyRecipientAnonymously is false',
+        { userId, step: 'resolve_masked_hint' },
+      );
+      throw new InvalidMaskedHintException(
+        'Masked identity hint can only be used when notifyRecipientAnonymously is enabled',
+      );
+    }
+
+    const senderIdentity = await this.prisma.identity.findFirst({
+      where: {
+        id: identityId,
+        userId,
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        type: true,
+        isVerified: true,
+        publicValueCiphertext: true,
+        publicValueIv: true,
+        publicValueTag: true,
+        publicValueWrappedKey: true,
+        publicValueKeyId: true,
+      },
+    });
+
+    if (!senderIdentity) {
+      this.logger.warn(
+        'Masked identity hint rejected: identity not found for user',
+        {
+          userId,
+          senderHintIdentityId: identityId,
+          step: 'resolve_masked_hint',
+        },
+      );
+      throw new InvalidMaskedHintException(
+        'Referenced hint identity was not found for this user',
+      );
+    }
+
+    if (!senderIdentity.isVerified) {
+      this.logger.warn(
+        'Masked identity hint rejected: identity is not verified',
+        {
+          userId,
+          senderHintIdentityId: senderIdentity.id,
+          step: 'resolve_masked_hint',
+        },
+      );
+      throw new InvalidMaskedHintException(
+        'Masked identity hint can only be generated from a verified identity',
+      );
+    }
+
+    let decryptedValue: string;
+    try {
+      decryptedValue = await this.identityCryptoService.decryptPublicValue({
+        publicValueCiphertext: senderIdentity.publicValueCiphertext,
+        publicValueIv: senderIdentity.publicValueIv,
+        publicValueTag: senderIdentity.publicValueTag,
+        publicValueWrappedKey: senderIdentity.publicValueWrappedKey,
+        publicValueKeyId: senderIdentity.publicValueKeyId,
+      });
+    } catch (err) {
+      this.logger.error('Failed to decrypt sender identity for masked hint', {
+        userId,
+        senderHintIdentityId: senderIdentity.id,
+        step: 'resolve_masked_hint',
+        err: serializeError(err),
+      });
+      throw err;
+    }
+
+    const result = buildMaskedIdentityHint(
+      senderIdentity.type,
+      decryptedValue,
+      revealedIndices,
+    );
+
+    if (!result.valid) {
+      this.logger.warn('Masked identity hint rejected: invalid hint config', {
+        userId,
+        senderHintIdentityId: senderIdentity.id,
+        reason: result.reason,
+        step: 'resolve_masked_hint',
+      });
+      throw new InvalidMaskedHintException(result.reason);
+    }
+
+    this.logger.debug('Masked identity hint resolved', {
+      userId,
+      senderHintIdentityId: senderIdentity.id,
+      hintIdentityType: senderIdentity.type,
+      revealedCount: result.revealedCount,
+      step: 'resolve_masked_hint',
+    });
+
+    return {
+      senderHintIdentityId: senderIdentity.id,
+      senderMaskedHint: result.maskedHint,
+      hintIdentityType: senderIdentity.type,
+      hintRevealedCount: result.revealedCount,
+    };
+  }
 
   /**
    * Ensures a raw phone number is in E.164 format before it is hashed and encrypted.

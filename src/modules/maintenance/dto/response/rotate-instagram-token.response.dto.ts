@@ -1,6 +1,9 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Expose } from 'class-transformer';
 
+/**
+ * @deprecated Response DTO for the disabled `rotate-instagram-token` maintenance endpoint.
+ */
 export class RotateInstagramTokenResponseDto {
   @ApiProperty({
     description: 'Operation success status flag',

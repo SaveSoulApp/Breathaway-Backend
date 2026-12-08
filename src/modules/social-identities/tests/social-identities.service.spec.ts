@@ -162,7 +162,7 @@ describe('SocialidentitiesService', () => {
       });
 
       expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('https://graph.instagram.com/123?fields='),
+        expect.stringContaining('https://graph.facebook.com/123?fields='),
       );
 
       expect(contextualLogger.debug).toHaveBeenCalledWith(
@@ -184,7 +184,7 @@ describe('SocialidentitiesService', () => {
 
       expect(global.fetch).toHaveBeenCalledWith(
         expect.stringContaining(
-          'https://graph.instagram.com/123%3Fextra%3Dparam?fields=',
+          'https://graph.facebook.com/123%3Fextra%3Dparam?fields=',
         ),
       );
     });

@@ -66,7 +66,7 @@ describe('WhatsAppTemplateRegistry', () => {
 
     it('should have correct template name and language', () => {
       expect(config).toBeDefined();
-      expect(config?.template).toBe('breathaway_someone_liked_you_v2');
+      expect(config?.template).toBe('breathaway_someone_liked_you_v3');
       expect(config?.language).toBe('en');
     });
 
@@ -102,6 +102,60 @@ describe('WhatsAppTemplateRegistry', () => {
     it('should omit buttonUrlVariable when not provided', () => {
       const payload = config?.buildPayload?.({ name: 'Alex' });
       expect(payload?.buttonUrlVariable).toBeUndefined();
+    });
+  });
+
+  describe('LIKE_RECEIVED_WITH_HINT template', () => {
+    const config =
+      WHATSAPP_TEMPLATE_MAP[NotificationType.LIKE_RECEIVED_WITH_HINT];
+
+    it('should have placeholder template name and language', () => {
+      expect(config).toBeDefined();
+      expect(config?.template).toBe('breathaway_someone_liked_you_hint_v1');
+      expect(config?.language).toBe('en');
+    });
+
+    it('should include recipient name (or "there") and formatted clue hint in variables', () => {
+      expect(
+        config?.buildPayload?.({
+          maskedHint: '+91 •8•••4••1•',
+          hintIdentityType: 'PHONE',
+        })?.variables,
+      ).toEqual([
+        'there',
+        'They chose to show you part of their number as a clue: +91 •8•••4••1•',
+      ]);
+
+      expect(
+        config?.buildPayload?.({
+          name: '  Priya  ',
+          maskedHint: '@j••••d•••9',
+          hintIdentityType: 'INSTAGRAM',
+        })?.variables,
+      ).toEqual([
+        'Priya',
+        'They chose to show you part of their Instagram handle as a clue: @j••••d•••9',
+      ]);
+
+      expect(
+        config?.buildPayload?.({
+          name: 'Anamika',
+          maskedHint: '@j••••d•••9',
+        })?.variables,
+      ).toEqual([
+        'Anamika',
+        'They chose to show you part of their Instagram handle as a clue: @j••••d•••9',
+      ]);
+
+      expect(
+        config?.buildPayload?.({
+          name: 'Anamika',
+          maskedHint: '+91 •8•••4••1•',
+        })?.variables,
+      ).toEqual([
+        'Anamika',
+        'They chose to show you part of their number as a clue: +91 •8•••4••1•',
+      ]);
     });
   });
 });

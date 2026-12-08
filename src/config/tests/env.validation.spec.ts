@@ -7,6 +7,7 @@ describe('envValidationSchema', () => {
   const baseValidEnv = {
     DATABASE_URL:
       'postgresql://user:password@localhost:5432/mydb?schema=public',
+    INSTAGRAM_ACCOUNT_ID: '17841400000000000',
   };
 
   describe('valid configurations & defaults', () => {
@@ -161,6 +162,26 @@ describe('envValidationSchema', () => {
 
       expect(error).toBeDefined();
       expect(error?.message).toContain('"DATABASE_URL" is required');
+    });
+
+    it('should fail when INSTAGRAM_ACCOUNT_ID is missing', () => {
+      const { error } = envValidationSchema.validate(
+        { DATABASE_URL: baseValidEnv.DATABASE_URL },
+        envValidationOptions,
+      );
+
+      expect(error).toBeDefined();
+      expect(error?.message).toContain('"INSTAGRAM_ACCOUNT_ID" is required');
+    });
+
+    it('should allow empty string for INSTAGRAM_ACCOUNT_ID', () => {
+      const { error, value } = envValidationSchema.validate(
+        { ...baseValidEnv, INSTAGRAM_ACCOUNT_ID: '' },
+        envValidationOptions,
+      );
+
+      expect(error).toBeUndefined();
+      expect(value.INSTAGRAM_ACCOUNT_ID).toBe('');
     });
 
     it('should fail when DB_POOL_MAX is not a number', () => {
@@ -470,6 +491,7 @@ describe('envValidationSchema', () => {
     it('should inject validated and coerced numbers into ConfigService via ConfigModule', async () => {
       process.env.DATABASE_URL =
         'postgresql://user:password@localhost:5432/mydb?schema=public';
+      process.env.INSTAGRAM_ACCOUNT_ID = '17841400000000000';
       process.env.DB_POOL_MAX = '6';
       process.env.OTP_TTL = '450';
       process.env.CREDIT_EXPIRY_DAYS = '120';
@@ -515,6 +537,7 @@ describe('envValidationSchema', () => {
     it('should throw during bootstrap if an invalid environment value is passed in process.env', async () => {
       process.env.DATABASE_URL =
         'postgresql://user:password@localhost:5432/mydb?schema=public';
+      process.env.INSTAGRAM_ACCOUNT_ID = '17841400000000000';
       process.env.LOG_LEVEL = 'unsupported_log_level';
 
       await expect(

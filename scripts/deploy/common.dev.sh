@@ -37,6 +37,9 @@ export WHATSAPP_LIKE_NOTIFICATION_ENABLED='true'
 export WHATSAPP_LIKE_NOTIFICATION_BUFFER_DAYS='7'
 export WHATSAPP_LIKE_ALLOWED_COUNTRY_CODES='["+91"]'
 
+# Instagram Business Account ID (for Graph API messaging via graph.facebook.com)
+export INSTAGRAM_ACCOUNT_ID="17841444873658434"
+
 # Source shared base configurations and derived variables
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "${SCRIPT_DIR}/common.base.sh"

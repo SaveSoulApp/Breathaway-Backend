@@ -12,6 +12,8 @@ export type RawLike = {
   intent: IntentType;
   status: LikeStatus;
   label: string | null;
+  notifyRecipientAnonymously: boolean;
+  senderMaskedHint: string | null;
   createdAt: Date;
   expiresAt: Date | null;
   matchId?: string | null;
@@ -38,6 +40,8 @@ export const LIKE_SELECT = {
   intent: true,
   status: true,
   label: true,
+  notifyRecipientAnonymously: true,
+  senderMaskedHint: true,
   createdAt: true,
   expiresAt: true,
   matchAsLikeOne: { select: { id: true } },

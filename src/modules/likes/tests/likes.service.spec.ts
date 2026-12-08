@@ -29,6 +29,7 @@ import {
   IdentityNotFoundException,
   InsufficientCreditsException,
   InvalidLikeStateException,
+  InvalidMaskedHintException,
   LikeNotFoundException,
   MissingTargetIdentityException,
   SelfLikeException,
@@ -123,6 +124,7 @@ describe('LikesService', () => {
     identityCryptoServiceMock = {
       processPublicValue: jest.fn(),
       processPlatformId: jest.fn(),
+      decryptPublicValue: jest.fn(),
       encryptText: jest
         .fn()
         .mockImplementation((val: string) =>
@@ -343,8 +345,191 @@ describe('LikesService', () => {
           targetIdentityId: mockTargetIdentity.id,
           likeId: mockLikeData.id,
           notifyRecipientAnonymously: false,
+          senderMaskedHint: null,
         }),
       );
+    });
+
+    it('should build server-side masked hint for verified PHONE identity, persist it, audit it, and emit in LIKE_SENT_EVENT', async () => {
+      const senderPhoneIdentity = {
+        id: 'sender-phone-id-1',
+        type: IdentityType.PHONE,
+        isVerified: true,
+        publicValueCiphertext: Buffer.from('cipher'),
+        publicValueIv: Buffer.from('iv'),
+        publicValueTag: Buffer.from('tag'),
+        publicValueWrappedKey: Buffer.from('key'),
+        publicValueKeyId: 'k1',
+      };
+      prisma.identity.findFirst.mockResolvedValue(senderPhoneIdentity as any);
+      identityCryptoServiceMock.decryptPublicValue.mockResolvedValueOnce(
+        '+919876543210',
+      );
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      prisma.like.findFirst.mockResolvedValue(null);
+      prisma.match.findUnique.mockResolvedValue(null);
+      prisma.like.create.mockResolvedValue({
+        ...mockLikeData,
+        notifyRecipientAnonymously: true,
+        senderMaskedHint: '+91 •8•••4••1•',
+      });
+
+      await service.create(userId, {
+        ...dtoWithId,
+        notifyRecipientAnonymously: true,
+        maskedIdentityHint: {
+          identityId: 'sender-phone-id-1',
+          revealedIndices: [1, 5, 8],
+        },
+      });
+
+      expect(prisma.like.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            notifyRecipientAnonymously: true,
+            senderHintIdentityId: 'sender-phone-id-1',
+            senderMaskedHint: '+91 •8•••4••1•',
+          }),
+        }),
+      );
+
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        LIKE_SENT_EVENT,
+        expect.objectContaining({
+          notifyRecipientAnonymously: true,
+          senderMaskedHint: '+91 •8•••4••1•',
+          senderHintIdentityType: IdentityType.PHONE,
+        }),
+      );
+    });
+
+    it('should build server-side masked hint for verified INSTAGRAM identity', async () => {
+      const senderIgIdentity = {
+        id: 'sender-ig-id-1',
+        type: IdentityType.INSTAGRAM,
+        isVerified: true,
+        publicValueCiphertext: Buffer.from('cipher'),
+        publicValueIv: Buffer.from('iv'),
+        publicValueTag: Buffer.from('tag'),
+        publicValueWrappedKey: Buffer.from('key'),
+        publicValueKeyId: 'k1',
+      };
+      prisma.identity.findFirst.mockResolvedValue(senderIgIdentity as any);
+      identityCryptoServiceMock.decryptPublicValue.mockResolvedValueOnce(
+        '@John_Doe99',
+      );
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      prisma.like.findFirst.mockResolvedValue(null);
+      prisma.match.findUnique.mockResolvedValue(null);
+      prisma.like.create.mockResolvedValue(mockLikeData);
+
+      await service.create(userId, {
+        ...dtoWithId,
+        maskedIdentityHint: {
+          identityId: 'sender-ig-id-1',
+          revealedIndices: [0, 5, 9],
+        },
+      });
+
+      expect(prisma.like.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            senderHintIdentityId: 'sender-ig-id-1',
+            senderMaskedHint: '@j••••d•••9',
+          }),
+        }),
+      );
+    });
+
+    it('should fall back to standard anonymous like (no error, no hint) when maskedIdentityHint has empty revealedIndices or missing identityId', async () => {
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      prisma.like.findFirst.mockResolvedValue(null);
+      prisma.match.findUnique.mockResolvedValue(null);
+      prisma.like.create.mockResolvedValue(mockLikeData);
+
+      await service.create(userId, {
+        ...dtoWithId,
+        notifyRecipientAnonymously: true,
+        maskedIdentityHint: {
+          identityId: 'sender-phone-id-1',
+          revealedIndices: [],
+        },
+      });
+
+      expect(prisma.like.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            notifyRecipientAnonymously: true,
+            senderHintIdentityId: null,
+            senderMaskedHint: null,
+          }),
+        }),
+      );
+
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        LIKE_SENT_EVENT,
+        expect.objectContaining({
+          notifyRecipientAnonymously: true,
+          senderMaskedHint: null,
+        }),
+      );
+    });
+
+    it('should throw InvalidMaskedHintException when maskedIdentityHint is provided with notifyRecipientAnonymously=false', async () => {
+      await expect(
+        service.create(userId, {
+          ...dtoWithId,
+          notifyRecipientAnonymously: false,
+          maskedIdentityHint: {
+            identityId: 'sender-phone-id-1',
+            revealedIndices: [1, 5, 8],
+          },
+        }),
+      ).rejects.toThrow(InvalidMaskedHintException);
+    });
+
+    it('should throw InvalidMaskedHintException when hint identity is unverified', async () => {
+      prisma.identity.findFirst.mockResolvedValue({
+        id: 'sender-phone-id-1',
+        type: IdentityType.PHONE,
+        isVerified: false,
+      } as any);
+
+      await expect(
+        service.create(userId, {
+          ...dtoWithId,
+          maskedIdentityHint: {
+            identityId: 'sender-phone-id-1',
+            revealedIndices: [1, 5, 8],
+          },
+        }),
+      ).rejects.toThrow(InvalidMaskedHintException);
+    });
+
+    it('should rethrow and log when decryptPublicValue fails during masked hint resolution', async () => {
+      prisma.identity.findFirst.mockResolvedValue({
+        id: 'sender-phone-id-1',
+        type: IdentityType.PHONE,
+        isVerified: true,
+        publicValueCiphertext: Buffer.from('cipher'),
+        publicValueIv: Buffer.from('iv'),
+        publicValueTag: Buffer.from('tag'),
+        publicValueWrappedKey: Buffer.from('key'),
+        publicValueKeyId: 'k1',
+      } as any);
+      identityCryptoServiceMock.decryptPublicValue.mockRejectedValueOnce(
+        new Error('KMS decrypt failed'),
+      );
+
+      await expect(
+        service.create(userId, {
+          ...dtoWithId,
+          maskedIdentityHint: {
+            identityId: 'sender-phone-id-1',
+            revealedIndices: [1, 5, 8],
+          },
+        }),
+      ).rejects.toThrow('KMS decrypt failed');
     });
 
     it('should emit LIKE_SENT event with isMatched: true when reciprocal match forms', async () => {
@@ -453,6 +638,9 @@ describe('LikesService', () => {
           intent: IntentType.RELATIONSHIP,
           status: LikeStatus.PENDING,
           label: null,
+          notifyRecipientAnonymously: true,
+          senderHintIdentityId: null,
+          senderMaskedHint: null,
           expiresAt: null,
         },
         select: expect.any(Object),
@@ -532,6 +720,9 @@ describe('LikesService', () => {
           intent: IntentType.RELATIONSHIP,
           status: LikeStatus.PENDING,
           label: null,
+          notifyRecipientAnonymously: true,
+          senderHintIdentityId: null,
+          senderMaskedHint: null,
           expiresAt: null,
           deletedAt: null,
         },
@@ -589,6 +780,9 @@ describe('LikesService', () => {
           intent: IntentType.RELATIONSHIP,
           status: LikeStatus.PENDING,
           label: null,
+          notifyRecipientAnonymously: true,
+          senderHintIdentityId: null,
+          senderMaskedHint: null,
           expiresAt: null,
           deletedAt: null,
         },

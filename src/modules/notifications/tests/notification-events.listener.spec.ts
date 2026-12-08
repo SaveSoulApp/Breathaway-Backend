@@ -619,6 +619,60 @@ describe('NotificationEventsListener', () => {
       });
     });
 
+    it('should dispatch LIKE_RECEIVED_WITH_HINT using shared 7-day buffer when senderMaskedHint is provided', async () => {
+      prisma.identity.findFirst.mockResolvedValue({
+        id: 'identity-1',
+        type: IdentityType.PHONE,
+        userId: 'recipient-user-2',
+        publicValueHash: 'hash-indian-hint',
+        publicValueCiphertext: 'cipher',
+        publicValueIv: 'iv',
+        publicValueTag: 'tag',
+        publicValueWrappedKey: 'key',
+        publicValueKeyId: 'k1',
+        user: {
+          profile: {
+            firstName: 'enc:v1:Anamika',
+          },
+        },
+      } as never);
+
+      identityCryptoService.decryptPublicValue.mockResolvedValueOnce(
+        '+919876543210',
+      );
+
+      const event = new LikeSentEvent(
+        'sender-user-1',
+        '+91***10',
+        null,
+        'ROMANTIC',
+        null,
+        'identity-1',
+        'like-1',
+        false,
+        true,
+        '+91 •8•••4••1•',
+        IdentityType.PHONE,
+      );
+
+      await listener.handleLikeSent(event);
+
+      expect(whatsAppProvider.sendDirectPhone).toHaveBeenCalledTimes(1);
+      expect(whatsAppProvider.sendDirectPhone).toHaveBeenCalledWith({
+        to: '919876543210',
+        type: NotificationType.LIKE_RECEIVED_WITH_HINT,
+        params: {
+          name: 'Anamika',
+          maskedHint: '+91 •8•••4••1•',
+          hintIdentityType: IdentityType.PHONE,
+        },
+        dedupKey: `whatsapp:like_buffer:${Buffer.from(
+          'hash-indian-hint',
+        ).toString('hex')}`,
+        dedupTtlSeconds: 7 * 86400,
+      });
+    });
+
     it('should not dispatch WhatsApp notification when registered recipient disabled whatsapp in preferences', async () => {
       prisma.identity.findFirst.mockResolvedValue({
         id: 'identity-1',

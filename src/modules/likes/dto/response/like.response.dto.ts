@@ -63,6 +63,23 @@ export class LikeResponseDto extends BaseAuditExcludeDto {
   @ApiPropertyOptional()
   @Expose()
   expiresAt: Date | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Whether the sender opted to notify the recipient anonymously on creation.',
+    example: true,
+  })
+  @Expose()
+  notifyRecipientAnonymously?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Server-generated masked hint of the sender identity if the sender opted to reveal partial characters.',
+    example: '+91 •8•••4••1•',
+    nullable: true,
+  })
+  @Expose()
+  senderMaskedHint?: string | null;
 }
 
 /**

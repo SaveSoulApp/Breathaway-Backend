@@ -1,3 +1,5 @@
+import { IdentityType } from '@prisma/client';
+
 export const LIKE_SENT_EVENT = 'like.sent';
 
 export class LikeSentEvent {
@@ -11,5 +13,7 @@ export class LikeSentEvent {
     public readonly likeId?: string,
     public readonly isMatched: boolean = false,
     public readonly notifyRecipientAnonymously: boolean = true,
+    public readonly senderMaskedHint: string | null = null,
+    public readonly senderHintIdentityType: IdentityType | null = null,
   ) {}
 }

@@ -292,7 +292,7 @@ describe('AdminService', () => {
       reason: 'Automated test suite reset',
     };
 
-    it('should execute raw SQL truncate with CASCADE across all 20 tables and return response', async () => {
+    it('should execute raw SQL truncate with CASCADE across all 21 tables and return response', async () => {
       // Arrange
       (prisma.$executeRaw as jest.Mock).mockResolvedValue(1);
 
@@ -310,7 +310,7 @@ describe('AdminService', () => {
       expect(executedSql).toContain('CASCADE');
       expect(executedSql).toContain('RESTART IDENTITY');
 
-      // Verify each of the 20 tables is included
+      // Verify each of the 21 tables is included
       for (const table of TRUNCATED_DATABASE_TABLES) {
         expect(executedSql).toContain(`"${table}"`);
       }
@@ -320,6 +320,7 @@ describe('AdminService', () => {
       expect(executedSql).not.toContain('"SubscriptionPlanPrice"');
       expect(executedSql).not.toContain('"SubscriptionPlanPriceHistory"');
       expect(executedSql).not.toContain('"PaymentGatewayRoute"');
+      expect(executedSql).not.toContain('"LegalDocumentVersion"');
 
       // Verify audit and logger events
       expect((service as any).emitAuditLog).toHaveBeenCalledWith({

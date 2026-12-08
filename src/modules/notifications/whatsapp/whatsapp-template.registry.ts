@@ -1,3 +1,5 @@
+import { IdentityType } from '@prisma/client';
+
 import { NotificationType } from '../enums/notification-type.enum';
 
 /**
@@ -91,27 +93,69 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
    * - Button is a static URL (https://www.breathaway.app/) -> no buttonUrlVariable needed by default.
    */
   [NotificationType.LIKE_RECEIVED]: {
-    template: 'breathaway_someone_liked_you_v2',
+    template: 'breathaway_someone_liked_you_v3',
     language: 'en',
-    buildPayload: (data) => {
-      const name =
-        typeof data.name === 'string' && data.name.trim().length > 0
-          ? data.name.trim()
-          : 'there';
-      const variables =
-        Array.isArray(data.variables) && data.variables.length > 0
-          ? data.variables
-          : [name];
-      const payload: Record<string, unknown> = {
-        variables,
-      };
-      if (
-        typeof data.buttonUrlVariable === 'string' &&
-        data.buttonUrlVariable.trim().length > 0
-      ) {
-        payload.buttonUrlVariable = data.buttonUrlVariable.trim();
-      }
-      return payload;
-    },
+    buildPayload: (data) => buildLikeReceivedPayload(data, false),
+  },
+
+  /**
+   * Recipient alert when liked with a masked sender identity hint.
+   * Template body:
+   * "Hi {{1}}! Someone who knows you has liked you on Breathaway 💛 They chose to leave you a hint about who they are: {{2}} ..."
+   * - Body placeholders:
+   *   - {{1}} = recipient name
+   *   - {{2}} = clue sentence with masked sender hint:
+   *     - PHONE: "They chose to show you part of their number as a clue: +91 •8•••4••1•"
+   *     - INSTAGRAM: "They chose to show you part of their Instagram handle as a clue: @j••••d•••9"
+   */
+  [NotificationType.LIKE_RECEIVED_WITH_HINT]: {
+    template: 'breathaway_someone_liked_you_hint_v1',
+    language: 'en',
+    buildPayload: (data) => buildLikeReceivedPayload(data, true),
   },
 };
+
+function buildLikeReceivedPayload(
+  data: Record<string, unknown>,
+  includeHint: boolean,
+): Record<string, unknown> {
+  const name =
+    typeof data.name === 'string' && data.name.trim().length > 0
+      ? data.name.trim()
+      : 'there';
+  const maskedHint =
+    typeof data.maskedHint === 'string' && data.maskedHint.trim().length > 0
+      ? data.maskedHint.trim()
+      : '';
+  const hintText = formatLikeReceivedHint(maskedHint, data.hintIdentityType);
+  const defaultVariables = includeHint ? [name, hintText] : [name];
+  const variables =
+    Array.isArray(data.variables) && data.variables.length > 0
+      ? data.variables
+      : defaultVariables;
+  const payload: Record<string, unknown> = { variables };
+  if (
+    typeof data.buttonUrlVariable === 'string' &&
+    data.buttonUrlVariable.trim().length > 0
+  ) {
+    payload.buttonUrlVariable = data.buttonUrlVariable.trim();
+  }
+  return payload;
+}
+
+function formatLikeReceivedHint(
+  maskedHint: string,
+  hintIdentityType: unknown,
+): string {
+  if (!maskedHint) {
+    return '';
+  }
+
+  const isInstagram =
+    hintIdentityType === IdentityType.INSTAGRAM ||
+    (!hintIdentityType && maskedHint.startsWith('@'));
+
+  return isInstagram
+    ? `They chose to show you part of their Instagram handle as a clue: ${maskedHint}`
+    : `They chose to show you part of their number as a clue: ${maskedHint}`;
+}

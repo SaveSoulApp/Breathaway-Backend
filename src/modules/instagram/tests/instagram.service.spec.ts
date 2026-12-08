@@ -91,7 +91,7 @@ describe('InstagramService', () => {
       const result = await service.refreshAccessToken(currentToken);
 
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',
@@ -116,7 +116,7 @@ describe('InstagramService', () => {
       const result = await service.refreshAccessToken(currentToken);
 
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',
@@ -175,7 +175,7 @@ describe('InstagramService', () => {
         'INSTAGRAM_ACCESS_TOKEN',
       );
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',
@@ -217,7 +217,7 @@ describe('InstagramService', () => {
       );
       expect(configService.get).toHaveBeenCalledWith('INSTAGRAM_ACCESS_TOKEN');
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',
@@ -308,7 +308,7 @@ describe('InstagramService', () => {
         GcpSecretName.INSTAGRAM_ACCESS_TOKEN,
       );
       expect(mockHttpClient.post).toHaveBeenCalledWith(
-        'https://graph.instagram.com/v24.0/me/messages',
+        'https://graph.facebook.com/v24.0/me/messages',
         {
           recipient: { id: recipientId },
           message: { text: messageText },
@@ -349,7 +349,7 @@ describe('InstagramService', () => {
       const result = await service.sendDirectMessage(recipientId, longText);
 
       expect(mockHttpClient.post).toHaveBeenCalledWith(
-        'https://graph.instagram.com/v24.0/me/messages',
+        'https://graph.facebook.com/v24.0/me/messages',
         {
           recipient: { id: recipientId },
           message: { text: expectedText },
@@ -375,11 +375,34 @@ describe('InstagramService', () => {
       const result = await service.sendDirectMessage(recipientId, messageText);
 
       expect(mockHttpClient.post).toHaveBeenCalledWith(
-        'https://graph.instagram.com/v25.0/me/messages',
+        'https://graph.facebook.com/v25.0/me/messages',
         expect.anything(),
         expect.anything(),
       );
       expect(result.messageId).toBe('meta-msg-custom-ver');
+    });
+
+    it('should use configured INSTAGRAM_ACCOUNT_ID when set in ConfigService', async () => {
+      gcpSecretManager.getSecret.mockResolvedValueOnce('secret-manager-token');
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'INSTAGRAM_ACCOUNT_ID') return ' 17841400008460000 ';
+        return undefined;
+      });
+      mockHttpClient.post.mockResolvedValueOnce({
+        data: {
+          recipient_id: recipientId,
+          message_id: 'meta-msg-ig-id',
+        },
+      });
+
+      const result = await service.sendDirectMessage(recipientId, messageText);
+
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://graph.facebook.com/v24.0/17841400008460000/messages',
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(result.messageId).toBe('meta-msg-ig-id');
     });
 
     it('should fall back to ConfigService if Secret Manager fails and send message', async () => {
@@ -401,7 +424,7 @@ describe('InstagramService', () => {
 
       expect(configService.get).toHaveBeenCalledWith('INSTAGRAM_ACCESS_TOKEN');
       expect(mockHttpClient.post).toHaveBeenCalledWith(
-        'https://graph.instagram.com/v24.0/me/messages',
+        'https://graph.facebook.com/v24.0/me/messages',
         expect.anything(),
         {
           headers: {
