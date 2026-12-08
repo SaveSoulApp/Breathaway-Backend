@@ -29,3 +29,9 @@ variable "instagram_secret_name" {
   type        = string
   default     = "access-token-instagram"
 }
+
+variable "enable_instagram_token_rotation" {
+  description = "Whether to provision the monthly Cloud Scheduler job for Instagram token rotation (deprecated)"
+  type        = bool
+  default     = false
+}

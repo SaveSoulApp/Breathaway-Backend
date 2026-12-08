@@ -1,5 +1,6 @@
 import {
   Controller,
+  GoneException,
   HttpCode,
   HttpStatus,
   Post,
@@ -116,30 +117,34 @@ export class MaintenanceController extends BaseController {
    * Refreshes the system-level Instagram access token via the Graph API and
    * persists the updated token directly to GCP Secret Manager.
    *
-   * Intended to be called monthly (1st of every month at midnight UTC) by
-   * GCP Cloud Scheduler targeting the internal maintenance service.
+   * @deprecated Disabled because the Instagram System User access token never
+   * expires under the unified Facebook/Instagram login experience.
    *
-   * Note: The plaintext token is never returned to the caller to prevent secret exposure.
-   *
-   * @returns A confirmation payload indicating successful rotation.
+   * @throws {GoneException} Always thrown with HTTP 410 to indicate the endpoint is disabled.
    */
   @Post('rotate-instagram-token')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
+    deprecated: true,
     summary: 'Rotate Instagram access token and update GCP Secret Manager',
+  })
+  @ApiResponse({
+    status: HttpStatus.GONE,
+    description: 'Instagram token rotation is deprecated and disabled',
   })
   @ApiResponse({
     status: HttpStatus.OK,
     description: 'Instagram access token refreshed successfully',
     type: RotateInstagramTokenResponseDto,
   })
-  async rotateInstagramToken(): Promise<RotateInstagramTokenResponseDto> {
-    await this.instagramService.refreshSystemAccessToken();
-    return {
-      success: true,
-      message:
-        'Instagram system access token rotated and persisted to Secret Manager successfully',
-    };
+  rotateInstagramToken(): never {
+    this.logger.warn(
+      'Attempted to call deprecated rotate-instagram-token endpoint',
+      { step: 'deprecated_endpoint_called' },
+    );
+    throw new GoneException(
+      'Instagram token rotation is deprecated and disabled; the system user token no longer expires.',
+    );
   }
 
   /**

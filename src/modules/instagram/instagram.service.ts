@@ -104,9 +104,9 @@ export class InstagramService extends BaseService {
    * refreshing it via the Graph API, and persisting the updated token back to
    * GCP Secret Manager.
    *
-   * Designed for automated rotation jobs — no token needs to be supplied externally.
-   * Logs and throws immediately if the config value is absent, preventing a silent
-   * no-op rotation.
+   * @deprecated No longer needed for scheduled rotation because the Instagram
+   * System User access token never expires under the unified Facebook/Instagram
+   * login experience.
    *
    * @returns The raw Graph API response containing the new token and its expiry.
    * @throws {MissingInstagramConfigException} When `INSTAGRAM_ACCESS_TOKEN` is not

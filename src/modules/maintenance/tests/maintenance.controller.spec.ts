@@ -1,3 +1,4 @@
+import { GoneException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -137,27 +138,10 @@ describe('MaintenanceController', () => {
   });
 
   describe('rotateInstagramToken', () => {
-    it('should trigger instagramService.refreshSystemAccessToken and return sanitized confirmation', async () => {
-      // Arrange
-      instagramService.refreshSystemAccessToken.mockResolvedValue({
-        access_token: 'secret-token-that-must-not-be-leaked',
-        token_type: 'bearer',
-        expires_in: 5184000,
-      });
-
-      // Act
-      const result = await controller.rotateInstagramToken();
-
-      // Assert
-      expect(instagramService.refreshSystemAccessToken).toHaveBeenCalledTimes(
-        1,
-      );
-      expect(result).toEqual({
-        success: true,
-        message:
-          'Instagram system access token rotated and persisted to Secret Manager successfully',
-      });
-      expect(result).not.toHaveProperty('access_token');
+    it('should throw GoneException and not call instagramService.refreshSystemAccessToken', () => {
+      // Act & Assert
+      expect(() => controller.rotateInstagramToken()).toThrow(GoneException);
+      expect(instagramService.refreshSystemAccessToken).not.toHaveBeenCalled();
     });
   });
 

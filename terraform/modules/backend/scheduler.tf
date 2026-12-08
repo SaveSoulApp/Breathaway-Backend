@@ -78,8 +78,9 @@ resource "google_cloud_run_v2_service_iam_member" "scheduler_maintenance_invoker
   member   = "serviceAccount:${google_service_account.scheduler_invoker.email}"
 }
 
-# 10. Create the Monthly Instagram Token Rotation Job (Runs 1st of every month at midnight UTC)
+# 10. [DEPRECATED] Monthly Instagram Token Rotation Job (disabled; system user token does not expire)
 resource "google_cloud_scheduler_job" "rotate_instagram_token_job" {
+  count       = var.enable_instagram_token_rotation ? 1 : 0
   name        = "rotate-instagram-token-job"
   description = "Monthly rotation of Instagram Long-Lived User Access Token via Maintenance Service"
   schedule    = "0 0 1 * *"
