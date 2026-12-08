@@ -31,15 +31,8 @@ export function extractCanonicalMaskableValue(
   }
 
   if (type === IdentityType.PHONE) {
-    try {
-      const parsed = parsePhoneNumberWithError(trimmed);
-      if (parsed.nationalNumber) {
-        return parsed.nationalNumber;
-      }
-    } catch {
-      return null;
-    }
-    return null;
+    const parsed = parseNormalizedPhone(trimmed);
+    return parsed?.nationalNumber || null;
   }
 
   if (type === IdentityType.INSTAGRAM) {
@@ -151,15 +144,30 @@ function formatMaskedHint(
   }
 
   if (type === IdentityType.PHONE) {
-    try {
-      const parsed = parsePhoneNumberWithError(rawPublicValue.trim());
-      if (parsed.countryCallingCode) {
-        return `+${parsed.countryCallingCode} ${maskedChars}`;
-      }
-    } catch {
-      return maskedChars;
+    const parsed = parseNormalizedPhone(rawPublicValue);
+    if (parsed?.countryCallingCode) {
+      return `+${parsed.countryCallingCode} ${maskedChars}`;
     }
+    return maskedChars;
   }
 
   return maskedChars;
+}
+
+/**
+ * Parses a raw phone value using libphonenumber-js, restoring the leading `+`
+ * when given bare E.164 digits (7-15 digits, as stored in encrypted Identity rows).
+ */
+function parseNormalizedPhone(rawPublicValue: string) {
+  const trimmed = rawPublicValue.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const candidate = /^\d{7,15}$/.test(trimmed) ? `+${trimmed}` : trimmed;
+  try {
+    return parsePhoneNumberWithError(candidate);
+  } catch {
+    return null;
+  }
 }

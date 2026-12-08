@@ -8,12 +8,18 @@ import {
 
 describe('identity-hint.utils', () => {
   describe('extractCanonicalMaskableValue', () => {
-    it('should extract national digits for E.164 PHONE numbers', () => {
+    it('should extract national digits for E.164 and digits-only PHONE numbers', () => {
       expect(
         extractCanonicalMaskableValue(IdentityType.PHONE, '+919876543210'),
       ).toBe('9876543210');
       expect(
+        extractCanonicalMaskableValue(IdentityType.PHONE, '919876543210'),
+      ).toBe('9876543210');
+      expect(
         extractCanonicalMaskableValue(IdentityType.PHONE, '+14155552671'),
+      ).toBe('4155552671');
+      expect(
+        extractCanonicalMaskableValue(IdentityType.PHONE, '14155552671'),
       ).toBe('4155552671');
     });
 
@@ -31,7 +37,10 @@ describe('identity-hint.utils', () => {
         extractCanonicalMaskableValue(IdentityType.EMAIL, 'a@b.com'),
       ).toBeNull();
       expect(
-        extractCanonicalMaskableValue(IdentityType.PHONE, '919876543210'),
+        extractCanonicalMaskableValue(IdentityType.PHONE, 'not-a-phone'),
+      ).toBeNull();
+      expect(
+        extractCanonicalMaskableValue(IdentityType.PHONE, '123'),
       ).toBeNull();
       expect(
         extractCanonicalMaskableValue(IdentityType.PHONE, '   '),
@@ -56,6 +65,22 @@ describe('identity-hint.utils', () => {
       const result = buildMaskedIdentityHint(
         IdentityType.PHONE,
         '+919876543210',
+        [1, 5, 8],
+      );
+
+      // Assert
+      expect(result).toEqual({
+        valid: true,
+        maskedHint: '+91 •8•••4••1•',
+        revealedCount: 3,
+      });
+    });
+
+    it('should mask digits-only PHONE numbers (as stored encrypted) with country calling code', () => {
+      // Arrange & Act
+      const result = buildMaskedIdentityHint(
+        IdentityType.PHONE,
+        '919876543210',
         [1, 5, 8],
       );
 
