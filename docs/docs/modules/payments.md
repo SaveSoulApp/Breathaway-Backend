@@ -170,10 +170,15 @@ Initializes a payment order for the requested subscription plan. The backend det
 
 ### 2. Get Order Status (Polling)
 
-Returns the current status of an order. The web app polls this endpoint after the gateway modal closes and proceeds only when `status === "PAID"`.
+Returns the current status of an order. The web app polls this endpoint after the gateway modal closes (recommended: **every 3–5 seconds**) and proceeds only when `status === "PAID"`.
 
 - **Endpoint**: `GET /api/v1/payments/orders/:orderId`
 - **Authentication**: Bearer JWT (Owner verification: returns 404 if order does not belong to user)
+- **Self-Heal Fallback**: If the order is still `PENDING` and more than **15 seconds** have elapsed since creation or the last poll check (`SELF_HEAL_COOLDOWN_SECONDS = 15`), the service atomically claims the cooldown window via `updateMany` and polls the gateway's `fetchOrderStatus` API:
+  - **`CAPTURED` / `AUTHORIZED`**: Resolves the gateway payment ID and atomically fulfills the order (`PAID`, `Transaction`, credits, and `PAYMENT_COMPLETED_EVENT`).
+  - **`FAILED` / `CANCELLED`**: Marks the order `FAILED`.
+  - **Concurrent webhook race**: If the atomic claim fails (`count === 0`), re-reads the latest DB status so an already-settled order is returned immediately.
+  - **Gateway error**: Logs a warning and safely returns `PENDING` without failing the poll request.
 
 #### Response Body (`OrderStatusResponseDto`)
 
@@ -537,11 +542,11 @@ Domain exceptions in `application/exceptions/` are automatically mapped to stand
 
 To safeguard upstream payment gateway quotas (Razorpay and Cashfree API limits), prevent database bloat with phantom pending orders, and protect against signature brute-force attacks, the `PaymentsController` enforces strict multi-tier rate limiting:
 
-| Profile | Endpoint | Short Tier (1s) | Medium Tier (10s) | Long Tier (60s) | Protection |
-| :--- | :--- | :---: | :---: | :---: | :--- |
-| **`PAYMENTS_ORDER_THROTTLE`** | `POST /api/v1/payments/orders` | 2 req | 5 req | 10 req | Prevents rapid button clicking, automated order generation, and gateway quota depletion. |
-| **`PAYMENTS_VERIFY_THROTTLE`** | `POST /api/v1/payments/orders/:orderId/verify` | 2 req | 5 req | 15 req | Protects server-side HMAC signature verification against brute-forcing and replay floods. |
-| **Global Default** | `GET /api/v1/payments/orders/:orderId` | 5 req | 20 req | 50 req | Accommodates client polling while checkout UI is active without dropping status requests. |
+| Profile                        | Endpoint                                       | Short Tier (1s) | Medium Tier (10s) | Long Tier (60s) | Protection                                                                                |
+| :----------------------------- | :--------------------------------------------- | :-------------: | :---------------: | :-------------: | :---------------------------------------------------------------------------------------- |
+| **`PAYMENTS_ORDER_THROTTLE`**  | `POST /api/v1/payments/orders`                 |      2 req      |       5 req       |     10 req      | Prevents rapid button clicking, automated order generation, and gateway quota depletion.  |
+| **`PAYMENTS_VERIFY_THROTTLE`** | `POST /api/v1/payments/orders/:orderId/verify` |      2 req      |       5 req       |     15 req      | Protects server-side HMAC signature verification against brute-forcing and replay floods. |
+| **Global Default**             | `GET /api/v1/payments/orders/:orderId`         |      5 req      |      20 req       |     50 req      | Accommodates client polling while checkout UI is active without dropping status requests. |
 
 ---
 
@@ -549,15 +554,15 @@ To safeguard upstream payment gateway quotas (Razorpay and Cashfree API limits),
 
 All runtime secrets and parameters are retrieved via NestJS `ConfigService` and validated against `envValidationSchema` (`src/config/env.validation.ts`). When running in `NODE_ENV === 'production'`, all primary payment gateway credentials are strictly **required at startup**, failing fast during container boot if any secret is missing from Secret Manager:
 
-| Variable Name             | Environment    | Description                                                        | Production Requirement |
-| :------------------------ | :------------- | :----------------------------------------------------------------- | :--------------------- |
-| `RAZORPAY_KEY_ID`         | Sandbox / Prod | Publishable key surfaced to client SDK.                            | **Required**           |
-| `RAZORPAY_KEY_SECRET`     | Sandbox / Prod | Secret key for order creation & signature verification.            | **Required**           |
-| `RAZORPAY_WEBHOOK_SECRET` | Sandbox / Prod | Shared secret for validating inbound webhook HMAC.                 | **Required**           |
-| `CASHFREE_APP_ID`         | Sandbox / Prod | Cashfree App ID / Client ID for PG orders API.                     | **Required**           |
-| `CASHFREE_SECRET_KEY`     | Sandbox / Prod | Cashfree Secret Key for PG API and webhook HMAC verification.      | **Required**           |
-| `DEFAULT_COUNTRY_CODE`    | All            | Fallback ISO-3166-1 alpha-2 code when geolocation fails.           | Optional (default: `IN`)|
-| `CREDIT_EXPIRY_DAYS`      | All            | Default validity duration for granted credits if plan specifies 0. | Optional (default: `90`)|
+| Variable Name             | Environment    | Description                                                        | Production Requirement   |
+| :------------------------ | :------------- | :----------------------------------------------------------------- | :----------------------- |
+| `RAZORPAY_KEY_ID`         | Sandbox / Prod | Publishable key surfaced to client SDK.                            | **Required**             |
+| `RAZORPAY_KEY_SECRET`     | Sandbox / Prod | Secret key for order creation & signature verification.            | **Required**             |
+| `RAZORPAY_WEBHOOK_SECRET` | Sandbox / Prod | Shared secret for validating inbound webhook HMAC.                 | **Required**             |
+| `CASHFREE_APP_ID`         | Sandbox / Prod | Cashfree App ID / Client ID for PG orders API.                     | **Required**             |
+| `CASHFREE_SECRET_KEY`     | Sandbox / Prod | Cashfree Secret Key for PG API and webhook HMAC verification.      | **Required**             |
+| `DEFAULT_COUNTRY_CODE`    | All            | Fallback ISO-3166-1 alpha-2 code when geolocation fails.           | Optional (default: `IN`) |
+| `CREDIT_EXPIRY_DAYS`      | All            | Default validity duration for granted credits if plan specifies 0. | Optional (default: `90`) |
 
 ---
 
@@ -567,6 +572,6 @@ The module ships with comprehensive unit tests for all components:
 
 - **`payments.controller.spec.ts`**: Tests controller delegation, parameter mapping, `@ClientIp()` extraction, and response DTO formatting.
 - **`payments.service.spec.ts`**: Tests server-side price derivation, IP geolocation resolution, atomic Prisma `$transaction` execution, duplicate event idempotency (P2002/P2025), and domain event emissions.
-- **`payments.reconciliation.spec.ts`**: Tests stale order polling (>15 min), auto-expiration of orders (>30 min), gateway status synchronization, and concurrent race-condition absorption.
+- **`payments.reconciliation.spec.ts`**: Tests stale order polling (>15 min), auto-expiration of orders (>60 min), gateway status synchronization, and concurrent race-condition absorption.
 - **`razorpay.gateway.spec.ts`**: Tests Razorpay SDK parameter construction, order translation, HMAC-SHA256 signature verification, and gateway status normalization.
 - **`cashfree.gateway.spec.ts`**: Tests Cashfree SDK initialization, decimal currency translation (`params.amount / 100`), payment session ID generation, order status mapping (`PAID` -> `CAPTURED`), and captured payment ID resolution.

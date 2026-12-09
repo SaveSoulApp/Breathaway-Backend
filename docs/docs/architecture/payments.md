@@ -204,7 +204,7 @@ stateDiagram-v2
     PENDING --> FAILED: Webhook received (payment.failed)
     PENDING --> FAILED: Cron reconciliation (gateway status failed/cancelled)
 
-    PENDING --> EXPIRED: Cron reconciliation (order age > 30 minutes)
+    PENDING --> EXPIRED: Cron reconciliation (order age > 60 minutes)
 
     PAID --> REFUNDED: Admin refund or chargeback processed
     PAID --> PAID: Idempotent duplicate verification or webhook redelivery
