@@ -62,14 +62,21 @@ resource "google_project_iam_member" "maintenance_runner_cloudsql" {
   member  = "serviceAccount:${google_service_account.maintenance_runner.email}"
 }
 
-# 8. Data block to dynamically query the deployed Maintenance Cloud Run service
+# 8. IAM: Grant maintenance-runner Pub/Sub Publisher to publish domain events, notifications, and audit logs
+resource "google_project_iam_member" "maintenance_runner_pubsub_publisher" {
+  project = var.project_id
+  role    = "roles/pubsub.publisher"
+  member  = "serviceAccount:${google_service_account.maintenance_runner.email}"
+}
+
+# 9. Data block to dynamically query the deployed Maintenance Cloud Run service
 data "google_cloud_run_v2_service" "maintenance_service" {
   name     = var.maintenance_service_name
   location = var.region
   project  = var.project_id
 }
 
-# 9. Grant permissions so the scheduler can securely invoke the Maintenance Cloud Run service
+# 10. Grant permissions so the scheduler can securely invoke the Maintenance Cloud Run service
 resource "google_cloud_run_v2_service_iam_member" "scheduler_maintenance_invoker_binding" {
   name     = data.google_cloud_run_v2_service.maintenance_service.name
   location = data.google_cloud_run_v2_service.maintenance_service.location
@@ -78,7 +85,7 @@ resource "google_cloud_run_v2_service_iam_member" "scheduler_maintenance_invoker
   member   = "serviceAccount:${google_service_account.scheduler_invoker.email}"
 }
 
-# 10. [DEPRECATED] Monthly Instagram Token Rotation Job (disabled; system user token does not expire)
+# 11. [DEPRECATED] Monthly Instagram Token Rotation Job (disabled; system user token does not expire)
 resource "google_cloud_scheduler_job" "rotate_instagram_token_job" {
   count       = var.enable_instagram_token_rotation ? 1 : 0
   name        = "rotate-instagram-token-job"
@@ -106,7 +113,7 @@ resource "google_cloud_scheduler_job" "rotate_instagram_token_job" {
   }
 }
 
-# 11. Create the Expire Bundles Job (Runs daily at midnight)
+# 12. Create the Expire Bundles Job (Runs daily at midnight)
 resource "google_cloud_scheduler_job" "expire_credit_bundles_job" {
   name        = "expire-credit-bundles-job"
   description = "Internal job to expire unused credit bundles via Maintenance Service"
@@ -126,7 +133,7 @@ resource "google_cloud_scheduler_job" "expire_credit_bundles_job" {
   }
 }
 
-# 12. Create the Reconcile Payments Job (Runs every 30 minutes)
+# 13. Create the Reconcile Payments Job (Runs every 30 minutes)
 resource "google_cloud_scheduler_job" "reconcile_payments_job" {
   name        = "reconcile-payments-job"
   description = "Polls stale PENDING payment orders against the gateway and settles their status via Maintenance Service"
@@ -153,7 +160,7 @@ resource "google_cloud_scheduler_job" "reconcile_payments_job" {
   }
 }
 
-# 13. Create the Purge Expired User Sessions Job (Runs weekly on Sunday at 03:00 AM UTC)
+# 14. Create the Purge Expired User Sessions Job (Runs weekly on Sunday at 03:00 AM UTC)
 resource "google_cloud_scheduler_job" "purge_expired_user_sessions_job" {
   name        = "purge-expired-user-sessions-job"
   description = "Weekly cleanup of expired user sessions older than 7 days retention via Maintenance Service"
@@ -180,7 +187,7 @@ resource "google_cloud_scheduler_job" "purge_expired_user_sessions_job" {
   }
 }
 
-# 14. Create the Process WhatsApp Deliveries Job (Runs hourly)
+# 15. Create the Process WhatsApp Deliveries Job (Runs hourly)
 resource "google_cloud_scheduler_job" "process_whatsapp_deliveries_job" {
   name        = "process-whatsapp-deliveries-job"
   description = "Polls LiteApp WhatsApp delivery statuses and retries eligible 131049/429/transient failures via Maintenance Service"
