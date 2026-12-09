@@ -93,8 +93,9 @@ model User {
   notifications Notification[]
   sessions      UserSession[]
   consentLedger ConsentLedger[]
-  legalConsents UserLegalConsent[]
-  dsarExports   DsarExport[]
+  legalConsents            UserLegalConsent[]
+  dsarExports              DsarExport[]
+  whatsappDeliveryTrackers WhatsAppDeliveryTracker[]
 
   /// ISO 3166-1 alpha-2 country code derived from the user's phone number at account creation.
   /// Null for email-only users or social accounts that have no phone credential.
@@ -1002,4 +1003,59 @@ model DsarExport {
 
   @@index([userId, requestedAt(sort: Desc)])
   @@index([status])
+}
+
+// ──────────────────────────────────────────────
+// WhatsApp Delivery Tracking & Exponential Backoff Retries
+// ──────────────────────────────────────────────
+
+enum WhatsAppDeliveryStatus {
+  AWAITING_STATUS
+  PENDING_RETRY
+  PROCESSING
+  EXHAUSTED
+}
+
+model WhatsAppDeliveryTracker {
+  id String @id @default(ulid())
+
+  /// Nullable: LIKE_RECEIVED can target an unregistered phone number with no User row.
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Envelope-encrypted E.164 digits-only phone number via IdentityCryptoService.encryptText (`enc:v1:...`).
+  recipientPhoneEncrypted String @db.Text
+  /// Deterministic HMAC-SHA256 hash of normalized phone for deduplication and unregistered-user checks.
+  recipientPhoneHash      Bytes  @db.ByteA
+
+  notificationType String  @db.VarChar(64)
+  template         String  @db.VarChar(128)
+  language         String  @default("en") @db.VarChar(16)
+  /// Envelope-encrypted JSON string of WhatsAppSendPayload.params (`enc:v1:...`).
+  paramsEncrypted  String? @db.Text
+
+  dedupKey      String? @db.VarChar(255)
+  referenceType String? @db.VarChar(32)
+  referenceId   String? @db.VarChar(64)
+
+  status             WhatsAppDeliveryStatus @default(AWAITING_STATUS)
+  providerMessageId  String?                @db.VarChar(255)
+  lastSentAt         DateTime?              @db.Timestamptz
+  statusCheckCount   Int                    @default(0)
+  retryCount         Int                    @default(0)
+  transientRetryUsed Boolean                @default(false)
+  nextActionAt       DateTime               @db.Timestamptz
+  lockedAt           DateTime?              @db.Timestamptz
+
+  lastErrorCode    String? @db.VarChar(64)
+  lastErrorMessage String? @db.VarChar(512)
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@index([status, nextActionAt])
+  @@index([status, lockedAt])
+  @@index([recipientPhoneHash, notificationType, status])
+  @@index([recipientPhoneHash, createdAt])
+  @@index([userId])
 }

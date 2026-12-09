@@ -18,6 +18,7 @@ import { GcpOidcAuthGuard } from '@common/guards';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { InstagramService } from '@modules/instagram/instagram.service';
+import { WhatsAppDeliveryRetryService } from '@modules/notifications/whatsapp/whatsapp-delivery-retry.service';
 import { PaymentsReconciliationService } from '@modules/payments/payments.reconciliation';
 
 import { RotateInstagramTokenResponseDto } from './dto';
@@ -49,6 +50,7 @@ export class MaintenanceController extends BaseController {
     private readonly maintenanceService: MaintenanceService,
     private readonly paymentsReconciliationService: PaymentsReconciliationService,
     private readonly instagramService: InstagramService,
+    private readonly whatsAppDeliveryRetryService: WhatsAppDeliveryRetryService,
   ) {
     super(logger);
   }
@@ -164,5 +166,22 @@ export class MaintenanceController extends BaseController {
   })
   async purgeExpiredSessions(): Promise<void> {
     await this.maintenanceService.purgeExpiredUserSessions();
+  }
+
+  /**
+   * Verifies in-flight WhatsApp message delivery statuses (`AWAITING_STATUS`)
+   * and retries eligible marketing-cap / rate-limit failures (`PENDING_RETRY`).
+   *
+   * Intended to be invoked hourly by GCP Cloud Scheduler.
+   */
+  @Post('process-whatsapp-deliveries')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Poll in-flight WhatsApp statuses and retry eligible failed deliveries',
+  })
+  @ApiResponse({ status: HttpStatus.OK })
+  async processWhatsAppDeliveries() {
+    return this.whatsAppDeliveryRetryService.processDueDeliveries();
   }
 }

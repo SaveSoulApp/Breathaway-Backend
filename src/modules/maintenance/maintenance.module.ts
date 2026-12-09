@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 
 import { CreditsModule } from '@modules/credits/credits.module';
 import { InstagramModule } from '@modules/instagram/instagram.module';
+import { NotificationsModule } from '@modules/notifications/notifications.module';
 import { PaymentsModule } from '@modules/payments/payments.module';
 import { SubscriptionsModule } from '@modules/subscriptions/subscriptions.module';
 
@@ -32,6 +33,7 @@ import { MaintenanceService } from './maintenance.service';
     ConfigModule,
     CreditsModule,
     InstagramModule,
+    NotificationsModule,
     PaymentsModule,
     SubscriptionsModule,
   ],

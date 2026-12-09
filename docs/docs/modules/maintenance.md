@@ -17,7 +17,8 @@ For complete architectural details on privilege segregation, dual Cloud Run serv
 - **Instagram Token Rotation**: Automatically rotates Instagram Long-Lived User Access Tokens monthly and stores the updated secret in GCP Secret Manager.
 - **Credit Expiry Fan-Out**: Identifies and voids expired credit bundles via scalable cursor-paginated Pub/Sub fan-out jobs.
 - **Credit Expiry Warnings**: Dispatches advance warning notifications to users whose credit bundles are nearing expiration.
-- **Payment Reconciliation**: Reconciles stale `PENDING` payment orders against external gateways (Razorpay) to resolve missed webhooks.
+- **Payment Reconciliation**: Reconciles stale `PENDING` payment orders against external gateways (Razorpay and Cashfree) to resolve missed webhooks.
+- **WhatsApp Delivery Retry & Retention**: Polls pending LiteApp WhatsApp message statuses, retries eligible `131049`/`429`/transient failures with exponential backoff, and purges `EXHAUSTED` tracker rows past the retention window.
 - **Dormant Data Cleanup**: Bulk-voids stale interactions (like `PENDING` likes older than 90 days) to prevent dormant swipes from triggering matches unexpectedly.
 - **User Session Retention Cleanup**: Prunes expired and revoked `UserSession` records older than 7 days in chunked non-blocking batches to prevent unbounded table growth.
 
@@ -34,14 +35,15 @@ All scheduled maintenance endpoints are housed under `/api/v1/internal/jobs/*` a
 
 ## 🛠 Endpoints & Schedulers
 
-| HTTP Endpoint                                       | Triggered By                      |      Schedule      | Backing Service Handler                          |
-| :-------------------------------------------------- | :-------------------------------- | :----------------: | :----------------------------------------------- |
-| `POST /api/v1/internal/jobs/rotate-instagram-token` | `rotate-instagram-token-job`      |  `0 0 1 * * UTC`   | `InstagramService.refreshSystemAccessToken()`    |
-| `POST /api/v1/internal/jobs/expire-bundles`         | `expire-credit-bundles-job`       |  `0 0 * * * UTC`   | `MaintenanceService.expireCreditBundles()`       |
-| `POST /api/v1/internal/jobs/warn-expiring-bundles`  | Manual / Internal Admin           |     On-Demand      | `MaintenanceService.warnExpiringCreditBundles()` |
-| `POST /api/v1/internal/jobs/reconcile-payments`     | `reconcile-payments-job`          | `*/30 * * * * UTC` | `PaymentsService.reconcilePendingOrders()`       |
-| `POST /api/v1/internal/jobs/purge-expired-sessions` | `purge-expired-user-sessions-job` |  `0 3 * * 0 UTC`   | `MaintenanceService.purgeExpiredUserSessions()`  |
-| `POST /api/v1/maintenance/void-pending-likes`       | Manual / Internal Admin           |     On-Demand      | `MaintenanceService.voidPendingLikes()`          |
+| HTTP Endpoint                                            | Triggered By                      |      Schedule      | Backing Service Handler                                |
+| :------------------------------------------------------- | :-------------------------------- | :----------------: | :----------------------------------------------------- |
+| `POST /api/v1/internal/jobs/rotate-instagram-token`      | `rotate-instagram-token-job`      |  `0 0 1 * * UTC`   | `InstagramService.refreshSystemAccessToken()`          |
+| `POST /api/v1/internal/jobs/expire-bundles`              | `expire-credit-bundles-job`       |  `0 0 * * * UTC`   | `MaintenanceService.expireCreditBundles()`             |
+| `POST /api/v1/internal/jobs/warn-expiring-bundles`       | Manual / Internal Admin           |     On-Demand      | `MaintenanceService.warnExpiringCreditBundles()`       |
+| `POST /api/v1/internal/jobs/reconcile-payments`          | `reconcile-payments-job`          | `*/30 * * * * UTC` | `PaymentsReconciliationService.reconcileStaleOrders()` |
+| `POST /api/v1/internal/jobs/process-whatsapp-deliveries` | `process-whatsapp-deliveries-job` |  `0 * * * * UTC`   | `WhatsAppDeliveryRetryService.processDueDeliveries()`  |
+| `POST /api/v1/internal/jobs/purge-expired-sessions`      | `purge-expired-user-sessions-job` |  `0 3 * * 0 UTC`   | `MaintenanceService.purgeExpiredUserSessions()`        |
+| `POST /api/v1/maintenance/void-pending-likes`            | Manual / Internal Admin           |     On-Demand      | `MaintenanceService.voidPendingLikes()`                |
 
 ---
 

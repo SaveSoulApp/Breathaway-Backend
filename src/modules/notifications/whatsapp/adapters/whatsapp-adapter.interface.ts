@@ -21,10 +21,56 @@ export interface WhatsAppSendPayload {
 
   /**
    * Optional custom parameters/variables for template buttons or body variables.
-   * Example: { buttonUrlVariable: "matches" }
+   * Spread as top-level fields alongside `to`, `template`, and `language`.
+   * Example: { variables: ["Priya"], buttonUrlVariable: "matches" }
    */
   params?: Record<string, unknown>;
 }
+
+/**
+ * Result returned when a WhatsApp template send request is accepted by the transport.
+ */
+export interface WhatsAppSendResult {
+  messageId?: string;
+  status: string;
+  final: boolean;
+}
+
+/**
+ * Normalized outcome returned when polling delivery status for a previously accepted `messageId`.
+ */
+export type WhatsAppStatusResult =
+  | {
+      outcome: 'delivered';
+      messageId: string;
+      status: 'delivered' | 'read';
+      sentAt?: string;
+      at?: string;
+    }
+  | {
+      outcome: 'pending';
+      messageId: string;
+      status: string;
+      sentAt?: string;
+    }
+  | {
+      outcome: 'failed';
+      messageId: string;
+      status: 'failed';
+      errorCode?: number;
+      errorTitle?: string;
+      errorDetails?: string;
+      retryable: boolean;
+      sentAt?: string;
+      at?: string;
+    }
+  | {
+      outcome: 'terminal_error';
+      messageId: string;
+      httpStatus?: number;
+      errorCode?: string;
+      errorMessage: string;
+    };
 
 /**
  * Contract every WhatsApp transport adapter must fulfill.
@@ -36,8 +82,16 @@ export interface IWhatsAppAdapter {
    * Sends a single WhatsApp template message via the underlying transport.
    *
    * @param payload - Recipient phone number, template name, language, and parameters.
+   * @returns Acceptance metadata including `messageId` and `final` flag.
    */
-  send(payload: WhatsAppSendPayload): Promise<void>;
+  send(payload: WhatsAppSendPayload): Promise<WhatsAppSendResult>;
+
+  /**
+   * Polls delivery status for a previously accepted message ID.
+   *
+   * @param messageId - Provider message ID (e.g., `wamid...`) returned by `send`.
+   */
+  getStatus(messageId: string): Promise<WhatsAppStatusResult>;
 }
 
 /** DI injection token for the active WhatsApp adapter */
