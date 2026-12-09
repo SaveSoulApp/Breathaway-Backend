@@ -52,6 +52,9 @@ import {
 } from './gateways/payment-gateway.interface';
 import { VerifyOrderRequestDto } from './dto/request/verify-order.request.dto';
 
+/** Grace period and cooldown (in seconds) between gateway self-heal polls. */
+const SELF_HEAL_COOLDOWN_SECONDS = 15;
+
 /**
  * Orchestrates the web payment lifecycle: order creation, status polling,
  * client-side verification, and fulfillment.
@@ -252,7 +255,17 @@ export class PaymentsService extends BaseService {
     const order = await this.prisma.paymentOrder.findFirst({
       where: { id: orderId, userId },
       select: {
+        id: true,
+        userId: true,
+        planId: true,
+        amount: true,
+        currency: true,
+        countryCode: true,
+        gateway: true,
+        gatewayOrderId: true,
         status: true,
+        updatedAt: true,
+        plan: { select: { id: true, creditsGranted: true } },
         transaction: { select: { creditsGranted: true } },
       },
     });
@@ -266,10 +279,119 @@ export class PaymentsService extends BaseService {
       throw new OrderNotFoundException();
     }
 
+    if (order.status === PaymentOrderStatus.PENDING) {
+      return this.selfHealPendingOrder(order);
+    }
+
     return {
       status: order.status,
       creditsGranted: order.transaction?.creditsGranted ?? null,
     };
+  }
+
+  /**
+   * Self-heals a `PENDING` order during status polling if the webhook or
+   * client-side `verify` call was missed.
+   *
+   * Enforces a 15-second grace period after order creation and a 15-second
+   * cooldown between gateway polls using an atomic `updatedAt` claim so
+   * high-frequency frontend polling cannot hammer the gateway API.
+   */
+  private async selfHealPendingOrder(order: {
+    id: string;
+    userId: string;
+    planId: string;
+    amount: number;
+    currency: string;
+    countryCode: string;
+    gateway: PaymentGateway;
+    gatewayOrderId: string;
+    status: PaymentOrderStatus;
+    updatedAt: Date;
+    plan: { id: string; creditsGranted: number };
+  }): Promise<OrderStatusResponseDto> {
+    const now = DateUtil.now();
+    const elapsedMs = now.getTime() - order.updatedAt.getTime();
+    if (elapsedMs < SELF_HEAL_COOLDOWN_SECONDS * 1000) {
+      return { status: order.status, creditsGranted: null };
+    }
+
+    const adapter = this.gatewayMap.get(order.gateway);
+    if (!adapter) {
+      return { status: order.status, creditsGranted: null };
+    }
+
+    // Claim the cooldown window atomically so concurrent polls skip duplicate gateway calls.
+    const claimed = await this.prisma.paymentOrder.updateMany({
+      where: {
+        id: order.id,
+        status: PaymentOrderStatus.PENDING,
+        updatedAt: order.updatedAt,
+      },
+      data: { updatedAt: now },
+    });
+
+    if (claimed.count === 0) {
+      return { status: order.status, creditsGranted: null };
+    }
+
+    try {
+      const gatewayStatus = await adapter.fetchOrderStatus(
+        order.gatewayOrderId,
+      );
+
+      if (gatewayStatus === GatewayOrderStatus.CAPTURED) {
+        const capturedPaymentId =
+          (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ||
+          order.gatewayOrderId;
+
+        const creditsGranted = await this.fulfil({
+          order,
+          gatewayPaymentId: capturedPaymentId,
+          gatewayOrderId: order.gatewayOrderId,
+          ctx: {
+            userId: order.userId,
+            orderId: order.id,
+            gateway: order.gateway,
+            step: 'self_heal_order_status',
+          },
+          rawPayload: {
+            gateway: order.gateway,
+            method: 'status_poll_self_heal',
+          },
+        });
+
+        return { status: PaymentOrderStatus.PAID, creditsGranted };
+      }
+
+      if (
+        gatewayStatus === GatewayOrderStatus.FAILED ||
+        gatewayStatus === GatewayOrderStatus.CANCELLED
+      ) {
+        await this.prisma.paymentOrder.updateMany({
+          where: { id: order.id, status: PaymentOrderStatus.PENDING },
+          data: { status: PaymentOrderStatus.FAILED },
+        });
+        this.logger.log('Self-heal: order marked FAILED from gateway status', {
+          userId: order.userId,
+          orderId: order.id,
+          gateway: order.gateway,
+          gatewayStatus,
+          step: 'self_heal_order_failed',
+        });
+        return { status: PaymentOrderStatus.FAILED, creditsGranted: null };
+      }
+    } catch (error) {
+      this.logger.warn('Self-heal: failed to poll gateway for pending order', {
+        userId: order.userId,
+        orderId: order.id,
+        gateway: order.gateway,
+        step: 'self_heal_order_error',
+        err: serializeError(error),
+      });
+    }
+
+    return { status: order.status, creditsGranted: null };
   }
 
   /**
