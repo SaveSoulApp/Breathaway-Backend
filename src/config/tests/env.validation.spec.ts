@@ -86,6 +86,12 @@ describe('envValidationSchema', () => {
       expect(value.WHATSAPP_LIKE_NOTIFICATION_ENABLED).toBe(false);
       expect(value.WHATSAPP_LIKE_NOTIFICATION_BUFFER_DAYS).toBe(7);
       expect(value.WHATSAPP_LIKE_ALLOWED_COUNTRY_CODES).toBe('["+91"]');
+      expect(value.WHATSAPP_RETRY_ENABLED).toBe(true);
+      expect(value.WHATSAPP_RETRY_DELAYS_HOURS).toBe('1,2,4,8,12');
+      expect(value.WHATSAPP_TRANSIENT_SEND_RETRY_MINUTES).toBe(5);
+      expect(value.WHATSAPP_STATUS_MAX_AGE_HOURS).toBe(24);
+      expect(value.WHATSAPP_RETRY_BATCH_SIZE).toBe(50);
+      expect(value.WHATSAPP_RETRY_CONCURRENCY).toBe(3);
 
       // Swagger defaults
       expect(value.SWAGGER_ENABLED).toBe('true');
@@ -265,6 +271,39 @@ describe('envValidationSchema', () => {
       expect(value.WHATSAPP_LIKE_NOTIFICATION_ENABLED).toBe(true);
       expect(value.WHATSAPP_LIKE_NOTIFICATION_BUFFER_DAYS).toBe(14);
       expect(value.WHATSAPP_LIKE_ALLOWED_COUNTRY_CODES).toBe('["+91","+65"]');
+    });
+
+    it('should validate and accept custom WhatsApp delivery retry settings', () => {
+      const { error, value } = envValidationSchema.validate(
+        {
+          ...baseValidEnv,
+          WHATSAPP_RETRY_ENABLED: 'false',
+          WHATSAPP_RETRY_DELAYS_HOURS: '24,48',
+          WHATSAPP_TRANSIENT_SEND_RETRY_MINUTES: '10',
+          WHATSAPP_STATUS_MAX_AGE_HOURS: '48',
+          WHATSAPP_RETRY_BATCH_SIZE: '100',
+          WHATSAPP_RETRY_CONCURRENCY: '5',
+        },
+        envValidationOptions,
+      );
+
+      expect(error).toBeUndefined();
+      expect(value.WHATSAPP_RETRY_ENABLED).toBe(false);
+      expect(value.WHATSAPP_RETRY_DELAYS_HOURS).toBe('24,48');
+      expect(value.WHATSAPP_TRANSIENT_SEND_RETRY_MINUTES).toBe(10);
+      expect(value.WHATSAPP_STATUS_MAX_AGE_HOURS).toBe(48);
+      expect(value.WHATSAPP_RETRY_BATCH_SIZE).toBe(100);
+      expect(value.WHATSAPP_RETRY_CONCURRENCY).toBe(5);
+    });
+
+    it('should fail when WHATSAPP_RETRY_DELAYS_HOURS has invalid format', () => {
+      const { error } = envValidationSchema.validate(
+        { ...baseValidEnv, WHATSAPP_RETRY_DELAYS_HOURS: '1,invalid,4' },
+        envValidationOptions,
+      );
+
+      expect(error).toBeDefined();
+      expect(error?.message).toContain('"WHATSAPP_RETRY_DELAYS_HOURS"');
     });
 
     it('should accept custom EMAIL_PROVIDERS and optional RESEND_API_KEY', () => {

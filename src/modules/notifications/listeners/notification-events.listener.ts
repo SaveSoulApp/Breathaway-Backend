@@ -407,6 +407,9 @@ export class NotificationEventsListener extends BaseService {
         },
         dedupKey,
         dedupTtlSeconds: bufferTtlSeconds,
+        userId: targetIdentity.userId,
+        referenceType: event.likeId ? 'LIKE' : undefined,
+        referenceId: event.likeId,
       });
       return;
     }
@@ -417,6 +420,9 @@ export class NotificationEventsListener extends BaseService {
       params: recipientFirstName ? { name: recipientFirstName } : undefined,
       dedupKey,
       dedupTtlSeconds: bufferTtlSeconds,
+      userId: targetIdentity.userId,
+      referenceType: event.likeId ? 'LIKE' : undefined,
+      referenceId: event.likeId,
     });
   }
 

@@ -15,6 +15,8 @@ import {
   IWhatsAppAdapter,
   WHATSAPP_ADAPTER_TOKEN,
 } from '../../whatsapp/adapters/whatsapp-adapter.interface';
+import { WhatsAppDeliveryRetryService } from '../../whatsapp/whatsapp-delivery-retry.service';
+import { WhatsAppSendError } from '../../whatsapp/whatsapp-delivery.errors';
 
 describe('WhatsAppProviderService', () => {
   let service: WhatsAppProviderService;
@@ -38,6 +40,13 @@ describe('WhatsAppProviderService', () => {
 
   const mockWhatsAppAdapter = {
     send: jest.fn(),
+    getStatus: jest.fn(),
+  };
+
+  const mockDeliveryRetryService = {
+    hasActiveTracker: jest.fn(),
+    recordAcceptedSend: jest.fn(),
+    recordRetryableSendFailure: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -45,6 +54,16 @@ describe('WhatsAppProviderService', () => {
       resolvePhoneNumbers: jest.fn(),
       resolveEmails: jest.fn(),
     };
+    mockWhatsAppAdapter.send.mockResolvedValue({
+      messageId: 'wamid.test',
+      status: 'accepted',
+      final: false,
+    });
+    mockDeliveryRetryService.hasActiveTracker.mockResolvedValue(false);
+    mockDeliveryRetryService.recordAcceptedSend.mockResolvedValue(undefined);
+    mockDeliveryRetryService.recordRetryableSendFailure.mockResolvedValue(
+      false,
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -55,6 +74,10 @@ describe('WhatsAppProviderService', () => {
           useValue: mockRecipientResolver,
         },
         { provide: WHATSAPP_ADAPTER_TOKEN, useValue: mockWhatsAppAdapter },
+        {
+          provide: WhatsAppDeliveryRetryService,
+          useValue: mockDeliveryRetryService,
+        },
         { provide: ClsService, useValue: { get: jest.fn() } },
         { provide: EventEmitter2, useValue: { emit: jest.fn() } },
       ],
@@ -250,7 +273,11 @@ describe('WhatsAppProviderService', () => {
           ],
         ]),
       );
-      mockWhatsAppAdapter.send.mockResolvedValue(undefined);
+      mockWhatsAppAdapter.send.mockResolvedValue({
+        messageId: 'wamid.match1',
+        status: 'accepted',
+        final: false,
+      });
 
       // First dispatch: should send
       await service.send(dto);
@@ -369,6 +396,10 @@ describe('WhatsAppProviderService', () => {
             useValue: mockRecipientResolver,
           },
           { provide: WHATSAPP_ADAPTER_TOKEN, useValue: mockWhatsAppAdapter },
+          {
+            provide: WhatsAppDeliveryRetryService,
+            useValue: mockDeliveryRetryService,
+          },
           { provide: ClsService, useValue: { get: jest.fn() } },
           { provide: EventEmitter2, useValue: { emit: jest.fn() } },
           { provide: RedisService, useValue: mockRedis },
@@ -419,12 +450,19 @@ describe('WhatsAppProviderService', () => {
     });
 
     it('should dispatch WhatsApp notification directly to phone number with parameters', async () => {
-      mockWhatsAppAdapter.send.mockResolvedValueOnce(undefined);
+      mockWhatsAppAdapter.send.mockResolvedValueOnce({
+        messageId: 'wamid.direct1',
+        status: 'accepted',
+        final: false,
+      });
 
       const result = await service.sendDirectPhone({
         to: '919876543210',
         type: NotificationType.LIKE_RECEIVED,
         params: { name: 'Anamika' },
+        userId: 'user-target-1',
+        referenceType: 'LIKE',
+        referenceId: 'like-1',
       });
 
       expect(result).toBe(true);
@@ -435,10 +473,24 @@ describe('WhatsAppProviderService', () => {
         language: 'en',
         params: { variables: ['Anamika'] },
       });
+      expect(mockDeliveryRetryService.recordAcceptedSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: '919876543210',
+          notificationType: NotificationType.LIKE_RECEIVED,
+          messageId: 'wamid.direct1',
+          userId: 'user-target-1',
+          referenceType: 'LIKE',
+          referenceId: 'like-1',
+        }),
+      );
     });
 
     it('should default recipient placeholder to "there" when name is omitted in LIKE_RECEIVED', async () => {
-      mockWhatsAppAdapter.send.mockResolvedValueOnce(undefined);
+      mockWhatsAppAdapter.send.mockResolvedValueOnce({
+        messageId: 'wamid.direct2',
+        status: 'accepted',
+        final: false,
+      });
 
       const result = await service.sendDirectPhone({
         to: '919876543210',
@@ -456,7 +508,11 @@ describe('WhatsAppProviderService', () => {
     });
 
     it('should suppress direct message when dedupKey is active in cooldown buffer', async () => {
-      mockWhatsAppAdapter.send.mockResolvedValue(undefined);
+      mockWhatsAppAdapter.send.mockResolvedValue({
+        messageId: 'wamid.buf1',
+        status: 'accepted',
+        final: false,
+      });
 
       const firstSend = await service.sendDirectPhone({
         to: '919876543210',
@@ -505,7 +561,11 @@ describe('WhatsAppProviderService', () => {
       );
 
       // Since dedupKey was released, the subsequent attempt can try again
-      mockWhatsAppAdapter.send.mockResolvedValueOnce(undefined);
+      mockWhatsAppAdapter.send.mockResolvedValueOnce({
+        messageId: 'wamid.retry1',
+        status: 'accepted',
+        final: false,
+      });
       const retryResult = await service.sendDirectPhone({
         to: '919876543210',
         type: NotificationType.LIKE_RECEIVED,
@@ -514,6 +574,55 @@ describe('WhatsAppProviderService', () => {
       });
 
       expect(retryResult).toBe(true);
+    });
+
+    it('should keep dedupKey and queue retry when adapter throws retryable WhatsAppSendError', async () => {
+      mockWhatsAppAdapter.send.mockRejectedValueOnce(
+        new WhatsAppSendError('Rate limited', {
+          retryKind: 'RATE_LIMIT',
+          httpStatus: 429,
+          errorCode: '429',
+          errorMessage: 'Too many requests',
+        }),
+      );
+      mockDeliveryRetryService.recordRetryableSendFailure.mockResolvedValueOnce(
+        true,
+      );
+
+      const result = await service.sendDirectPhone({
+        to: '919876543210',
+        type: NotificationType.LIKE_RECEIVED,
+        dedupKey: 'whatsapp:like_buffer:hash_429',
+        dedupTtlSeconds: 7 * 86400,
+      });
+
+      expect(result).toBe(false);
+      expect(
+        mockDeliveryRetryService.recordRetryableSendFailure,
+      ).toHaveBeenCalledTimes(1);
+
+      // dedupKey remains active so another immediate attempt is suppressed
+      const secondAttempt = await service.sendDirectPhone({
+        to: '919876543210',
+        type: NotificationType.LIKE_RECEIVED,
+        dedupKey: 'whatsapp:like_buffer:hash_429',
+        dedupTtlSeconds: 7 * 86400,
+      });
+
+      expect(secondAttempt).toBe(false);
+      expect(mockWhatsAppAdapter.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('should suppress direct message when an active delivery tracker already exists', async () => {
+      mockDeliveryRetryService.hasActiveTracker.mockResolvedValueOnce(true);
+
+      const result = await service.sendDirectPhone({
+        to: '919876543210',
+        type: NotificationType.LIKE_RECEIVED,
+      });
+
+      expect(result).toBe(false);
+      expect(mockWhatsAppAdapter.send).not.toHaveBeenCalled();
     });
   });
 });

@@ -8,6 +8,7 @@ import { ClsService } from 'nestjs-cls';
 import { GcpOidcAuthGuard } from '@common/guards';
 import { LoggerService } from '@core/logger';
 import { InstagramService } from '@modules/instagram/instagram.service';
+import { WhatsAppDeliveryRetryService } from '@modules/notifications/whatsapp/whatsapp-delivery-retry.service';
 
 import { PaymentsReconciliationService } from '../../payments/payments.reconciliation';
 import { MaintenanceController } from '../maintenance.controller';
@@ -18,6 +19,7 @@ describe('MaintenanceController', () => {
   let service: jest.Mocked<MaintenanceService>;
   let reconciliationService: jest.Mocked<PaymentsReconciliationService>;
   let instagramService: jest.Mocked<InstagramService>;
+  let whatsAppDeliveryRetryService: jest.Mocked<WhatsAppDeliveryRetryService>;
 
   beforeEach(async () => {
     const mockMaintenanceService = {
@@ -33,6 +35,10 @@ describe('MaintenanceController', () => {
 
     const mockInstagramService = {
       refreshSystemAccessToken: jest.fn(),
+    };
+
+    const mockWhatsAppDeliveryRetryService = {
+      processDueDeliveries: jest.fn(),
     };
 
     const loggerServiceMock = {
@@ -56,6 +62,10 @@ describe('MaintenanceController', () => {
           useValue: mockReconciliationService,
         },
         { provide: InstagramService, useValue: mockInstagramService },
+        {
+          provide: WhatsAppDeliveryRetryService,
+          useValue: mockWhatsAppDeliveryRetryService,
+        },
         { provide: LoggerService, useValue: loggerServiceMock },
       ],
     })
@@ -67,6 +77,7 @@ describe('MaintenanceController', () => {
     service = module.get(MaintenanceService);
     reconciliationService = module.get(PaymentsReconciliationService);
     instagramService = module.get(InstagramService);
+    whatsAppDeliveryRetryService = module.get(WhatsAppDeliveryRetryService);
   });
 
   afterEach(() => {
@@ -158,6 +169,33 @@ describe('MaintenanceController', () => {
 
       // Assert
       expect(service.purgeExpiredUserSessions).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('processWhatsAppDeliveries', () => {
+    it('should delegate to whatsAppDeliveryRetryService.processDueDeliveries', async () => {
+      // Arrange
+      const expected = {
+        claimed: 3,
+        delivered: 1,
+        pendingStatus: 1,
+        scheduledRetry: 1,
+        resent: 0,
+        skippedStale: 0,
+        exhausted: 0,
+      };
+      whatsAppDeliveryRetryService.processDueDeliveries.mockResolvedValue(
+        expected,
+      );
+
+      // Act
+      const result = await controller.processWhatsAppDeliveries();
+
+      // Assert
+      expect(
+        whatsAppDeliveryRetryService.processDueDeliveries,
+      ).toHaveBeenCalledTimes(1);
+      expect(result).toEqual(expected);
     });
   });
 

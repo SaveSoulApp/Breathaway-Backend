@@ -162,6 +162,18 @@ export const envValidationSchema = Joi.object({
     .min(1)
     .default(7),
   WHATSAPP_LIKE_ALLOWED_COUNTRY_CODES: Joi.string().default('["+91"]'),
+  WHATSAPP_RETRY_ENABLED: Joi.boolean().default(true),
+  WHATSAPP_RETRY_DELAYS_HOURS: Joi.string()
+    .pattern(/^\d+(\.\d+)?(,\d+(\.\d+)?)*$/)
+    .default('1,2,4,8,12'),
+  WHATSAPP_TRANSIENT_SEND_RETRY_MINUTES: Joi.number()
+    .integer()
+    .min(1)
+    .max(60)
+    .default(5),
+  WHATSAPP_STATUS_MAX_AGE_HOURS: Joi.number().integer().min(1).default(24),
+  WHATSAPP_RETRY_BATCH_SIZE: Joi.number().integer().min(1).max(200).default(50),
+  WHATSAPP_RETRY_CONCURRENCY: Joi.number().integer().min(1).max(10).default(3),
   WEBPUSH_ICON_URL: Joi.string().uri().empty('').optional(),
   WEBPUSH_BADGE_URL: Joi.string().uri().empty('').optional(),
   EMAIL_LOGO_URL: Joi.string().uri().empty('').optional(),

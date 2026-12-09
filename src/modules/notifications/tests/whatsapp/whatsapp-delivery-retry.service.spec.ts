@@ -1,0 +1,470 @@
+import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Test, TestingModule } from '@nestjs/testing';
+import {
+  LikeStatus,
+  MatchStatus,
+  WhatsAppDeliveryStatus,
+  type WhatsAppDeliveryTracker,
+} from '@prisma/client';
+import { ClsService } from 'nestjs-cls';
+
+import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
+import { LoggerService } from '@core/logger';
+import { PrismaService } from '@infrastructure/database/prisma.service';
+import {
+  createPrismaMock,
+  MockPrismaService,
+} from '@infrastructure/database/tests/mocks/prisma.mock';
+
+import { NotificationType } from '../../enums/notification-type.enum';
+import { WHATSAPP_ADAPTER_TOKEN } from '../../whatsapp/adapters/whatsapp-adapter.interface';
+import { WhatsAppDeliveryRetryService } from '../../whatsapp/whatsapp-delivery-retry.service';
+import { WhatsAppSendError } from '../../whatsapp/whatsapp-delivery.errors';
+
+describe('WhatsAppDeliveryRetryService', () => {
+  let service: WhatsAppDeliveryRetryService;
+  let prisma: MockPrismaService;
+
+  const mockLogger = {
+    forContext: jest.fn().mockReturnValue({
+      log: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+      verbose: jest.fn(),
+    }),
+  };
+
+  const mockWhatsAppAdapter = {
+    send: jest.fn(),
+    getStatus: jest.fn(),
+  };
+
+  const mockIdentityCryptoService = {
+    encryptText: jest.fn(),
+    decryptText: jest.fn(),
+    computeHash: jest.fn(),
+  };
+
+  const baseConfig: Record<string, unknown> = {
+    WHATSAPP_RETRY_ENABLED: true,
+    WHATSAPP_RETRY_DELAYS_HOURS: '1,2,4,8,12',
+    WHATSAPP_TRANSIENT_SEND_RETRY_MINUTES: 5,
+    WHATSAPP_STATUS_MAX_AGE_HOURS: 24,
+    WHATSAPP_RETRY_BATCH_SIZE: 50,
+    WHATSAPP_RETRY_CONCURRENCY: 3,
+  };
+
+  const buildTracker = (
+    overrides: Partial<WhatsAppDeliveryTracker> = {},
+  ): WhatsAppDeliveryTracker => ({
+    id: 'tracker-1',
+    userId: 'user-1',
+    recipientPhoneEncrypted: 'enc:v1:phone',
+    recipientPhoneHash: Buffer.from('phone-hash-32-bytes-mock-value!!'),
+    notificationType: NotificationType.LIKE_RECEIVED,
+    template: 'breathaway_someone_liked_you_v3',
+    language: 'en',
+    paramsEncrypted: 'enc:v1:params',
+    dedupKey: 'whatsapp:like_buffer:hash1',
+    referenceType: 'LIKE',
+    referenceId: 'like-1',
+    status: WhatsAppDeliveryStatus.AWAITING_STATUS,
+    providerMessageId: 'wamid.123==',
+    lastSentAt: new Date('2026-12-08T10:00:00.000Z'),
+    statusCheckCount: 0,
+    retryCount: 0,
+    transientRetryUsed: false,
+    nextActionAt: new Date('2026-12-08T10:01:00.000Z'),
+    lockedAt: null,
+    lastErrorCode: null,
+    lastErrorMessage: null,
+    createdAt: new Date('2026-12-08T10:00:00.000Z'),
+    updatedAt: new Date('2026-12-08T10:00:00.000Z'),
+    ...overrides,
+  });
+
+  beforeEach(async () => {
+    prisma = createPrismaMock();
+    prisma.$transaction.mockImplementation(async (callback: unknown) => {
+      if (typeof callback === 'function') {
+        return (callback as (tx: MockPrismaService) => Promise<unknown>)(
+          prisma,
+        );
+      }
+      return [];
+    });
+
+    mockIdentityCryptoService.encryptText.mockImplementation(
+      async (val: string) => `enc:v1:${val}`,
+    );
+    mockIdentityCryptoService.decryptText.mockImplementation(
+      async (val: string) => val.replace(/^enc:v1:/, ''),
+    );
+    mockIdentityCryptoService.computeHash.mockResolvedValue(
+      Buffer.from('phone-hash-32-bytes-mock-value!!'),
+    );
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        WhatsAppDeliveryRetryService,
+        { provide: LoggerService, useValue: mockLogger },
+        { provide: PrismaService, useValue: prisma },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: jest.fn((key: string, defaultVal?: unknown) =>
+              key in baseConfig ? baseConfig[key] : defaultVal,
+            ),
+          },
+        },
+        {
+          provide: IdentityCryptoService,
+          useValue: mockIdentityCryptoService,
+        },
+        { provide: WHATSAPP_ADAPTER_TOKEN, useValue: mockWhatsAppAdapter },
+        { provide: ClsService, useValue: { get: jest.fn() } },
+        { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+      ],
+    }).compile();
+
+    service = module.get<WhatsAppDeliveryRetryService>(
+      WhatsAppDeliveryRetryService,
+    );
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  describe('recordAcceptedSend & recordRetryableSendFailure', () => {
+    it('should encrypt phone and params and create an AWAITING_STATUS tracker', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-08T10:00:00.000Z'));
+
+      await service.recordAcceptedSend({
+        to: '919876543210',
+        notificationType: NotificationType.LIKE_RECEIVED,
+        template: 'breathaway_someone_liked_you_v3',
+        language: 'en',
+        params: { variables: ['Priya'] },
+        messageId: 'wamid.accepted',
+        userId: 'user-1',
+        referenceType: 'LIKE',
+        referenceId: 'like-1',
+      });
+
+      expect(prisma.whatsAppDeliveryTracker.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: 'user-1',
+          recipientPhoneEncrypted: 'enc:v1:919876543210',
+          paramsEncrypted: 'enc:v1:{"variables":["Priya"]}',
+          status: WhatsAppDeliveryStatus.AWAITING_STATUS,
+          providerMessageId: 'wamid.accepted',
+          nextActionAt: new Date('2026-12-08T10:01:00.000Z'),
+        }),
+      });
+    });
+
+    it('should queue transient Meta send error (+5m) and 429 (+1h) as PENDING_RETRY', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-08T10:00:00.000Z'));
+
+      const queuedMeta = await service.recordRetryableSendFailure({
+        to: '919876543210',
+        notificationType: NotificationType.NEW_MATCH,
+        template: 'breathaway_new_match_v2',
+        error: new WhatsAppSendError('Meta transient', {
+          retryKind: 'TRANSIENT_META',
+          httpStatus: 500,
+          errorCode: '131000',
+          errorMessage: 'Something went wrong',
+        }),
+      });
+
+      expect(queuedMeta).toBe(true);
+      expect(prisma.whatsAppDeliveryTracker.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          status: WhatsAppDeliveryStatus.PENDING_RETRY,
+          transientRetryUsed: true,
+          lastErrorCode: '131000',
+          nextActionAt: new Date('2026-12-08T10:05:00.000Z'),
+        }),
+      });
+
+      const queuedRateLimit = await service.recordRetryableSendFailure({
+        to: '919876543210',
+        notificationType: NotificationType.NEW_MATCH,
+        template: 'breathaway_new_match_v2',
+        error: new WhatsAppSendError('429', {
+          retryKind: 'RATE_LIMIT',
+          httpStatus: 429,
+          errorCode: '429',
+          errorMessage: 'Rate limited',
+        }),
+      });
+
+      expect(queuedRateLimit).toBe(true);
+      expect(prisma.whatsAppDeliveryTracker.create).toHaveBeenLastCalledWith({
+        data: expect.objectContaining({
+          status: WhatsAppDeliveryStatus.PENDING_RETRY,
+          transientRetryUsed: false,
+          lastErrorCode: '429',
+          nextActionAt: new Date('2026-12-08T11:00:00.000Z'),
+        }),
+      });
+    });
+  });
+
+  describe('processDueDeliveries — status checks', () => {
+    beforeEach(() => {
+      prisma.whatsAppDeliveryTracker.updateMany
+        .mockResolvedValueOnce({ count: 0 }) // recover status lease
+        .mockResolvedValueOnce({ count: 0 }) // recover retry lease
+        .mockResolvedValueOnce({ count: 1 }); // claim due rows
+    });
+
+    it('should delete tracker immediately when status is delivered or read', async () => {
+      const tracker = buildTracker();
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
+      mockWhatsAppAdapter.getStatus.mockResolvedValueOnce({
+        outcome: 'delivered',
+        messageId: 'wamid.123==',
+        status: 'delivered',
+      });
+
+      const summary = await service.processDueDeliveries();
+
+      expect(summary).toMatchObject({ claimed: 1, delivered: 1 });
+      expect(prisma.whatsAppDeliveryTracker.deleteMany).toHaveBeenCalledWith({
+        where: { id: tracker.id },
+      });
+    });
+
+    it('should schedule exponential backoff (1h, 2h, 4h, 8h, 12h) on 131049 and mark EXHAUSTED after 5 retries', async () => {
+      const now = new Date('2026-12-08T10:01:00.000Z');
+      jest.useFakeTimers().setSystemTime(now);
+
+      const expectedHours = [1, 2, 4, 8, 12];
+      for (
+        let retryCount = 0;
+        retryCount < expectedHours.length;
+        retryCount++
+      ) {
+        prisma.whatsAppDeliveryTracker.updateMany
+          .mockReset()
+          .mockResolvedValueOnce({ count: 0 })
+          .mockResolvedValueOnce({ count: 0 })
+          .mockResolvedValueOnce({ count: 1 });
+
+        const tracker = buildTracker({ retryCount });
+        prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([
+          tracker,
+        ]);
+        mockWhatsAppAdapter.getStatus.mockResolvedValueOnce({
+          outcome: 'failed',
+          messageId: 'wamid.123==',
+          status: 'failed',
+          errorCode: 131049,
+          errorTitle: 'Marketing cap',
+          retryable: true,
+        });
+
+        const summary = await service.processDueDeliveries();
+        expect(summary.scheduledRetry).toBe(1);
+        expect(prisma.whatsAppDeliveryTracker.update).toHaveBeenLastCalledWith({
+          where: { id: tracker.id },
+          data: expect.objectContaining({
+            status: WhatsAppDeliveryStatus.PENDING_RETRY,
+            providerMessageId: null,
+            lastErrorCode: '131049',
+            nextActionAt: new Date(
+              now.getTime() + expectedHours[retryCount] * 60 * 60 * 1000,
+            ),
+          }),
+        });
+      }
+
+      // 6th failure (retryCount === 5) -> EXHAUSTED
+      prisma.whatsAppDeliveryTracker.updateMany
+        .mockReset()
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
+      const exhaustedTracker = buildTracker({ retryCount: 5 });
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([
+        exhaustedTracker,
+      ]);
+      mockWhatsAppAdapter.getStatus.mockResolvedValueOnce({
+        outcome: 'failed',
+        messageId: 'wamid.123==',
+        status: 'failed',
+        errorCode: 131049,
+        errorTitle: 'Marketing cap',
+        retryable: true,
+      });
+
+      const exhaustedSummary = await service.processDueDeliveries();
+      expect(exhaustedSummary.exhausted).toBe(1);
+      expect(prisma.whatsAppDeliveryTracker.update).toHaveBeenLastCalledWith({
+        where: { id: exhaustedTracker.id },
+        data: expect.objectContaining({
+          status: WhatsAppDeliveryStatus.EXHAUSTED,
+          lastErrorCode: '131049',
+        }),
+      });
+    });
+
+    it('should follow 10m -> 1h check cadence for pending status and mark EXHAUSTED after 24h', async () => {
+      const sentAt = new Date('2026-12-08T10:00:00.000Z');
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-08T10:01:00.000Z'));
+
+      const tracker = buildTracker({ lastSentAt: sentAt, statusCheckCount: 0 });
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
+      mockWhatsAppAdapter.getStatus.mockResolvedValueOnce({
+        outcome: 'pending',
+        messageId: 'wamid.123==',
+        status: 'sent',
+      });
+
+      const firstPoll = await service.processDueDeliveries();
+      expect(firstPoll.pendingStatus).toBe(1);
+      expect(prisma.whatsAppDeliveryTracker.update).toHaveBeenLastCalledWith({
+        where: { id: tracker.id },
+        data: expect.objectContaining({
+          status: WhatsAppDeliveryStatus.AWAITING_STATUS,
+          statusCheckCount: 1,
+          nextActionAt: new Date('2026-12-08T10:11:00.000Z'),
+        }),
+      });
+
+      // Past 24h cutoff -> EXHAUSTED without resending
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-09T10:05:00.000Z'));
+      prisma.whatsAppDeliveryTracker.updateMany
+        .mockReset()
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([
+        buildTracker({ lastSentAt: sentAt, statusCheckCount: 24 }),
+      ]);
+      mockWhatsAppAdapter.getStatus.mockResolvedValueOnce({
+        outcome: 'pending',
+        messageId: 'wamid.123==',
+        status: 'sent',
+      });
+
+      const timedOut = await service.processDueDeliveries();
+      expect(timedOut.exhausted).toBe(1);
+      expect(mockWhatsAppAdapter.send).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('processDueDeliveries — pending retries & staleness checks', () => {
+    beforeEach(() => {
+      prisma.whatsAppDeliveryTracker.updateMany
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
+    });
+
+    it('should drop retry when user opted out of WhatsApp or like is no longer PENDING', async () => {
+      const tracker = buildTracker({
+        status: WhatsAppDeliveryStatus.PENDING_RETRY,
+        providerMessageId: null,
+        lastSentAt: null,
+      });
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
+      prisma.user.findUnique.mockResolvedValueOnce({
+        deletedAt: null,
+        notificationPreference: { whatsappEnabled: false },
+      } as never);
+
+      const optOutSummary = await service.processDueDeliveries();
+      expect(optOutSummary.skippedStale).toBe(1);
+      expect(mockWhatsAppAdapter.send).not.toHaveBeenCalled();
+      expect(prisma.whatsAppDeliveryTracker.deleteMany).toHaveBeenCalledWith({
+        where: { id: tracker.id },
+      });
+
+      // Now test withdrawn like
+      prisma.whatsAppDeliveryTracker.updateMany
+        .mockReset()
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
+      prisma.user.findUnique.mockResolvedValueOnce({
+        deletedAt: null,
+        notificationPreference: { whatsappEnabled: true },
+      } as never);
+      prisma.whatsAppDeliveryTracker.findFirst.mockResolvedValueOnce(null);
+      prisma.like.findUnique.mockResolvedValueOnce({
+        status: LikeStatus.WITHDRAWN,
+        deletedAt: null,
+        expiresAt: null,
+      } as never);
+
+      const withdrawnSummary = await service.processDueDeliveries();
+      expect(withdrawnSummary.skippedStale).toBe(1);
+      expect(mockWhatsAppAdapter.send).not.toHaveBeenCalled();
+    });
+
+    it('should resend eligible PENDING_RETRY message and move back to AWAITING_STATUS with new messageId', async () => {
+      const now = new Date('2026-12-08T12:00:00.000Z');
+      jest.useFakeTimers().setSystemTime(now);
+
+      const tracker = buildTracker({
+        status: WhatsAppDeliveryStatus.PENDING_RETRY,
+        providerMessageId: null,
+        lastSentAt: null,
+        retryCount: 1,
+        recipientPhoneEncrypted: 'enc:v1:919876543210',
+        paramsEncrypted: 'enc:v1:{"variables":["Priya"]}',
+        referenceType: 'MATCH',
+        referenceId: 'match-1',
+      });
+
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
+      prisma.user.findUnique.mockResolvedValueOnce({
+        deletedAt: null,
+        notificationPreference: { whatsappEnabled: true },
+      } as never);
+      prisma.whatsAppDeliveryTracker.findFirst.mockResolvedValueOnce(null);
+      prisma.match.findUnique.mockResolvedValueOnce({
+        status: MatchStatus.ACTIVE,
+        deletedAt: null,
+        userOneId: 'user-1',
+        userTwoId: 'user-2',
+        userOneAcknowledgedAt: null,
+        userTwoAcknowledgedAt: null,
+      } as never);
+
+      mockWhatsAppAdapter.send.mockResolvedValueOnce({
+        messageId: 'wamid.retry-new==',
+        status: 'accepted',
+        final: false,
+      });
+
+      const summary = await service.processDueDeliveries();
+
+      expect(summary.resent).toBe(1);
+      expect(mockWhatsAppAdapter.send).toHaveBeenCalledWith({
+        to: '919876543210',
+        template: 'breathaway_someone_liked_you_v3',
+        language: 'en',
+        params: { variables: ['Priya'] },
+      });
+      expect(prisma.whatsAppDeliveryTracker.update).toHaveBeenCalledWith({
+        where: { id: tracker.id },
+        data: expect.objectContaining({
+          status: WhatsAppDeliveryStatus.AWAITING_STATUS,
+          providerMessageId: 'wamid.retry-new==',
+          retryCount: 2,
+          statusCheckCount: 0,
+          nextActionAt: new Date('2026-12-08T12:01:00.000Z'),
+        }),
+      });
+    });
+  });
+});

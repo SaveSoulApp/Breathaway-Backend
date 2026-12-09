@@ -34,6 +34,7 @@ export const TRUNCATED_DATABASE_TABLES = [
   'UserProfile',
   'UserSession',
   'UserSubscription',
+  'WhatsAppDeliveryTracker',
 ] as const;
 
 @Injectable()
@@ -272,7 +273,8 @@ export class AdminService extends BaseService {
           "UserLegalConsent",
           "UserProfile",
           "UserSession",
-          "UserSubscription"
+          "UserSubscription",
+          "WhatsAppDeliveryTracker"
         RESTART IDENTITY CASCADE;
       `;
     } catch (error) {

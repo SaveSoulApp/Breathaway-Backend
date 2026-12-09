@@ -33,6 +33,7 @@ export class TruncateDatabaseResponseDto {
       'UserProfile',
       'UserSession',
       'UserSubscription',
+      'WhatsAppDeliveryTracker',
     ],
   })
   @Expose()

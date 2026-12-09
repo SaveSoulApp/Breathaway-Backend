@@ -570,6 +570,9 @@ describe('NotificationEventsListener', () => {
           'hash-indian-recipient',
         ).toString('hex')}`,
         dedupTtlSeconds: 7 * 86400,
+        userId: null,
+        referenceType: 'LIKE',
+        referenceId: 'like-1',
       });
     });
 
@@ -616,6 +619,9 @@ describe('NotificationEventsListener', () => {
           'hash-indian-registered',
         ).toString('hex')}`,
         dedupTtlSeconds: 7 * 86400,
+        userId: 'recipient-user-2',
+        referenceType: 'LIKE',
+        referenceId: 'like-1',
       });
     });
 
@@ -670,6 +676,9 @@ describe('NotificationEventsListener', () => {
           'hash-indian-hint',
         ).toString('hex')}`,
         dedupTtlSeconds: 7 * 86400,
+        userId: 'recipient-user-2',
+        referenceType: 'LIKE',
+        referenceId: 'like-1',
       });
     });
 

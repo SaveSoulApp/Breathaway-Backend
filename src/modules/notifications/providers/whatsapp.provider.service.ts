@@ -15,6 +15,8 @@ import {
   type IWhatsAppAdapter,
   WHATSAPP_ADAPTER_TOKEN,
 } from '../whatsapp/adapters/whatsapp-adapter.interface';
+import { WhatsAppDeliveryRetryService } from '../whatsapp/whatsapp-delivery-retry.service';
+import { WhatsAppSendError } from '../whatsapp/whatsapp-delivery.errors';
 import { WHATSAPP_TEMPLATE_MAP } from '../whatsapp/whatsapp-template.registry';
 import { INotificationProvider } from './notification-provider.interface';
 
@@ -39,6 +41,7 @@ export class WhatsAppProviderService
     private readonly recipientResolver: NotificationRecipientResolverService,
     @Inject(WHATSAPP_ADAPTER_TOKEN)
     private readonly whatsAppAdapter: IWhatsAppAdapter,
+    private readonly deliveryRetryService: WhatsAppDeliveryRetryService,
     @Optional()
     private readonly redisService?: RedisService,
   ) {
@@ -106,8 +109,11 @@ export class WhatsAppProviderService
           return;
         }
 
-        if (matchId) {
-          const dedupKey = `whatsapp:match:${matchId}:${userId}`;
+        const dedupKey = matchId
+          ? `whatsapp:match:${matchId}:${userId}`
+          : undefined;
+
+        if (dedupKey) {
           const isDuplicate = await this.isDuplicateAndMark(dedupKey);
           if (isDuplicate) {
             this.logger.log(
@@ -123,12 +129,27 @@ export class WhatsAppProviderService
         }
 
         try {
-          await this.whatsAppAdapter.send({
+          const sendResult = await this.whatsAppAdapter.send({
             to: recipientContact.phoneDigits,
             template: templateConfig.template,
             language: templateConfig.language,
             params: extraParams,
           });
+
+          if (!sendResult.final) {
+            await this.deliveryRetryService.recordAcceptedSend({
+              to: recipientContact.phoneDigits,
+              notificationType: payloadDto.type,
+              template: templateConfig.template,
+              language: templateConfig.language,
+              params: extraParams,
+              messageId: sendResult.messageId,
+              userId,
+              dedupKey,
+              referenceType: matchId ? 'MATCH' : undefined,
+              referenceId: matchId,
+            });
+          }
 
           this.logger.log(
             'WhatsApp notification sent successfully to recipient',
@@ -137,10 +158,29 @@ export class WhatsAppProviderService
               recipient: maskPhoneNumber(recipientContact.phoneDigits),
               notificationType: payloadDto.type,
               template: templateConfig.template,
+              messageId: sendResult.messageId,
               step: 'dispatch_success',
             },
           );
         } catch (err) {
+          if (
+            err instanceof WhatsAppSendError &&
+            err.retryKind !== 'PERMANENT'
+          ) {
+            await this.deliveryRetryService.recordRetryableSendFailure({
+              to: recipientContact.phoneDigits,
+              notificationType: payloadDto.type,
+              template: templateConfig.template,
+              language: templateConfig.language,
+              params: extraParams,
+              userId,
+              dedupKey,
+              referenceType: matchId ? 'MATCH' : undefined,
+              referenceId: matchId,
+              error: err,
+            });
+          }
+
           // Log and swallow error so WhatsApp failures never block other channels or business transactions
           this.logger.error(
             'Failed to send WhatsApp notification to recipient',
@@ -174,6 +214,9 @@ export class WhatsAppProviderService
     language?: string;
     dedupKey?: string;
     dedupTtlSeconds?: number;
+    userId?: string | null;
+    referenceType?: string;
+    referenceId?: string;
   }): Promise<boolean> {
     const {
       to,
@@ -182,6 +225,9 @@ export class WhatsAppProviderService
       language = 'en',
       dedupKey,
       dedupTtlSeconds,
+      userId,
+      referenceType,
+      referenceId,
     } = options;
 
     if (!to || to.trim() === '') {
@@ -228,28 +274,79 @@ export class WhatsAppProviderService
       }
     }
 
+    const hasPendingTracker = await this.deliveryRetryService.hasActiveTracker(
+      to,
+      type,
+    );
+    if (hasPendingTracker) {
+      this.logger.log(
+        'Direct WhatsApp notification suppressed because an active delivery tracker already exists',
+        {
+          recipient: maskPhoneNumber(to),
+          type,
+          template: templateConfig.template,
+          step: 'active_tracker_check',
+        },
+      );
+      return false;
+    }
+
     const payloadParams = templateConfig.buildPayload
       ? templateConfig.buildPayload(params ?? {})
       : params;
+    const resolvedLanguage = templateConfig.language ?? language;
 
     try {
-      await this.whatsAppAdapter.send({
+      const sendResult = await this.whatsAppAdapter.send({
         to,
         template: templateConfig.template,
-        language: templateConfig.language ?? language,
+        language: resolvedLanguage,
         params: payloadParams,
       });
+
+      if (!sendResult.final) {
+        await this.deliveryRetryService.recordAcceptedSend({
+          to,
+          notificationType: type,
+          template: templateConfig.template,
+          language: resolvedLanguage,
+          params: payloadParams,
+          messageId: sendResult.messageId,
+          userId,
+          dedupKey,
+          referenceType,
+          referenceId,
+        });
+      }
 
       this.logger.log('Direct WhatsApp notification dispatched successfully', {
         recipient: maskPhoneNumber(to),
         type,
         template: templateConfig.template,
+        messageId: sendResult.messageId,
         step: 'dispatch_success',
       });
       return true;
     } catch (err) {
-      // If send failed and a dedupKey was used, release the key so subsequent attempts aren't falsely blocked
-      if (dedupKey) {
+      let queuedForRetry = false;
+      if (err instanceof WhatsAppSendError && err.retryKind !== 'PERMANENT') {
+        queuedForRetry =
+          await this.deliveryRetryService.recordRetryableSendFailure({
+            to,
+            notificationType: type,
+            template: templateConfig.template,
+            language: resolvedLanguage,
+            params: payloadParams,
+            userId,
+            dedupKey,
+            referenceType,
+            referenceId,
+            error: err,
+          });
+      }
+
+      // Release dedupKey on permanent failure so subsequent attempts aren't blocked; keep it if queued for retry
+      if (dedupKey && !queuedForRetry) {
         await this.releaseDuplicateKey(dedupKey);
       }
 
@@ -257,6 +354,7 @@ export class WhatsAppProviderService
         recipient: maskPhoneNumber(to),
         type,
         template: templateConfig.template,
+        queuedForRetry,
         step: 'dispatch_failed',
         err: serializeError(err),
       });
