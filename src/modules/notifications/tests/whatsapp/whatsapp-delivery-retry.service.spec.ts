@@ -519,4 +519,41 @@ describe('WhatsAppDeliveryRetryService', () => {
       });
     });
   });
+
+  describe('processDueDeliveries — EXHAUSTED retention & batch alerting', () => {
+    beforeEach(() => {
+      (
+        prisma.whatsAppDeliveryTracker.updateMany as jest.Mock
+      ).mockResolvedValue({ count: 0 });
+      (prisma.whatsAppDeliveryTracker.findMany as jest.Mock).mockResolvedValue(
+        [],
+      );
+    });
+
+    it('purges EXHAUSTED trackers older than retention window without blocking processing', async () => {
+      (
+        prisma.whatsAppDeliveryTracker.deleteMany as jest.Mock
+      ).mockResolvedValue({ count: 4 });
+
+      const summary = await service.processDueDeliveries();
+
+      expect(summary.claimed).toBe(0);
+      expect(prisma.whatsAppDeliveryTracker.deleteMany).toHaveBeenCalledWith({
+        where: {
+          status: WhatsAppDeliveryStatus.EXHAUSTED,
+          updatedAt: { lt: expect.any(Date) },
+        },
+      });
+    });
+
+    it('continues processing even if EXHAUSTED cleanup throws', async () => {
+      (
+        prisma.whatsAppDeliveryTracker.deleteMany as jest.Mock
+      ).mockRejectedValue(new Error('Transient DB error'));
+
+      const summary = await service.processDueDeliveries();
+
+      expect(summary.claimed).toBe(0);
+    });
+  });
 });

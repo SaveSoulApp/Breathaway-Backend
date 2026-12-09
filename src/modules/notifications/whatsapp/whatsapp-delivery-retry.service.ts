@@ -37,6 +37,7 @@ const SECOND_STATUS_CHECK_DELAY_MS = 10 * 60 * 1000; // 10 minutes
 const SUBSEQUENT_STATUS_CHECK_DELAY_MS = 60 * 60 * 1000; // 1 hour
 const PROCESSING_LEASE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
 const DUE_GRACE_WINDOW_MS = 2 * 60 * 1000; // 2-minute tolerance for hourly cron jitter/drift
+const DEFAULT_EXHAUSTED_RETENTION_DAYS = 30;
 const MAX_ERROR_MESSAGE_LENGTH = 512;
 
 export interface RecordAcceptedSendInput {
@@ -96,6 +97,7 @@ export class WhatsAppDeliveryRetryService extends BaseService {
   private readonly statusMaxAgeHours: number;
   private readonly batchSize: number;
   private readonly concurrency: number;
+  private readonly exhaustedRetentionDays: number;
 
   constructor(
     loggerService: LoggerService,
@@ -127,6 +129,9 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     this.concurrency =
       this.configService.get<number>('WHATSAPP_RETRY_CONCURRENCY') ??
       DEFAULT_CONCURRENCY;
+    this.exhaustedRetentionDays =
+      this.configService.get<number>('WHATSAPP_EXHAUSTED_RETENTION_DAYS') ??
+      DEFAULT_EXHAUSTED_RETENTION_DAYS;
   }
 
   /**
@@ -337,6 +342,7 @@ export class WhatsAppDeliveryRetryService extends BaseService {
 
     const now = DateUtil.now();
     await this.recoverStaleProcessingLeases(now);
+    await this.purgeExpiredExhaustedRows(now);
 
     const claimedRows = await this.claimDueRows(now);
     if (claimedRows.length === 0) {
@@ -350,6 +356,8 @@ export class WhatsAppDeliveryRetryService extends BaseService {
       step: 'process_batch_start',
     });
 
+    let batchErrors = 0;
+
     for (let i = 0; i < claimedRows.length; i += this.concurrency) {
       const chunk = claimedRows.slice(i, i + this.concurrency);
       const results = await Promise.allSettled(
@@ -360,6 +368,7 @@ export class WhatsAppDeliveryRetryService extends BaseService {
         if (result.status === 'fulfilled') {
           summary[result.value]++;
         } else {
+          batchErrors++;
           this.logger.error('Unexpected error processing WhatsApp tracker', {
             step: 'process_row_error',
             err: serializeError(result.reason),
@@ -368,12 +377,64 @@ export class WhatsAppDeliveryRetryService extends BaseService {
       }
     }
 
+    if (summary.exhausted > 0 || batchErrors > 0) {
+      this.logger.warn(
+        'WhatsApp delivery batch had exhausted trackers or processing errors',
+        {
+          claimed: summary.claimed,
+          exhausted: summary.exhausted,
+          batchErrors,
+          step: 'process_batch_alert',
+        },
+      );
+    }
+
     this.logger.log('Completed WhatsApp delivery batch processing', {
       ...summary,
       step: 'process_batch_complete',
     });
 
     return summary;
+  }
+
+  /**
+   * Purges `EXHAUSTED` tracker rows older than `exhaustedRetentionDays`
+   * so the table does not grow unbounded over time.
+   */
+  private async purgeExpiredExhaustedRows(now: Date): Promise<void> {
+    if (this.exhaustedRetentionDays <= 0) {
+      return;
+    }
+
+    const cutoff = new Date(
+      now.getTime() - this.exhaustedRetentionDays * 24 * 60 * 60 * 1000,
+    );
+
+    try {
+      const deleted = await this.prisma.whatsAppDeliveryTracker.deleteMany({
+        where: {
+          status: WhatsAppDeliveryStatus.EXHAUSTED,
+          updatedAt: { lt: cutoff },
+        },
+      });
+
+      if (deleted.count > 0) {
+        this.logger.log('Purged expired EXHAUSTED WhatsApp delivery trackers', {
+          purgedCount: deleted.count,
+          retentionDays: this.exhaustedRetentionDays,
+          step: 'purge_exhausted_trackers',
+        });
+      }
+    } catch (error) {
+      this.logger.warn(
+        'Failed to purge expired EXHAUSTED WhatsApp delivery trackers',
+        {
+          retentionDays: this.exhaustedRetentionDays,
+          step: 'purge_exhausted_trackers_error',
+          err: serializeError(error),
+        },
+      );
+    }
   }
 
   private async recoverStaleProcessingLeases(now: Date): Promise<void> {
