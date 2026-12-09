@@ -332,7 +332,17 @@ export class PaymentsService extends BaseService {
     });
 
     if (claimed.count === 0) {
-      return { status: order.status, creditsGranted: null };
+      const latest = await this.prisma.paymentOrder.findFirst({
+        where: { id: order.id, userId: order.userId },
+        select: {
+          status: true,
+          transaction: { select: { creditsGranted: true } },
+        },
+      });
+      return {
+        status: latest?.status ?? order.status,
+        creditsGranted: latest?.transaction?.creditsGranted ?? null,
+      };
     }
 
     try {
@@ -340,7 +350,10 @@ export class PaymentsService extends BaseService {
         order.gatewayOrderId,
       );
 
-      if (gatewayStatus === GatewayOrderStatus.CAPTURED) {
+      if (
+        gatewayStatus === GatewayOrderStatus.CAPTURED ||
+        gatewayStatus === GatewayOrderStatus.AUTHORIZED
+      ) {
         const capturedPaymentId =
           (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ||
           order.gatewayOrderId;

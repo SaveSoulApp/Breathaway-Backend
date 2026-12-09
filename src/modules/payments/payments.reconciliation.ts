@@ -265,21 +265,19 @@ export class PaymentsReconciliationService extends BaseService {
   ): Promise<void> {
     let gatewayPaymentId = `rcn_${order.gatewayOrderId}`;
 
-    // For Razorpay, fetch the actual payment ID from the order.
-    if (order.gateway === PaymentGateway.RAZORPAY) {
-      try {
-        const adapter = this.gatewayMap.get(order.gateway);
-        if (adapter?.fetchCapturedPaymentId) {
-          const paymentId = await adapter.fetchCapturedPaymentId(
-            order.gatewayOrderId,
-          );
-          if (paymentId) {
-            gatewayPaymentId = paymentId;
-          }
+    // Fetch the actual payment ID from the gateway order when supported.
+    try {
+      const adapter = this.gatewayMap.get(order.gateway);
+      if (adapter?.fetchCapturedPaymentId) {
+        const paymentId = await adapter.fetchCapturedPaymentId(
+          order.gatewayOrderId,
+        );
+        if (paymentId) {
+          gatewayPaymentId = paymentId;
         }
-      } catch {
-        // Fall through — use the fallback reconciliation ID.
       }
+    } catch {
+      // Fall through — use the fallback reconciliation ID.
     }
 
     const environment = this.isProduction

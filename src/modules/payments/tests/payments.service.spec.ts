@@ -817,6 +817,85 @@ describe('PaymentsService', () => {
       expect(cashfreeGatewayMock.fetchOrderStatus).not.toHaveBeenCalled();
     });
 
+    it('should return latest PAID status if concurrent webhook settled order before claim', async () => {
+      // Arrange
+      const staleUpdatedAt = new Date(Date.now() - 20_000);
+      (prisma.paymentOrder.findFirst as jest.Mock)
+        .mockResolvedValueOnce({
+          id: orderId,
+          userId,
+          planId,
+          amount: 179900,
+          currency: 'INR',
+          countryCode: 'IN',
+          gateway: PaymentGateway.CASHFREE,
+          gatewayOrderId: 'order_cf_123',
+          status: PaymentOrderStatus.PENDING,
+          updatedAt: staleUpdatedAt,
+          plan: { id: planId, creditsGranted: 10 },
+          transaction: null,
+        })
+        .mockResolvedValueOnce({
+          status: PaymentOrderStatus.PAID,
+          transaction: { creditsGranted: 10 },
+        });
+      (prisma.paymentOrder.updateMany as jest.Mock).mockResolvedValue({
+        count: 0,
+      });
+
+      // Act
+      const result = await service.getOrderStatus(userId, orderId);
+
+      // Assert
+      expect(result).toEqual({
+        status: PaymentOrderStatus.PAID,
+        creditsGranted: 10,
+      });
+      expect(cashfreeGatewayMock.fetchOrderStatus).not.toHaveBeenCalled();
+    });
+
+    it('should self-heal PENDING order when gateway reports AUTHORIZED', async () => {
+      // Arrange
+      const staleUpdatedAt = new Date(Date.now() - 20_000);
+      (prisma.paymentOrder.findFirst as jest.Mock).mockResolvedValue({
+        id: orderId,
+        userId,
+        planId,
+        amount: 179900,
+        currency: 'INR',
+        countryCode: 'IN',
+        gateway: PaymentGateway.RAZORPAY,
+        gatewayOrderId: 'order_rzp_123',
+        status: PaymentOrderStatus.PENDING,
+        updatedAt: staleUpdatedAt,
+        plan: { id: planId, creditsGranted: 10 },
+        transaction: null,
+      });
+      (prisma.paymentOrder.updateMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
+      (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
+      razorpayGatewayMock.fetchOrderStatus.mockResolvedValue(
+        GatewayOrderStatus.AUTHORIZED,
+      );
+      razorpayGatewayMock.fetchCapturedPaymentId.mockResolvedValue(
+        'pay_rzp_auth_123',
+      );
+
+      // Act
+      const result = await service.getOrderStatus(userId, orderId);
+
+      // Assert
+      expect(result).toEqual({
+        status: PaymentOrderStatus.PAID,
+        creditsGranted: 10,
+      });
+      expect(razorpayGatewayMock.fetchOrderStatus).toHaveBeenCalledWith(
+        'order_rzp_123',
+      );
+      expect(creditsServiceMock.grantCredits).toHaveBeenCalledTimes(1);
+    });
+
     it('should mark order FAILED when gateway reports FAILED during self-heal', async () => {
       // Arrange
       const staleUpdatedAt = new Date(Date.now() - 20_000);
