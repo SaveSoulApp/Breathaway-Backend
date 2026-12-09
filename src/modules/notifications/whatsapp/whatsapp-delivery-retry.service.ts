@@ -2,8 +2,6 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   IdentityType,
-  LikeStatus,
-  MatchStatus,
   WhatsAppDeliveryStatus,
   type WhatsAppDeliveryTracker,
 } from '@prisma/client';
@@ -24,8 +22,10 @@ import {
 } from './adapters/whatsapp-adapter.interface';
 import {
   META_MARKETING_CAP_ERROR_CODE,
+  TRANSIENT_META_SEND_ERROR_CODES,
   WhatsAppSendError,
 } from './whatsapp-delivery.errors';
+import { WhatsAppRetryEligibilityService } from './whatsapp-retry-eligibility.service';
 
 const DEFAULT_RETRY_DELAYS_HOURS = [1, 2, 4, 8, 12];
 const DEFAULT_TRANSIENT_RETRY_MINUTES = 5;
@@ -36,6 +36,7 @@ const INITIAL_STATUS_CHECK_DELAY_MS = 60 * 1000; // 1 minute
 const SECOND_STATUS_CHECK_DELAY_MS = 10 * 60 * 1000; // 10 minutes
 const SUBSEQUENT_STATUS_CHECK_DELAY_MS = 60 * 60 * 1000; // 1 hour
 const PROCESSING_LEASE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
+const DUE_GRACE_WINDOW_MS = 2 * 60 * 1000; // 2-minute tolerance for hourly cron jitter/drift
 const MAX_ERROR_MESSAGE_LENGTH = 512;
 
 export interface RecordAcceptedSendInput {
@@ -101,6 +102,7 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly identityCryptoService: IdentityCryptoService,
+    private readonly eligibilityService: WhatsAppRetryEligibilityService,
     @Inject(WHATSAPP_ADAPTER_TOKEN)
     private readonly whatsAppAdapter: IWhatsAppAdapter,
   ) {
@@ -418,6 +420,8 @@ export class WhatsAppDeliveryRetryService extends BaseService {
   }
 
   private async claimDueRows(now: Date): Promise<WhatsAppDeliveryTracker[]> {
+    const dueThreshold = new Date(now.getTime() + DUE_GRACE_WINDOW_MS);
+
     return this.prisma.$transaction(async (tx) => {
       const candidates = await tx.whatsAppDeliveryTracker.findMany({
         where: {
@@ -427,7 +431,7 @@ export class WhatsAppDeliveryRetryService extends BaseService {
               WhatsAppDeliveryStatus.PENDING_RETRY,
             ],
           },
-          nextActionAt: { lte: now },
+          nextActionAt: { lte: dueThreshold },
         },
         orderBy: { nextActionAt: 'asc' },
         take: this.batchSize,
@@ -642,7 +646,10 @@ export class WhatsAppDeliveryRetryService extends BaseService {
   ): Promise<RowOutcome> {
     const now = DateUtil.now();
 
-    const isStillValid = await this.verifyMessageStillRelevant(row, now);
+    const isStillValid = await this.eligibilityService.isRetryStillRelevant(
+      row,
+      now,
+    );
     if (!isStillValid) {
       await this.deleteTracker(row.id);
       this.logger.log(
@@ -668,10 +675,8 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     }
 
     const isTransientMetaRetry =
-      row.transientRetryUsed &&
-      row.retryCount === 0 &&
-      row.lastErrorCode !== '429' &&
-      row.lastErrorCode !== String(META_MARKETING_CAP_ERROR_CODE);
+      row.lastErrorCode !== null &&
+      TRANSIENT_META_SEND_ERROR_CODES.has(Number(row.lastErrorCode));
 
     try {
       const sendResult = await this.whatsAppAdapter.send({
@@ -759,7 +764,7 @@ export class WhatsAppDeliveryRetryService extends BaseService {
 
       if (error.retryKind === 'RATE_LIMIT') {
         const nextRetryCount = row.retryCount + 1;
-        const delayHours = this.retryDelaysHours[row.retryCount];
+        const delayHours = this.retryDelaysHours[nextRetryCount];
         if (delayHours === undefined) {
           await this.markExhausted(row.id, errorCode, errorMessage);
           return 'exhausted';
@@ -794,156 +799,6 @@ export class WhatsAppDeliveryRetryService extends BaseService {
       ),
     );
     return 'exhausted';
-  }
-
-  /**
-   * Re-checks consent, account status, domain entity state (`Like` / `Match`),
-   * session activity, and newer notifications before resending a queued retry.
-   */
-  private async verifyMessageStillRelevant(
-    row: WhatsAppDeliveryTracker,
-    now: Date,
-  ): Promise<boolean> {
-    let resolvedUserId = row.userId;
-
-    if (resolvedUserId) {
-      const user = await this.prisma.user.findUnique({
-        where: { id: resolvedUserId },
-        select: {
-          deletedAt: true,
-          notificationPreference: {
-            select: { whatsappEnabled: true },
-          },
-        },
-      });
-      if (!user || user.deletedAt !== null) {
-        return false;
-      }
-      if (
-        user.notificationPreference &&
-        !user.notificationPreference.whatsappEnabled
-      ) {
-        return false;
-      }
-    } else {
-      const claimedIdentity = await this.prisma.identity.findFirst({
-        where: {
-          type: IdentityType.PHONE,
-          publicValueHash: Buffer.from(row.recipientPhoneHash),
-          deletedAt: null,
-          userId: { not: null },
-        },
-        select: {
-          userId: true,
-          user: {
-            select: {
-              deletedAt: true,
-              notificationPreference: {
-                select: { whatsappEnabled: true },
-              },
-            },
-          },
-        },
-      });
-
-      if (claimedIdentity?.user) {
-        if (claimedIdentity.user.deletedAt !== null) {
-          return false;
-        }
-        if (
-          claimedIdentity.user.notificationPreference &&
-          !claimedIdentity.user.notificationPreference.whatsappEnabled
-        ) {
-          return false;
-        }
-        resolvedUserId = claimedIdentity.userId;
-      }
-    }
-
-    // Check if a newer WhatsApp alert of the same type or a NEW_MATCH superseded this alert
-    const newerTracker = await this.prisma.whatsAppDeliveryTracker.findFirst({
-      where: {
-        id: { not: row.id },
-        recipientPhoneHash: Buffer.from(row.recipientPhoneHash),
-        createdAt: { gt: row.createdAt },
-        status: { not: WhatsAppDeliveryStatus.EXHAUSTED },
-        OR: [
-          { notificationType: row.notificationType },
-          { notificationType: NotificationType.NEW_MATCH },
-        ],
-      },
-      select: { id: true },
-    });
-    if (newerTracker) {
-      return false;
-    }
-
-    if (row.referenceType === 'LIKE' && row.referenceId) {
-      const like = await this.prisma.like.findUnique({
-        where: { id: row.referenceId },
-        select: {
-          status: true,
-          deletedAt: true,
-          expiresAt: true,
-        },
-      });
-      if (
-        !like ||
-        like.deletedAt !== null ||
-        like.status !== LikeStatus.PENDING ||
-        (like.expiresAt !== null && like.expiresAt <= now)
-      ) {
-        return false;
-      }
-
-      // If the recipient opened Breathaway after the like was sent, skip stale alert
-      if (resolvedUserId) {
-        const recentSession = await this.prisma.userSession.findFirst({
-          where: {
-            userId: resolvedUserId,
-            revokedAt: null,
-            updatedAt: { gt: row.createdAt },
-          },
-          select: { id: true },
-        });
-        if (recentSession) {
-          return false;
-        }
-      }
-    }
-
-    if (row.referenceType === 'MATCH' && row.referenceId) {
-      const match = await this.prisma.match.findUnique({
-        where: { id: row.referenceId },
-        select: {
-          status: true,
-          deletedAt: true,
-          userOneId: true,
-          userTwoId: true,
-          userOneAcknowledgedAt: true,
-          userTwoAcknowledgedAt: true,
-        },
-      });
-      if (
-        !match ||
-        match.deletedAt !== null ||
-        match.status !== MatchStatus.ACTIVE
-      ) {
-        return false;
-      }
-
-      if (
-        resolvedUserId &&
-        ((resolvedUserId === match.userOneId &&
-          match.userOneAcknowledgedAt !== null) ||
-          (resolvedUserId === match.userTwoId &&
-            match.userTwoAcknowledgedAt !== null))
-      ) {
-        return false;
-      }
-    }
-
-    return true;
   }
 
   private async encryptPayload(
@@ -1046,8 +901,9 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     if (!message) {
       return '';
     }
-    return message.length > MAX_ERROR_MESSAGE_LENGTH
-      ? `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH - 3)}...`
-      : message;
+    const sanitized = message.replace(/\+?\d{7,15}/g, '***');
+    return sanitized.length > MAX_ERROR_MESSAGE_LENGTH
+      ? `${sanitized.slice(0, MAX_ERROR_MESSAGE_LENGTH - 3)}...`
+      : sanitized;
   }
 }

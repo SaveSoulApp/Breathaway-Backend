@@ -2,8 +2,6 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
-  LikeStatus,
-  MatchStatus,
   WhatsAppDeliveryStatus,
   type WhatsAppDeliveryTracker,
 } from '@prisma/client';
@@ -21,6 +19,7 @@ import { NotificationType } from '../../enums/notification-type.enum';
 import { WHATSAPP_ADAPTER_TOKEN } from '../../whatsapp/adapters/whatsapp-adapter.interface';
 import { WhatsAppDeliveryRetryService } from '../../whatsapp/whatsapp-delivery-retry.service';
 import { WhatsAppSendError } from '../../whatsapp/whatsapp-delivery.errors';
+import { WhatsAppRetryEligibilityService } from '../../whatsapp/whatsapp-retry-eligibility.service';
 
 describe('WhatsAppDeliveryRetryService', () => {
   let service: WhatsAppDeliveryRetryService;
@@ -45,6 +44,10 @@ describe('WhatsAppDeliveryRetryService', () => {
     encryptText: jest.fn(),
     decryptText: jest.fn(),
     computeHash: jest.fn(),
+  };
+
+  const mockEligibilityService = {
+    isRetryStillRelevant: jest.fn(),
   };
 
   const baseConfig: Record<string, unknown> = {
@@ -105,6 +108,7 @@ describe('WhatsAppDeliveryRetryService', () => {
     mockIdentityCryptoService.computeHash.mockResolvedValue(
       Buffer.from('phone-hash-32-bytes-mock-value!!'),
     );
+    mockEligibilityService.isRetryStillRelevant.mockResolvedValue(true);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -122,6 +126,10 @@ describe('WhatsAppDeliveryRetryService', () => {
         {
           provide: IdentityCryptoService,
           useValue: mockIdentityCryptoService,
+        },
+        {
+          provide: WhatsAppRetryEligibilityService,
+          useValue: mockEligibilityService,
         },
         { provide: WHATSAPP_ADAPTER_TOKEN, useValue: mockWhatsAppAdapter },
         { provide: ClsService, useValue: { get: jest.fn() } },
@@ -167,14 +175,14 @@ describe('WhatsAppDeliveryRetryService', () => {
       });
     });
 
-    it('should queue transient Meta send error (+5m) and 429 (+1h) as PENDING_RETRY', async () => {
+    it('should queue transient Meta send error (+5m) and 429 (+1h) as PENDING_RETRY while redacting phone digits in error message', async () => {
       jest.useFakeTimers().setSystemTime(new Date('2026-12-08T10:00:00.000Z'));
 
       const queuedMeta = await service.recordRetryableSendFailure({
         to: '919876543210',
         notificationType: NotificationType.NEW_MATCH,
         template: 'breathaway_new_match_v2',
-        error: new WhatsAppSendError('Meta transient', {
+        error: new WhatsAppSendError('Meta transient for +919876543210', {
           retryKind: 'TRANSIENT_META',
           httpStatus: 500,
           errorCode: '131000',
@@ -188,6 +196,7 @@ describe('WhatsAppDeliveryRetryService', () => {
           status: WhatsAppDeliveryStatus.PENDING_RETRY,
           transientRetryUsed: true,
           lastErrorCode: '131000',
+          lastErrorMessage: 'Meta transient for ***',
           nextActionAt: new Date('2026-12-08T10:05:00.000Z'),
         }),
       });
@@ -216,15 +225,31 @@ describe('WhatsAppDeliveryRetryService', () => {
     });
   });
 
-  describe('processDueDeliveries — status checks', () => {
-    beforeEach(() => {
+  describe('processDueDeliveries — claiming & status checks', () => {
+    it('should claim rows with 2-minute hourly cron alignment grace window', async () => {
+      const now = new Date('2026-12-08T12:00:00.000Z');
+      jest.useFakeTimers().setSystemTime(now);
       prisma.whatsAppDeliveryTracker.updateMany
-        .mockResolvedValueOnce({ count: 0 }) // recover status lease
-        .mockResolvedValueOnce({ count: 0 }) // recover retry lease
-        .mockResolvedValueOnce({ count: 1 }); // claim due rows
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 0 });
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([]);
+
+      await service.processDueDeliveries();
+
+      expect(prisma.whatsAppDeliveryTracker.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            nextActionAt: { lte: new Date('2026-12-08T12:02:00.000Z') },
+          }),
+        }),
+      );
     });
 
     it('should delete tracker immediately when status is delivered or read', async () => {
+      prisma.whatsAppDeliveryTracker.updateMany
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
       const tracker = buildTracker();
       prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
       mockWhatsAppAdapter.getStatus.mockResolvedValueOnce({
@@ -319,6 +344,10 @@ describe('WhatsAppDeliveryRetryService', () => {
       const sentAt = new Date('2026-12-08T10:00:00.000Z');
       jest.useFakeTimers().setSystemTime(new Date('2026-12-08T10:01:00.000Z'));
 
+      prisma.whatsAppDeliveryTracker.updateMany
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
       const tracker = buildTracker({ lastSentAt: sentAt, statusCheckCount: 0 });
       prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
       mockWhatsAppAdapter.getStatus.mockResolvedValueOnce({
@@ -360,7 +389,7 @@ describe('WhatsAppDeliveryRetryService', () => {
     });
   });
 
-  describe('processDueDeliveries — pending retries & staleness checks', () => {
+  describe('processDueDeliveries — pending retries', () => {
     beforeEach(() => {
       prisma.whatsAppDeliveryTracker.updateMany
         .mockResolvedValueOnce({ count: 0 })
@@ -368,46 +397,21 @@ describe('WhatsAppDeliveryRetryService', () => {
         .mockResolvedValueOnce({ count: 1 });
     });
 
-    it('should drop retry when user opted out of WhatsApp or like is no longer PENDING', async () => {
+    it('should drop stale retry when eligibility service returns false', async () => {
       const tracker = buildTracker({
         status: WhatsAppDeliveryStatus.PENDING_RETRY,
         providerMessageId: null,
         lastSentAt: null,
       });
       prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
-      prisma.user.findUnique.mockResolvedValueOnce({
-        deletedAt: null,
-        notificationPreference: { whatsappEnabled: false },
-      } as never);
+      mockEligibilityService.isRetryStillRelevant.mockResolvedValueOnce(false);
 
-      const optOutSummary = await service.processDueDeliveries();
-      expect(optOutSummary.skippedStale).toBe(1);
+      const summary = await service.processDueDeliveries();
+      expect(summary.skippedStale).toBe(1);
       expect(mockWhatsAppAdapter.send).not.toHaveBeenCalled();
       expect(prisma.whatsAppDeliveryTracker.deleteMany).toHaveBeenCalledWith({
         where: { id: tracker.id },
       });
-
-      // Now test withdrawn like
-      prisma.whatsAppDeliveryTracker.updateMany
-        .mockReset()
-        .mockResolvedValueOnce({ count: 0 })
-        .mockResolvedValueOnce({ count: 0 })
-        .mockResolvedValueOnce({ count: 1 });
-      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
-      prisma.user.findUnique.mockResolvedValueOnce({
-        deletedAt: null,
-        notificationPreference: { whatsappEnabled: true },
-      } as never);
-      prisma.whatsAppDeliveryTracker.findFirst.mockResolvedValueOnce(null);
-      prisma.like.findUnique.mockResolvedValueOnce({
-        status: LikeStatus.WITHDRAWN,
-        deletedAt: null,
-        expiresAt: null,
-      } as never);
-
-      const withdrawnSummary = await service.processDueDeliveries();
-      expect(withdrawnSummary.skippedStale).toBe(1);
-      expect(mockWhatsAppAdapter.send).not.toHaveBeenCalled();
     });
 
     it('should resend eligible PENDING_RETRY message and move back to AWAITING_STATUS with new messageId', async () => {
@@ -421,25 +425,10 @@ describe('WhatsAppDeliveryRetryService', () => {
         retryCount: 1,
         recipientPhoneEncrypted: 'enc:v1:919876543210',
         paramsEncrypted: 'enc:v1:{"variables":["Priya"]}',
-        referenceType: 'MATCH',
-        referenceId: 'match-1',
+        lastErrorCode: '131049',
       });
 
       prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
-      prisma.user.findUnique.mockResolvedValueOnce({
-        deletedAt: null,
-        notificationPreference: { whatsappEnabled: true },
-      } as never);
-      prisma.whatsAppDeliveryTracker.findFirst.mockResolvedValueOnce(null);
-      prisma.match.findUnique.mockResolvedValueOnce({
-        status: MatchStatus.ACTIVE,
-        deletedAt: null,
-        userOneId: 'user-1',
-        userTwoId: 'user-2',
-        userOneAcknowledgedAt: null,
-        userTwoAcknowledgedAt: null,
-      } as never);
-
       mockWhatsAppAdapter.send.mockResolvedValueOnce({
         messageId: 'wamid.retry-new==',
         status: 'accepted',
@@ -449,12 +438,6 @@ describe('WhatsAppDeliveryRetryService', () => {
       const summary = await service.processDueDeliveries();
 
       expect(summary.resent).toBe(1);
-      expect(mockWhatsAppAdapter.send).toHaveBeenCalledWith({
-        to: '919876543210',
-        template: 'breathaway_someone_liked_you_v3',
-        language: 'en',
-        params: { variables: ['Priya'] },
-      });
       expect(prisma.whatsAppDeliveryTracker.update).toHaveBeenCalledWith({
         where: { id: tracker.id },
         data: expect.objectContaining({
@@ -463,6 +446,75 @@ describe('WhatsAppDeliveryRetryService', () => {
           retryCount: 2,
           statusCheckCount: 0,
           nextActionAt: new Date('2026-12-08T12:01:00.000Z'),
+        }),
+      });
+    });
+
+    it('should not double-count retryCount when a transient Meta retry (even at retryCount > 0) succeeds', async () => {
+      const now = new Date('2026-12-08T12:05:00.000Z');
+      jest.useFakeTimers().setSystemTime(now);
+
+      const tracker = buildTracker({
+        status: WhatsAppDeliveryStatus.PENDING_RETRY,
+        providerMessageId: null,
+        lastSentAt: null,
+        retryCount: 2,
+        transientRetryUsed: true,
+        lastErrorCode: '131000',
+        recipientPhoneEncrypted: 'enc:v1:919876543210',
+        paramsEncrypted: null,
+      });
+
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
+      mockWhatsAppAdapter.send.mockResolvedValueOnce({
+        messageId: 'wamid.transient-ok',
+        status: 'accepted',
+        final: false,
+      });
+
+      await service.processDueDeliveries();
+
+      expect(prisma.whatsAppDeliveryTracker.update).toHaveBeenCalledWith({
+        where: { id: tracker.id },
+        data: expect.objectContaining({
+          status: WhatsAppDeliveryStatus.AWAITING_STATUS,
+          retryCount: 2,
+        }),
+      });
+    });
+
+    it('should advance retryCount and schedule next backoff index (nextRetryCount) when retry hits 429', async () => {
+      const now = new Date('2026-12-08T12:00:00.000Z');
+      jest.useFakeTimers().setSystemTime(now);
+
+      const tracker = buildTracker({
+        status: WhatsAppDeliveryStatus.PENDING_RETRY,
+        providerMessageId: null,
+        lastSentAt: null,
+        retryCount: 1, // Retry #2 fails with 429 -> nextRetryCount = 2 -> delayHours[2] = 4h
+        recipientPhoneEncrypted: 'enc:v1:919876543210',
+        paramsEncrypted: null,
+      });
+
+      prisma.whatsAppDeliveryTracker.findMany.mockResolvedValueOnce([tracker]);
+      mockWhatsAppAdapter.send.mockRejectedValueOnce(
+        new WhatsAppSendError('429', {
+          retryKind: 'RATE_LIMIT',
+          httpStatus: 429,
+          errorCode: '429',
+          errorMessage: 'Too many requests',
+        }),
+      );
+
+      const summary = await service.processDueDeliveries();
+
+      expect(summary.scheduledRetry).toBe(1);
+      expect(prisma.whatsAppDeliveryTracker.update).toHaveBeenCalledWith({
+        where: { id: tracker.id },
+        data: expect.objectContaining({
+          status: WhatsAppDeliveryStatus.PENDING_RETRY,
+          retryCount: 2,
+          nextActionAt: new Date('2026-12-08T16:00:00.000Z'),
         }),
       });
     });

@@ -423,7 +423,7 @@ export class LiteAppWhatsAppAdapter
       liteAppCode: responseData?.code,
       metaCode: responseData?.meta?.code,
       retryKind,
-      responseData,
+      errorCode,
       step: 'send_failed',
       err: serializeError(error),
     });

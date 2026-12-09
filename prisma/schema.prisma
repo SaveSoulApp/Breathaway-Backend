@@ -1056,5 +1056,6 @@ model WhatsAppDeliveryTracker {
   @@index([status, nextActionAt])
   @@index([status, lockedAt])
   @@index([recipientPhoneHash, notificationType, status])
+  @@index([recipientPhoneHash, createdAt])
   @@index([userId])
 }

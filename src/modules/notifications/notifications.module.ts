@@ -22,6 +22,7 @@ import { NotificationRecipientResolverService } from './recipient/notification-r
 import { LiteAppWhatsAppAdapter } from './whatsapp/adapters/liteapp.whatsapp.adapter';
 import { WHATSAPP_ADAPTER_TOKEN } from './whatsapp/adapters/whatsapp-adapter.interface';
 import { WhatsAppDeliveryRetryService } from './whatsapp/whatsapp-delivery-retry.service';
+import { WhatsAppRetryEligibilityService } from './whatsapp/whatsapp-retry-eligibility.service';
 
 @Module({
   imports: [FirebaseModule, PreferencesModule, IdentityCryptoModule],
@@ -32,6 +33,7 @@ import { WhatsAppDeliveryRetryService } from './whatsapp/whatsapp-delivery-retry
     FcmProviderService,
     WhatsAppProviderService,
     WhatsAppDeliveryRetryService,
+    WhatsAppRetryEligibilityService,
     // WhatsApp adapter concrete implementations
     LiteAppWhatsAppAdapter,
     // Factory provider: selects the active WhatsApp adapter at runtime
@@ -63,6 +65,7 @@ import { WhatsAppDeliveryRetryService } from './whatsapp/whatsapp-delivery-retry
     EmailService,
     WhatsAppProviderService,
     WhatsAppDeliveryRetryService,
+    WhatsAppRetryEligibilityService,
     NotificationRecipientResolverService,
   ],
 })

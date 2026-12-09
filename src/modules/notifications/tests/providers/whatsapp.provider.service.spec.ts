@@ -325,6 +325,32 @@ describe('WhatsAppProviderService', () => {
       );
     });
 
+    it('should suppress non-matchId notification in send() when an active tracker exists', async () => {
+      const dto: SendNotificationRequestDto = {
+        userIds: ['user-1'],
+        type: NotificationType.WELCOME,
+        category: NotificationCategory.SYSTEM,
+      };
+
+      mockRecipientResolver.resolvePhoneNumbers.mockResolvedValueOnce(
+        new Map([
+          [
+            'user-1',
+            {
+              userId: 'user-1',
+              phoneDigits: '919876543210',
+              e164Formatted: '+919876543210',
+            },
+          ],
+        ]),
+      );
+      mockDeliveryRetryService.hasActiveTracker.mockResolvedValueOnce(true);
+
+      await service.send(dto);
+
+      expect(mockWhatsAppAdapter.send).not.toHaveBeenCalled();
+    });
+
     it('should prune in-memory cache when size limit is reached', async () => {
       const inMemoryMap = (
         service as unknown as { inMemorySentKeys: Map<string, number> }

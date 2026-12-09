@@ -126,6 +126,23 @@ export class WhatsAppProviderService
             );
             return;
           }
+        } else {
+          const hasPendingTracker =
+            await this.deliveryRetryService.hasActiveTracker(
+              recipientContact.phoneDigits,
+              payloadDto.type,
+            );
+          if (hasPendingTracker) {
+            this.logger.log(
+              'WhatsApp notification suppressed because an active delivery tracker already exists',
+              {
+                userId,
+                notificationType: payloadDto.type,
+                step: 'active_tracker_check',
+              },
+            );
+            return;
+          }
         }
 
         try {
