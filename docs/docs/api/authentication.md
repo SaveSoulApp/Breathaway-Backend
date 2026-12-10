@@ -52,7 +52,7 @@ To prevent client impersonation and cross-platform key leakage, `API_KEYS` and `
 
 ---
 
-### 🧭 Platform User-Agent Resolution Rules
+### 🧭 Platform User-Agent Resolution Rules {#platform-user-agent-resolution-rules}
 
 User-Agent headers are resolved via [`UserAgentUtils.resolveCanonicalUserAgent`](file:///src/common/utils/user-agent.utils.ts), prioritizing `x-user-agent` for native mobile apps and standard `user-agent` for web browsers:
 
@@ -423,7 +423,7 @@ BreathAway executes an automated, chunked retention cleanup job:
 - **Schedule**: Weekly (`0 3 * * 0 UTC`) via Cloud Scheduler invoking `POST /api/v1/internal/jobs/purge-expired-sessions`.
 - **Grace Period**: Purges sessions where `expiresAt < NOW() - INTERVAL '7 days'`, retaining a 7-day audit horizon for forensics.
 - **Batching**: Iteratively deletes in chunks of 5,000 rows to avoid PostgreSQL lock escalation and WAL buffer exhaustion.
-- **Documentation**: See [Maintenance Module](/modules/maintenance#5-scheduled-user-session-retention-cleanup) for execution details.
+- **Documentation**: See [Maintenance Module](/modules/maintenance#4-scheduled-user-session-retention-cleanup) for execution details.
 
 ---
 
