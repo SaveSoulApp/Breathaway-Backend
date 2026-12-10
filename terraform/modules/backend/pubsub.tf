@@ -58,19 +58,32 @@ resource "google_cloud_run_v2_service_iam_member" "pubsub_invoker_run_binding" {
   member   = "serviceAccount:${google_service_account.pubsub_invoker.email}"
 }
 
-# Dedicated topic for DSAR export background jobs
-resource "google_pubsub_topic" "dsar_export" {
-  name    = "dsar-export"
-  project = var.project_id
+# 4. Application Pub/Sub Topics
+# Preserve existing state tracking for dsar-export without replacement in environments
+# where it was previously managed as a standalone resource.
+moved {
+  from = google_pubsub_topic.dsar_export
+  to   = google_pubsub_topic.app_topics["dsar_export"]
 }
 
-# 4. Pub/Sub Push Subscriptions with OIDC Authentication
+resource "google_pubsub_topic" "app_topics" {
+  for_each = local.pubsub_push_subscriptions
+
+  name    = each.value.topic_name
+  project = var.project_id
+
+  message_storage_policy {
+    allowed_persistence_regions = [var.region]
+  }
+}
+
+# 5. Pub/Sub Push Subscriptions with OIDC Authentication
 # Google Pub/Sub sends HTTP POST to /api/v1/pubsub/ingest with Authorization: Bearer <OIDC_TOKEN>
 resource "google_pubsub_subscription" "push_subscriptions" {
   for_each = local.pubsub_push_subscriptions
 
   name    = each.value.subscription_name
-  topic   = each.value.topic_name
+  topic   = google_pubsub_topic.app_topics[each.key].name
   project = var.project_id
 
   ack_deadline_seconds = each.value.ack_deadline
@@ -87,6 +100,6 @@ resource "google_pubsub_subscription" "push_subscriptions" {
   depends_on = [
     google_service_account_iam_member.pubsub_token_creator,
     google_cloud_run_v2_service_iam_member.pubsub_invoker_run_binding,
-    google_pubsub_topic.dsar_export,
+    google_pubsub_topic.app_topics,
   ]
 }

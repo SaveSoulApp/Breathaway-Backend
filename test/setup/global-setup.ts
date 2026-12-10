@@ -67,7 +67,7 @@ export default async function globalSetup(): Promise<void> {
   // Ensure default GCP OIDC test credentials are set
   process.env.GCP_OIDC_AUDIENCE =
     process.env.GCP_OIDC_AUDIENCE ||
-    'https://backend-service-at7g3x4m6q-el.a.run.app';
+    'https://backend-service-54c574542a-el.a.run.app';
 
   // Ensure test environment variables for payment gateways and external providers
   process.env.RAZORPAY_KEY_ID =

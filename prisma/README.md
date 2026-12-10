@@ -39,6 +39,7 @@ pnpm run migrate:prod
 
 # Run idempotent seed data (uses DIRECT_URL if set, else DATABASE_URL)
 pnpm run seed:dev
+pnpm run seed:prod
 
 # Open Prisma Studio
 pnpm run studio:dev

@@ -19,7 +19,7 @@ terraform/
         ├── audit-logs.tf          # Pub/Sub -> BigQuery audit streaming & Cloud Logging linked dataset
         ├── backend-iam.tf         # `backend-service` SA & least-privilege IAM bindings
         ├── outputs.tf             # Module outputs (SA emails, bucket/dataset/repo IDs)
-        ├── pubsub.tf              # OIDC-authenticated Pub/Sub push subscriptions & `dsar-export` topic
+        ├── pubsub.tf              # OIDC-authenticated Pub/Sub topics & push subscriptions
         ├── scheduler.tf           # `scheduler-invoker` + `maintenance-runner` SAs & Cloud Scheduler jobs
         ├── secrets.tf             # Canonical `local.secret_names` Secret Manager inventory
         ├── storage.tf             # DSAR exports GCS bucket (private, 7-day delete lifecycle)
@@ -61,3 +61,5 @@ terraform apply
 ```
 
 > **Note:** Secret **values** are not stored or managed in Terraform. Create Secret Manager secret resources/versions in GCP Console or via `gcloud secrets`, then register the canonical secret ID across `secrets.tf`, `GcpSecretName`, and `scripts/deploy/common.secrets.sh` before applying.
+>
+> **Fresh GCP Project Bootstrap:** On a brand-new GCP project where the Google-managed Pub/Sub service agent (`service-<PROJECT_NUMBER>@gcp-sa-pubsub.iam.gserviceaccount.com`) has not been provisioned yet, run `gcloud beta services identity create --service=pubsub.googleapis.com --project=<PROJECT_ID> --quiet` before full `terraform apply` so `pubsub_token_creator` and `pubsub_bq_writer` IAM bindings succeed.

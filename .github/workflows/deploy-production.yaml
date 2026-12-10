@@ -30,7 +30,7 @@ jobs:
       cancel-in-progress: false
     environment:
       name: Production
-      url: https://backend-service-54c574542a-el.a.run.app
+      url: https://backend-service-iluznymhka-el.a.run.app
     permissions:
       contents: read
       id-token: write
@@ -51,10 +51,17 @@ jobs:
       - name: Deploy to Cloud Run
         run: bash scripts/deploy/deploy.sh --env=prod
 
-      - name: Verify Service Health
+      - name: Resolve Production Service URL
+        id: resolve_url
         run: |
-          echo "Probing deployment health..."
-          curl --fail --retry 5 --retry-delay 6 --retry-all-errors -H "x-request-id: ci-health-check" -s https://backend-service-54c574542a-el.a.run.app/health
+          SERVICE_URL=$(gcloud run services describe backend-service --project=breathaway --region=asia-south1 --format="value(status.url)")
+          echo "url=${SERVICE_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Service Health & Readiness
+        run: |
+          echo "Probing deployment liveness (/health) and readiness (/ready)..."
+          curl --fail --retry 5 --retry-delay 6 --retry-all-errors -H "x-request-id: ci-health-check" -s "${{ steps.resolve_url.outputs.url }}/health"
+          curl --fail --retry 5 --retry-delay 6 --retry-all-errors -H "x-request-id: ci-ready-check" -s "${{ steps.resolve_url.outputs.url }}/ready"
 
       - name: Write Deployment Summary
         if: success()
@@ -63,7 +70,7 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "- **Environment**: \`Production\`" >> $GITHUB_STEP_SUMMARY
           echo "- **Services**: \`backend-service\`, \`maintenance-service\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Target URL**: [https://backend-service-54c574542a-el.a.run.app](https://backend-service-54c574542a-el.a.run.app)" >> $GITHUB_STEP_SUMMARY
+          echo "- **Target URL**: [${{ steps.resolve_url.outputs.url }}](${{ steps.resolve_url.outputs.url }})" >> $GITHUB_STEP_SUMMARY
           echo "- **Commit**: \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- **Triggered By**: \`${{ github.actor }}\` via \`${{ github.event_name }}\`" >> $GITHUB_STEP_SUMMARY
 
