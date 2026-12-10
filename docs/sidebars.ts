@@ -46,6 +46,7 @@ const sidebars: SidebarsConfig = {
         'modules/match-resolver',
         'modules/chats',
         'modules/reports',
+        'modules/legal',
       ],
     },
     {
@@ -57,6 +58,7 @@ const sidebars: SidebarsConfig = {
         'modules/subscriptions',
         'modules/subscription-plans-admin',
         'modules/payments',
+        'modules/transactions',
         'modules/webhooks',
         'modules/admin',
       ],

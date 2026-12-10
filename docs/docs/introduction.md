@@ -30,7 +30,7 @@ BreathAway is a progressive social and relationship platform that facilitates me
 - **[Getting Started](./getting-started.md)**: Set up the project locally, configure environment variables, and run the service.
 - **[Architecture & Guidelines](./architecture.md)**: Discover our system architecture, design patterns, and coding standards.
 - **[Folder Structure](./folder-structure.md)**: Explore the repository structure and understand the separation of concerns.
-- **[NestJS Modules](./modules/auth.md)**: Technical deep-dives into all 25 modules of the BreathAway API.
+- **[NestJS Modules](./modules/overview.md)**: Technical deep-dives into all 30 domain and infrastructure modules of the BreathAway API.
 - **[API reference](./api/overview.md)**: Documentation on HTTP protocols, authentication, and endpoints.
 - **[Testing](./testing.md)**: Run unit and E2E tests.
 
@@ -40,6 +40,6 @@ BreathAway is a progressive social and relationship platform that facilitates me
 
 Our documentation is segregated into three dedicated hubs via the top navigation bar:
 
-1. **[Modules](./modules/overview.md)**: In-depth technical documentation for all 25 NestJS domain and infrastructure modules (Authentication, Profiles, Matches, Credits, Notifications, etc.).
+1. **[Modules](./modules/overview.md)**: In-depth technical documentation for all 30 NestJS domain and infrastructure modules (Authentication, Legal, Profiles, Matches, Credits, Transactions, Notifications, etc.).
 2. **[Engineering](./architecture.md)**: System architecture, Cloud SQL database & Prisma ORM patterns, Supabase Realtime, GCP BigQuery, Cloud Logging, and deployment testing.
 3. **[Spec](./spec/overview.md)**: Product specifications, standardized PRD templates, and formal feature requirements.
