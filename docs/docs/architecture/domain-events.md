@@ -4,7 +4,7 @@ sidebar_position: 6
 
 # 📡 Decoupled Domain Events Architecture
 
-The BreathAway backend utilizes an **event-driven, decoupled domain architecture** powered by `@nestjs/event-emitter`. Under this design, feature domain services (`Auth`, `Likes`, `MatchResolver`, `Credits`, `Devices`, `Identities`, `Maintenance`, `Users`) emit strongly typed domain events rather than directly invoking downstream side-effect processors such as `NotificationsService`.
+The BreathAway backend utilizes an **event-driven, decoupled domain architecture** powered by `@nestjs/event-emitter`. Under this design, feature domain services (`Auth`, `Likes`, `MatchResolver`, `Credits`, `Devices`, `Identities`, `Legal`, `Maintenance`, `Users`) emit strongly typed domain events rather than directly invoking downstream side-effect processors such as `NotificationsService`.
 
 ---
 
@@ -60,6 +60,7 @@ flowchart TD
         EMAIL["EmailVerificationService"]
         DEV["DevicesService"]
         USERS["DsarExportWorkerService"]
+        LEGAL["LegalService"]
     end
 
     subgraph EventBroker["In-Memory Event Bus (EventEmitter2)"]
@@ -93,6 +94,7 @@ flowchart TD
     EMAIL -->|EMAIL_VERIFICATION_REQUESTED_EVENT| BUS
     DEV -->|DEVICE_ADDED_EVENT| BUS
     USERS -->|DSAR_EXPORT_COMPLETED_EVENT| BUS
+    LEGAL -->|LEGAL_POLICY_UPDATED_EVENT| BUS
 
     BUS --> LISTENER
     LISTENER --> RESOLVER
@@ -113,21 +115,22 @@ flowchart TD
 
 All domain events are strongly typed classes accompanied by exported string constants:
 
-| Module                    | Event Constant                                                                   | Event Class                       | Emitted When                                                                            |
-| :------------------------ | :------------------------------------------------------------------------------- | :-------------------------------- | :-------------------------------------------------------------------------------------- |
-| **Auth**                  | `USER_WELCOME_EVENT` (`'user.welcome'`)                                          | `UserWelcomeEvent`                | A new user signs up or links their first verified email                                 |
-| **Auth** / **Identities** | `IDENTITY_ADDED_EVENT` (`'identity.added'`)                                      | `IdentityAddedEvent`              | A new contact method (email, phone) is added to an account                              |
-| **Identities**            | `IDENTITY_REMOVED_EVENT` (`'identity.removed'`)                                  | `IdentityRemovedEvent`            | An identity method is deleted/unlinked                                                  |
-| **Identities (Email)**    | `EMAIL_VERIFICATION_REQUESTED_EVENT` (`'identity.email_verification_requested'`) | `EmailVerificationRequestedEvent` | Customer requests OTP to verify an email address (Direct Brevo dispatch)                |
-| **Devices**               | `DEVICE_ADDED_EVENT` (`'device.added'`)                                          | `DeviceAddedEvent`                | A new device token is registered for an account                                         |
-| **Likes**                 | `LIKE_SENT_EVENT` (`'like.sent'`)                                                | `LikeSentEvent`                   | A user sends a like to a contact                                                        |
-| **Likes**                 | `LIKE_WITHDRAWN_EVENT` (`'like.withdrawn'`)                                      | `LikeWithdrawnEvent`              | A user cancels or deletes a pending like                                                |
-| **Match Resolver**        | `MATCH_CREATED_EVENT` (`'match.created'`)                                        | `MatchCreatedEvent`               | A mutual like is resolved into an active `Match` (Push, Email & WhatsApp to both users) |
-| **Credits**               | `CREDITS_PURCHASED_EVENT` (`'credits.purchased'`)                                | `CreditsPurchasedEvent`           | A user purchases or receives a credit bundle                                            |
-| **Credits**               | `CREDITS_USED_EVENT` (`'credits.used'`)                                          | `CreditsUsedEvent`                | Credits are debited from the user's ledger                                              |
-| **Credits**               | `CREDIT_BUNDLE_EXPIRING_EVENT` (`'credits.bundle-expiring'`)                     | `CreditBundleExpiringEvent`       | Cron identifies credit bundles nearing expiry (7d / 2d)                                 |
-| **Maintenance**           | `LIKES_EXPIRED_EVENT` (`'likes.expired'`)                                        | `LikesExpiredEvent`               | Nightly cron voids pending likes older than 90 days                                     |
-| **Users**                 | `DSAR_EXPORT_COMPLETED_EVENT` (`'dsar.export.completed'`)                        | `DsarExportCompletedEvent`        | Personal data archive is assembled, encrypted, and uploaded to GCS (Email & Push sent)  |
+| Module                    | Event Constant                                                                   | Event Class                       | Emitted When                                                                                                                                         |
+| :------------------------ | :------------------------------------------------------------------------------- | :-------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Auth**                  | `USER_WELCOME_EVENT` (`'user.welcome'`)                                          | `UserWelcomeEvent`                | A new user signs up or links their first verified email                                                                                              |
+| **Auth** / **Identities** | `IDENTITY_ADDED_EVENT` (`'identity.added'`)                                      | `IdentityAddedEvent`              | A new contact method (email, phone) is added to an account                                                                                           |
+| **Identities**            | `IDENTITY_REMOVED_EVENT` (`'identity.removed'`)                                  | `IdentityRemovedEvent`            | An identity method is deleted/unlinked                                                                                                               |
+| **Identities (Email)**    | `EMAIL_VERIFICATION_REQUESTED_EVENT` (`'identity.email_verification_requested'`) | `EmailVerificationRequestedEvent` | Customer requests OTP to verify an email address (via `FailoverEmailAdapter`)                                                                        |
+| **Devices**               | `DEVICE_ADDED_EVENT` (`'device.added'`)                                          | `DeviceAddedEvent`                | A new device token is registered for an account                                                                                                      |
+| **Likes**                 | `LIKE_SENT_EVENT` (`'like.sent'`)                                                | `LikeSentEvent`                   | A user sends a like to a contact (triggers sender confirmation & optional anonymous WhatsApp/hint alert `LIKE_RECEIVED` / `LIKE_RECEIVED_WITH_HINT`) |
+| **Likes**                 | `LIKE_WITHDRAWN_EVENT` (`'like.withdrawn'`)                                      | `LikeWithdrawnEvent`              | A user cancels or deletes a pending like                                                                                                             |
+| **Match Resolver**        | `MATCH_CREATED_EVENT` (`'match.created'`)                                        | `MatchCreatedEvent`               | A mutual like is resolved into an active `Match` (Push, Email & WhatsApp to both users)                                                              |
+| **Credits**               | `CREDITS_PURCHASED_EVENT` (`'credits.purchased'`)                                | `CreditsPurchasedEvent`           | A user purchases or receives a credit bundle                                                                                                         |
+| **Credits**               | `CREDITS_USED_EVENT` (`'credits.used'`)                                          | `CreditsUsedEvent`                | Credits are debited from the user's ledger                                                                                                           |
+| **Credits**               | `CREDIT_BUNDLE_EXPIRING_EVENT` (`'credits.bundle-expiring'`)                     | `CreditBundleExpiringEvent`       | Cron identifies credit bundles nearing expiry (7d / 2d)                                                                                              |
+| **Maintenance**           | `LIKES_EXPIRED_EVENT` (`'likes.expired'`)                                        | `LikesExpiredEvent`               | Nightly cron voids pending likes older than 90 days                                                                                                  |
+| **Users**                 | `DSAR_EXPORT_COMPLETED_EVENT` (`'dsar.export.completed'`)                        | `DsarExportCompletedEvent`        | Personal data archive is assembled, encrypted, and uploaded to GCS (Email & Push sent)                                                               |
+| **Legal**                 | `LEGAL_POLICY_UPDATED_EVENT` (`'legal.policy.updated'`)                          | `LegalPolicyUpdatedEvent`         | Admin publishes a legal document revision with `requiresReacceptance: true`                                                                          |
 
 ---
 

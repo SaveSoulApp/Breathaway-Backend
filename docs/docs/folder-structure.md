@@ -17,8 +17,10 @@ Here is a high-level overview of the repository directories:
 ├── .github/               # GitHub Actions CI/CD workflows and configurations
 ├── prisma/                # Prisma ORM folder (schema definition and database migrations)
 ├── scripts/               # Utility shell scripts (e.g. deployment, testing envs setup)
-├── terraform/             # Terraform infrastructure definition files (GCP resources)
-├── test/                  # E2E (End-to-End) testing suites and configuration
+├── terraform/             # Multi-environment Terraform IaC (modules/backend + environments/{dev,prod})
+│   ├── modules/backend/   # Shared GCP module (IAM, Secret Manager, Cloud Scheduler, Pub/Sub, GCS, BigQuery)
+│   └── environments/      # Isolated state roots for dev and prod
+├── test/                  # E2E and Grafana k6 load testing suites (test/load/)
 ├── docs/                  # Docusaurus documentation website
 ├── src/                   # Main NestJS source code directory
 ├── package.json           # Project configurations and npm script shortcuts
@@ -49,23 +51,28 @@ src/
 │
 ├── core/                  # Core modules and GCP cloud integrations
 │   ├── base/              # Abstract classes and base components
-│   ├── crypto/            # Local encryption mechanisms
+│   ├── crypto/            # Local AES/HMAC utilities & binary ByteA helpers (CryptoUtils)
 │   ├── exception-filters/ # Top-level global exception handler
 │   ├── gcp-secret-manager/# GCP Secret Manager integration
-│   ├── identity-crypto/   # GCP KMS-backed identity field encryption
+│   ├── identity-crypto/   # Envelope field encryption orchestrator (PII & compact enc:v1:)
+│   ├── kms/               # Cloud KMS and Secret Manager key-wrapping adapters
 │   └── logger/            # Pino structured logging provider
 │
 ├── infrastructure/        # Third-party adapters and connections
-│   ├── database/          # Prisma database client setup and filters
+│   ├── bigquery/          # BigQuery DSAR audit log export service (BigQueryAuditService)
+│   ├── database/          # Prisma database client setup, pool telemetry, and filters
 │   ├── http/              # Resilient HTTP client module & service (Axios wrapper with CLS tracing)
 │   ├── ip-geolocation/    # IPinfo Lite country lookup service
-│   └── redis/             # Centralized Redis connection pool with graceful OnApplicationShutdown
+│   ├── redis/             # Centralized Redis pool, Lua eval(), and ThrottlerStorageRedisService
+│   └── storage/           # Google Cloud Storage service & V4 signed URL generator (GcpStorageService)
 │
 ├── modules/               # Feature-based domain modules (business logic)
 │   ├── auth/              # JWT, login, session management
+│   ├── legal/             # Versioned legal policies & GDPR Article 7 consent tracking
+│   ├── matches/           # Matching lifecycle and acknowledgment tracking
 │   ├── profiles/          # User personal profiles
-│   ├── matches/           # Matching resolver and match statuses
-│   └── .../               # Other business modules
+│   ├── transactions/      # Gateway-agnostic canonical purchase ledger
+│   └── .../               # Other business modules (30 total)
 │
 ├── shared/                # Shared business domains and domain exception classes
 │   └── domain/
@@ -117,6 +124,7 @@ scripts/
 ├── maintenance/                # Routine maintenance and operational cleanup
 │   └── cleanup-cloud-run.py    # Prunes stale Cloud Run revisions and unreferenced images
 ├── setup/                      # One-time developer or infrastructure bootstrap scripts
+│   ├── setup-secrets.sh        # Idempotent Secret Manager creation & label tagging (--env=dev|prod)
 │   └── setup-wif.sh            # Sets up GCP Workload Identity Federation for GitHub Actions
 ├── utils/                      # Helper utilities and operational tools
 │   └── export-supabase-public-key.ts # Exports Supabase private JWK for standby key import

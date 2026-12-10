@@ -91,6 +91,8 @@ const sidebars: SidebarsConfig = {
         'architecture/cloud-run-optimization',
         'architecture/reverse-proxy-ip-resolution',
         'architecture/dsar-portability',
+        'architecture/security-hardening',
+        'architecture/redis-rate-limiting',
       ],
     },
     {

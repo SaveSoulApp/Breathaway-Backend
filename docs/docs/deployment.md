@@ -125,14 +125,35 @@ export MAX_INSTANCES='10'  # 10 for dev, 20 for prod
 
 ---
 
-## 🏗 GCP Infrastructure & Terraform
+## 🔄 GitHub Actions CI/CD Pipelines
 
-Infrastructure resources are managed declaratively using **Terraform** inside the `/terraform` directory:
+Automated testing and Cloud Run deployments are orchestrated via `.github/workflows/`:
 
-- **[`terraform/backend-iam.tf`](file:///terraform/backend-iam.tf)**: Defines `backend-service` service account and its read-only secret accessor, Cloud SQL, KMS, and Pub/Sub roles.
-- **[`terraform/scheduler.tf`](file:///terraform/scheduler.tf)**:
-  - Declares `scheduler-invoker` service account and binds `roles/run.invoker` to `maintenance-service`.
-  - Declares `maintenance-runner` service account and binds `roles/secretmanager.secretVersionAdder` for `access-token-instagram`.
-  - Defines all automated Cloud Scheduler jobs targeting `maintenance-service` with Google OIDC authentication.
-- **[`terraform/pubsub.tf`](file:///terraform/pubsub.tf)**: Configures event push subscriptions back to Cloud Run.
-- **[`terraform/audit-logs.tf`](file:///terraform/audit-logs.tf)**: Integrates Cloud Logging sinks to stream structured security and audit logs to BigQuery.
+```mermaid
+flowchart LR
+    PUSH_DEV["Push / Merge to develop"] --> T_DEV["tests.yaml<br/>(Prisma, Prettier, ESLint, tsc, Jest)"]
+    T_DEV -->|"Pass"| ENV_DEV["GitHub Environment: Development"]
+    ENV_DEV --> D_DEV["deploy-development.yaml<br/>WIF Auth -> deploy.sh --env=dev -> /health"]
+
+    PUSH_MAIN["Push / Merge to main"] --> T_PROD["tests.yaml<br/>(Prisma, Prettier, ESLint, tsc, Jest)"]
+    T_PROD -->|"Pass + Approval Gate"| ENV_PROD["GitHub Environment: Production"]
+    ENV_PROD --> D_PROD["deploy-production.yaml<br/>WIF Auth -> deploy.sh --env=prod -> /health"]
+```
+
+- **[`tests.yaml`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/.github/workflows/tests.yaml)**: Reusable Quality Gates workflow executing Prisma client generation, formatting, linting, type-checking, and unit tests.
+- **[`deploy-development.yaml`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/.github/workflows/deploy-development.yaml)**: Auto-deploys `develop` merges to the `Development` environment using Workload Identity Federation (`WIF_PROVIDER` / `WIF_SERVICE_ACCOUNT`), runs `scripts/deploy/deploy.sh --env=dev`, and verifies `/health`.
+- **[`deploy-production.yaml`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/.github/workflows/deploy-production.yaml)**: Deploys `main` merges to the `Production` environment (gated by GitHub Environment reviewers), runs `scripts/deploy/deploy.sh --env=prod`, and verifies `/health`.
+
+---
+
+## 🏗 GCP Infrastructure & Multi-Environment Terraform
+
+Infrastructure resources are managed declaratively using a reusable **Terraform** module inside `/terraform/modules/backend/` instantiated by isolated environment roots under `/terraform/environments/`:
+
+- **Environment Roots**: [`terraform/environments/dev/`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/environments/dev) and [`terraform/environments/prod/`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/environments/prod) (each with isolated remote state `backend.tf` and `terraform.tfvars`).
+- **[`terraform/modules/backend/secrets.tf`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/modules/backend/secrets.tf)**: Declares `local.secret_names` for Secret Manager resources.
+- **[`terraform/modules/backend/backend-iam.tf`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/modules/backend/backend-iam.tf)**: Defines `backend-service` service account and its per-secret `secretAccessor`, Cloud SQL, KMS, Storage, and Pub/Sub roles.
+- **[`terraform/modules/backend/scheduler.tf`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/modules/backend/scheduler.tf)**: Declares `scheduler-invoker` and `maintenance-runner` service accounts and all automated Cloud Scheduler jobs targeting `maintenance-service` with Google OIDC authentication.
+- **[`terraform/modules/backend/pubsub.tf`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/modules/backend/pubsub.tf)**: Configures topics and OIDC push subscriptions back to Cloud Run.
+- **[`terraform/modules/backend/storage.tf`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/modules/backend/storage.tf)** & **[`audit-logs.tf`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/modules/backend/audit-logs.tf)**: Configures DSAR export GCS buckets (7-day retention) and Cloud Logging sinks to BigQuery.
+- **Secret Bootstrap Script**: [`scripts/setup/setup-secrets.sh`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/scripts/setup/setup-secrets.sh) idempotently creates all canonical secrets and applies environment metadata labels (`section`, `env`, `rotation`) via `--env=dev|prod` and `--dry-run`.

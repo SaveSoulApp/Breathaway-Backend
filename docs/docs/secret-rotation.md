@@ -64,9 +64,9 @@ flowchart TD
         ENUM["GcpSecretName.DATABASE_URL = 'database-url'"]
     end
 
-    subgraph Layer2 ["Layer 2: Terraform IaC (terraform/)"]
-        TF_NAMES["terraform/secrets.tf<br/>local.secret_names = { ... }"]
-        TF_IAM["terraform/backend-iam.tf<br/>roles/secretmanager.secretAccessor"]
+    subgraph Layer2 ["Layer 2: Terraform IaC (terraform/modules/backend/)"]
+        TF_NAMES["terraform/modules/backend/secrets.tf<br/>local.secret_names = { ... }"]
+        TF_IAM["terraform/modules/backend/backend-iam.tf<br/>roles/secretmanager.secretAccessor"]
     end
 
     subgraph Layer3 ["Layer 3: Deployment Layer (scripts/deploy/)"]
@@ -91,9 +91,10 @@ flowchart TD
 1. **TypeScript Layer (`src/common/enums/gcp-secret-name.enum.ts`)**:
    - Holds canonical secret name strings in the `GcpSecretName` enum.
    - Accessed at runtime type-safely via NestJS `ConfigService` or `GcpSecretManagerService`.
-2. **Terraform Infrastructure Layer (`terraform/secrets.tf` & `terraform/backend-iam.tf`)**:
+2. **Terraform Infrastructure Layer (`terraform/modules/backend/secrets.tf` & `terraform/modules/backend/backend-iam.tf`)**:
    - Declares the secret in `local.secret_names`.
    - Binds `roles/secretmanager.secretAccessor` to `backend-service` runtime service account (least privilege).
+   - For bootstrapping new environments, [`scripts/setup/setup-secrets.sh`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/scripts/setup/setup-secrets.sh) creates missing Secret Manager entries and tags `section`, `env`, and `rotation` labels idempotently.
 3. **Deployment Layer (`scripts/deploy/common.secrets.sh` & `scripts/deploy/deploy.sh`)**:
    - `common.secrets.sh` exports canonical identifiers and maps them into `COMMON_SECRETS=(...)`.
    - `deploy.sh` resolves the latest active version per environment at deploy time, mounts pinned versions, and triggers a rolling Cloud Run revision update.
@@ -198,7 +199,7 @@ If you are **adding a new secret** or **renaming an existing secret**, follow th
      NEW_SECRET = 'new-secret-name',
    }
    ```
-2. **Terraform (`terraform/secrets.tf`)**:
+2. **Terraform (`terraform/modules/backend/secrets.tf`)**:
    ```terraform
    locals {
      secret_names = {

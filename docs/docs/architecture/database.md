@@ -26,7 +26,7 @@ graph TD
 | :--------------------- | :------------------------------- | :------------------------------------------------------- |
 | **Engine**             | PostgreSQL 16                    | Primary ACID relational database                         |
 | **Hosting**            | GCP Cloud SQL                    | Managed database with automated backups and failover     |
-| **ORM**                | Prisma ORM v6 / v5               | Type-safe query builder, schema modeling, and migrations |
+| **ORM**                | Prisma ORM v7                    | Type-safe query builder, schema modeling, and migrations |
 | **Connection Pooling** | Cloud SQL Auth Proxy / PgBouncer | Manages connection limits under stateless autoscaling    |
 | **Ledger Model**       | Double-Entry Bookkeeping         | Tamper-evident accounting for user credit balances       |
 
@@ -194,7 +194,7 @@ model UserSession {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   jti       String   @unique
-  tokenHash String   @unique @db.Char(64)
+  tokenHash Bytes    @unique @db.ByteA
   familyId  String
   deviceId  String?
   userAgent String?
@@ -252,11 +252,12 @@ sequenceDiagram
 
 Beyond database-level encryption at rest (Cloud SQL / Supabase AES-256), BreathAway enforces **Application-Layer Envelope Encryption** via Google Cloud KMS to eliminate exposure risks in database dumps, analytical replicas, and logging pipelines:
 
-| Entity / Column                                                  | Strategy                    | Cipher Details                                                                               | Decryption Context                                                                                                                                                     |
-| :--------------------------------------------------------------- | :-------------------------- | :------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`Identity`** (`publicValueCiphertext`, `platformIdCiphertext`) | Dedicated Envelope Columns  | AES-256-GCM data key wrapped by Cloud KMS; deterministic HMAC `publicValueHash` for indexing | Transparently resolved by `IdentitiesService` during authenticated profile resolution                                                                                  |
-| **`Like.label`**                                                 | Compact Serialized Envelope | Format: `enc:v1:<keyId>:<ivBase64>:<tagBase64>:<wrappedKeyBase64>:<ciphertextBase64>`        | Decrypted on the fly by `LikesService.attachPublicValue` and `MatchesService`                                                                                          |
-| **`UserProfile`** (`firstName`, `lastName`)                      | Compact Serialized Envelope | Format: `enc:v1:<keyId>:<ivBase64>:<tagBase64>:<wrappedKeyBase64>:<ciphertextBase64>`        | Decrypted transparently by `ProfilesService`, `DecryptionInterceptor`, `NotificationsModule`, `MatchesService`, `ChatsService`, `BlocksService`, and `PaymentsService` |
+| Entity / Column                                                                      | Strategy                                     | Cipher Details                                                                                              | Decryption Context                                                                                                                                                     |
+| :----------------------------------------------------------------------------------- | :------------------------------------------- | :---------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`Identity`** (`publicValueHash`, `publicValueCiphertext`, `platformId*`)           | Dedicated Binary Columns (`Bytes @db.ByteA`) | 32-byte raw HMAC-SHA-256 hashes & AES-256-GCM data keys wrapped by Cloud KMS (`CryptoUtils` / `Uint8Array`) | Transparently resolved by `IdentitiesService` during authenticated profile resolution                                                                                  |
+| **`UserSession.tokenHash` / `Block.blockedPhoneHash` / `Transaction.userPhoneHash`** | Binary Digest (`Bytes @db.ByteA`)            | 32-byte raw SHA-256 / HMAC-SHA-256 binary digests                                                           | Compact B-Tree indexing and constant-time comparison (`CryptoUtils.constantTimeEquals`)                                                                                |
+| **`Like.label`**                                                                     | Compact Serialized Envelope                  | Format: `enc:v1:<keyId>:<ivBase64>:<tagBase64>:<wrappedKeyBase64>:<ciphertextBase64>`                       | Decrypted on the fly by `LikesService.attachPublicValue` and `MatchesService`                                                                                          |
+| **`UserProfile`** (`firstName`, `lastName`)                                          | Compact Serialized Envelope                  | Format: `enc:v1:<keyId>:<ivBase64>:<tagBase64>:<wrappedKeyBase64>:<ciphertextBase64>`                       | Decrypted transparently by `ProfilesService`, `DecryptionInterceptor`, `NotificationsModule`, `MatchesService`, `ChatsService`, `BlocksService`, and `PaymentsService` |
 
 ### Why Like Labels & Profile Names are Encrypted
 
@@ -265,6 +266,7 @@ Beyond database-level encryption at rest (Cloud SQL / Supabase AES-256), BreathA
 3. **GDPR & Privacy Compliance**: Prevents unconsented third-party PII storage and shields personal names and relationship data (GDPR Articles 5, 6, 9, 25, 32, and 34).
 4. **KMS Key Isolation**: Decryption requires authorized IAM access to Google Cloud KMS. Even in the event of an arbitrary database dump exfiltration, ciphertext cannot be decrypted without GCP KMS credentials.
 5. **Batch Decryption & Interceptor Pipeline**: High-throughput list queries leverage `IdentityCryptoService.decryptBatch()` (KMS key deduplication with in-memory DEK caching), while outbound HTTP responses are automatically processed by `DecryptionInterceptor`.
+6. **Binary `Bytes` Storage & TypeScript 5.7/Prisma 7 Augmentation (`src/types/prisma-bytes.d.ts`)**: Cryptographic hashes and envelope components are stored as raw PostgreSQL `BYTEA` (`Bytes @db.ByteA` / `Uint8Array`) via `CryptoUtils` (`src/core/crypto/crypto.utils.ts`)—cutting digest storage by 50% compared to 64-char hex strings. Because TypeScript 5.7+ distinguishes `Buffer<ArrayBufferLike>` from Prisma v7's `Uint8Array<ArrayBuffer>`, [`src/types/prisma-bytes.d.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/types/prisma-bytes.d.ts) provides a documented global `Uint8Array.slice` augmentation (`@techdebt TS57-PRISMA7-BYTES-AUGMENTATION`) until Prisma widens its generated `Bytes` type.
 
 ---
 

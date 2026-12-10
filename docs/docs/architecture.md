@@ -58,11 +58,11 @@ Every endpoint must have validation schema classes using `class-validator` and `
 
 To comply with global privacy standards (GDPR Articles 5, 25, 32, 34), personal identifiable information (PII) is encrypted at rest using application-layer envelope encryption backed by Google Cloud KMS:
 
-- **Hashed Identifiers**: Lookup identifiers like email addresses and phone numbers are hashed using SHA-256 (`publicValueHash`) for indexability.
-- **Dedicated Envelope Columns**: Raw contact handles in `Identity` (`publicValueCiphertext`, `publicValueWrappedKey`, `publicValueIv`, `publicValueTag`) are stored across dedicated envelope columns.
+- **Hashed Identifiers**: Lookup identifiers like email addresses and phone numbers are hashed using keyed HMAC-SHA-256 into 32-byte raw binary columns (`publicValueHash Bytes @db.ByteA`) for compact B-Tree indexability.
+- **Dedicated Binary Envelope Columns**: Raw contact handles in `Identity` (`publicValueCiphertext`, `publicValueWrappedKey`, `publicValueIv`, `publicValueTag`) are persisted as raw `Bytes @db.ByteA` binary columns via `CryptoUtils` (`src/core/crypto/crypto.utils.ts`) rather than hex/Base64 strings.
 - **Compact Envelope Columns**: Direct customer names (`UserProfile.firstName`, `UserProfile.lastName`) and romantic annotations (`Like.label`) are serialized as self-describing compact envelopes (`enc:v1:...`) in PostgreSQL `TEXT` columns.
 - **Zero-Plaintext Invariant**: Plaintext is never persisted in Supabase/PostgreSQL, protecting database dumps, replicas, and logs from PII exposure.
-- **Deep Dive**: See the dedicated [Database & Prisma ORM Architecture](./architecture/database.md#-field-level-envelope-encryption-fle-for-pii) guide.
+- **Deep Dive**: See the dedicated [Database & Prisma ORM Architecture](./architecture/database.md#-field-level-envelope-encryption-fle-for-pii) and [Security Hardening & PII Protection](./architecture/security-hardening.md) guides.
 
 ### 4. Decoupled Domain Events
 
@@ -102,6 +102,12 @@ To prevent Cloud SQL connection pool depletion and minimize warm route latency u
 - **Atomic Pipelining**: Cache population and sliding TTL refresh execute in a single round-trip via `saddWithExpire`.
 - **Targeted Signout & Blacklisting**: Single-device signout extracts the active `accessJti` via `@CurrentJti()`, removes it from the set (`SREM`), and stamps a 15-minute revocation blacklist key (`auth:revoked:<accessJti> = 1`), preventing token replay while leaving other devices warm.
 - **Deep Dive**: See the dedicated [Redis JWT Active Session Caching](./architecture/jwt-cache.md) guide.
+
+### 8. Distributed Redis Rate Limiting & Security Hardening
+
+- **Multi-Instance Throttling**: `ThrottlerStorageRedisService` synchronizes `@nestjs/throttler` hit counters and blockouts across autoscaled Cloud Run containers using atomic Lua scripting (`IS_THROTTLING_ENABLED_VIA_REDIS`), with automatic in-memory fallback.
+- **Route-Scoped CSP & PII Scrubbing**: `configureSecurity()` locks down API JSON responses with strict Helmet CSP (`default-src 'none'`, `frame-ancestors 'none'`), while `error.utils.ts` scrubs PII and circular streams from logs.
+- **Deep Dive**: See [Distributed Redis Rate Limiting & Lua Scripting](./architecture/redis-rate-limiting.md) and [Security Hardening & PII Protection](./architecture/security-hardening.md).
 
 ---
 
