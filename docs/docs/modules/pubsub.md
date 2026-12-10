@@ -133,7 +133,7 @@ flowchart TD
 
 ## 🏗️ Terraform Infrastructure Setup
 
-Push subscriptions are managed via Terraform in `terraform/pubsub.tf`:
+Push subscriptions are managed via Terraform in [`terraform/modules/backend/pubsub.tf`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/modules/backend/pubsub.tf):
 
 ```hcl
 # 1. Dedicated Service Account for Pub/Sub push delivery

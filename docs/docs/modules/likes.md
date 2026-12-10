@@ -14,6 +14,7 @@ The `LikesModule` manages liking mechanics, capturing user intents, and executin
 - **Pre-Flight Validation**: Provides `POST /likes/can-create` to evaluate match/like eligibility instantly without executing DB transactions or consuming credits.
 - **Instant Match Handshake**: Resolves mutual interest synchronously during like creation by default, returning `status: "MATCHED"` and `matchId` immediately without client polling or guesswork, with an optional `?async=true` parameter for fire-and-forget background execution.
 - **Relational Intent Capturing**: Tracks the specific dating/connection intents of the sender to ensure mutual compatibility checks.
+- **Anonymous WhatsApp Alert & Masked Identity Hint**: Supports optional `notifyRecipientAnonymously` (default `true`) and `maskedIdentityHint` (`identityId` + up to 3 `revealedIndices`), enabling senders to leave a server-validated, `•`-masked clue about their phone number or Instagram handle.
 - **Credit Deductions Integration**: Integrates with the `CreditsModule` to deduct credit balances for specific actions (such as sending a super-like).
 - **Idempotent Re-Liking & Soft-Delete Resurrection**: Seamlessly handles re-liking previously deleted, withdrawn, or voided likes by updating the existing record back to `PENDING` rather than inserting a duplicate row or throwing a unique constraint conflict.
 
@@ -230,7 +231,7 @@ For background ingestion, batch processing, or swipe flows that do not require a
 
 #### Decoupled Notification Guarantee
 
-Even during synchronous match resolution, user notifications (Push, Email, WhatsApp) **never** block the HTTP response. Match notifications are dispatched out-of-band via `@OnEvent(MATCH_CREATED_EVENT, { async: true })`, ensuring external third-party communication APIs (FCM, SendGrid, Twilio) do not add latency to the like creation response.
+Even during synchronous match resolution, user notifications (Push, Email, WhatsApp) **never** block the HTTP response. Match notifications are dispatched out-of-band via `@OnEvent(MATCH_CREATED_EVENT, { async: true })`, ensuring external third-party communication APIs (FCM, Resend/Brevo/Mailgun, LiteApp) do not add latency to the like creation response.
 
 ### 6. Persistent Annotations (Labels) & Compact Envelope Encryption
 
@@ -267,6 +268,19 @@ enc:v1:<keyId>:<ivBase64>:<tagBase64>:<wrappedKeyBase64>:<ciphertextBase64>
 - **On-the-Fly Decryption**: When returning likes to the client (`POST /api/v1/likes`, `GET /api/v1/likes`, `GET /api/v1/likes/:id`, `PATCH /api/v1/likes/:id/label`), `LikesService.attachPublicValue` decrypts the label concurrently with the target identity.
 - **Cross-Domain Match Decryption**: When a user views their matches (`GET /api/v1/matches`), `MatchesService` automatically decrypts `myLike.label` so the sender sees their personal note under `otherUser.label`.
 - **Notification Sanitization**: `MatchResolverService` decrypts labels prior to emitting `MatchCreatedEvent`, providing clean plaintext names to downstream notification handlers while keeping the database 100% encrypted at rest.
+
+---
+
+### 7. Anonymous Recipient Alert & Masked Identity Hint (`maskedIdentityHint`)
+
+When `notifyRecipientAnonymously` is `true` (the default) and no instant match is formed, the target recipient can receive an anonymous WhatsApp alert (`LIKE_RECEIVED` / `LIKE_RECEIVED_WITH_HINT`) buffered in Redis (`whatsapp:like_buffer:<hash>`) to prevent spam:
+
+- **Server-Side Hint Generation (`identity-hint.utils.ts`)**: Clients never submit raw masked strings. Instead, they pass `maskedIdentityHint: { identityId, revealedIndices }` referencing one of the sender's own verified `PHONE` or `INSTAGRAM` identities.
+- **Exposure Guardrails**:
+  - `PHONE`: Extracts national/subscriber digits only (stripping `+` and country code so reveal slots aren't spent on prefixes).
+  - `INSTAGRAM`: Strips leading `@` and lowercases the handle.
+  - Requires `MIN_MASKED_HINT_LENGTH = 5` characters, caps revealed positions at `min(3, floor(length * 0.4))` (`MAX_MASKED_HINT_REVEALED_CHARS = 3`, `MAX_MASKED_HINT_EXPOSURE_RATIO = 0.4`), rejects out-of-bounds/duplicate indices with `InvalidMaskedHintException` (`400`), and masks hidden positions using `•` (avoiding WhatsApp `*` bold-markdown collisions).
+- **Persistence & Template Routing**: The generated `maskedHint` string is persisted on `Like.maskedHint`, exposed in `LikeResponseDto`, and forwarded in `LikeSentEvent` so `NotificationEventsListener` routes to `breathaway_someone_liked_you_hint_v1` (with `LIKE_RECEIVED_WITH_HINT`) instead of `breathaway_someone_liked_you_v3`.
 
 ---
 
@@ -324,7 +338,12 @@ stateDiagram-v2
   {
     "targetIdentityId": "01J23C4D5E6F7G8H9J0K1L2M3N",
     "intent": "CASUAL",
-    "label": "Coffee meetup"
+    "label": "Coffee meetup",
+    "notifyRecipientAnonymously": true,
+    "maskedIdentityHint": {
+      "identityId": "01M5F3E5DA9G9DMEM93V3K1T5F",
+      "revealedIndices": [1, 5, 8]
+    }
   }
   ```
 - **Response (`LikeResponseDto` - HTTP 201 Created)**:
@@ -334,6 +353,7 @@ stateDiagram-v2
     "intent": "CASUAL",
     "status": "MATCHED",
     "label": "Coffee meetup",
+    "maskedHint": "+91 •8•••4••1•",
     "targetIdentity": {
       "id": "01J23C4D5E6F7G8H9J0K1L2M3N",
       "type": "PHONE_NUMBER",
@@ -349,7 +369,12 @@ stateDiagram-v2
 > [!NOTE]
 > `matchId` is populated with the match identifier (`string`) whenever `status` is `MATCHED`. If `status` is `PENDING`, `matchId` is `null`.
 
-### 2. Check Like Eligibility (`POST /api/v1/likes/can-create`)
+### 2. List Sent Likes (`GET /api/v1/likes`)
+
+- **Guards**: `JwtAuthGuard`
+- **Query Parameters (`LikeListQueryDto`)**: `page`, `limit` (1–100), `intent` (`IntentType`), `status` (`LikeStatus`), `targetIdentityType` (`IdentityType`: `PHONE`, `EMAIL`, `INSTAGRAM`, etc.), and `sortOrder` (`ASC` | `DESC`).
+
+### 3. Check Like Eligibility (`POST /api/v1/likes/can-create`)
 
 - **Guards**: `JwtAuthGuard`
 - **Request Body (`CanCreateLikeRequestDto`)**:

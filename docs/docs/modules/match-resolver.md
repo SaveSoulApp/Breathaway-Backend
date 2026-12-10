@@ -11,7 +11,7 @@ The `MatchResolverModule` is an internal background orchestrator responsible for
 ## 📋 Purpose & Responsibilities
 
 - **Dual-Mode Pipeline Trigger**: Invoked immediately after a new `Like` record is written to the database (synchronously by default in `POST /api/v1/likes`, or asynchronously when `?async=true` or triggered via `IDENTITY_CLAIMED` domain events).
-- **Mutual Interest & Compatibility Evaluation**: Searches for a reciprocal like (where the target user has liked the current sender), verifies intent compatibility (e.g. `RELATIONSHIP` vs `CASUAL`), and verifies that neither party has blocked the other.
+- **Mutual Interest & Compatibility Evaluation**: Searches for a reciprocal `PENDING` like (where the target user has liked the current sender; `VOIDED` and `WITHDRAWN` likes are excluded until explicitly re-initiated), verifies intent compatibility (e.g. `RELATIONSHIP` vs `CASUAL`), and verifies that neither party has blocked the other.
 - **Typed Match Return**: Returns `Promise<Match | null>` so caller services can immediately access the formed `Match.id` and pass it back in client responses.
 - **Concurrency & Scaling**: Employs deterministic sorting and idempotent P2002 race handling to resolve simultaneous mutual likes without duplicate matches or transaction deadlocks.
 
@@ -57,7 +57,7 @@ sequenceDiagram
 
     App ->> Resolver: resolveFromLike(newLike) [Synchronous or Async]
     activate Resolver
-    Resolver ->> DB: Query reverse Like (target likes sender)
+    Resolver ->> DB: Query reverse Like (target likes sender, status: PENDING)
     activate DB
     DB -->> Resolver: Reverse Like found
     deactivate DB

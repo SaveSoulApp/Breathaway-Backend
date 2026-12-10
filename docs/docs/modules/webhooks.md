@@ -18,13 +18,15 @@ The `WebhooksModule` receives incoming, automated event payloads dispatched from
 
 ## 🔌 Supported Webhook Ingress Endpoints
 
-| Endpoint                                  | Provider    | Guard / Authentication                               | Handled Events                                                                                    |
-| :---------------------------------------- | :---------- | :--------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
-| `POST /api/v1/webhooks/payments/cashfree` | Cashfree PG | `CashfreeWebhookGuard` (HMAC-SHA256 Base64)          | `PAYMENT_SUCCESS_WEBHOOK`, `ORDER_PAID`, `PAYMENT_FAILED_WEBHOOK`, `PAYMENT_USER_DROPPED_WEBHOOK` |
-| `POST /api/v1/webhooks/payments/razorpay` | Razorpay    | `RazorpayWebhookGuard` (HMAC-SHA256 Hex)             | `payment.captured`, `payment.failed`                                                              |
-| `POST /api/v1/webhooks/revenuecat`        | RevenueCat  | `RevenueCatWebhookGuard` (Authorization Bearer)      | `NON_RENEWING_PURCHASE`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`                            |
-| `GET /api/v1/webhooks/meta`               | Meta        | Challenge token verification query                   | Handshake validation (`hub.challenge`)                                                            |
-| `POST /api/v1/webhooks/meta`              | Meta        | `MetaWebhookGuard` (HMAC-SHA256 X-Hub-Signature-256) | Inbound WhatsApp & Instagram messaging events                                                     |
+| Endpoint                                     | Provider    | Guard / Authentication                                | Handled Events                                                                                    |
+| :------------------------------------------- | :---------- | :---------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
+| `POST /api/v1/webhooks/payments/cashfree`    | Cashfree PG | `CashfreeWebhookGuard` (HMAC-SHA256 Base64)           | `PAYMENT_SUCCESS_WEBHOOK`, `ORDER_PAID`, `PAYMENT_FAILED_WEBHOOK`, `PAYMENT_USER_DROPPED_WEBHOOK` |
+| `POST /api/v1/webhooks/payments/razorpay`    | Razorpay    | `RazorpayWebhookGuard` (HMAC-SHA256 Hex)              | `payment.captured`, `payment.failed`                                                              |
+| `POST /api/v1/webhooks/revenuecat`           | RevenueCat  | `RevenueCatWebhookGuard` (Authorization Bearer)       | `NON_RENEWING_PURCHASE`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`                            |
+| `POST /api/v1/subscriptions/webhooks/apple`  | Apple       | `AppleSubscriptionService` (StoreKit 2 JWS + Root CA) | `SUBSCRIBED`, `DID_RENEW`, `DID_CHANGE_RENEWAL_STATUS`, `EXPIRED`, `REFUND`, `REVOKE`             |
+| `POST /api/v1/subscriptions/webhooks/google` | Google Play | `GcpOidcAuthGuard` (Pub/Sub OIDC Bearer Token)        | Google Play RTDN `subscriptionNotification` events (re-verified via Google Play Developer API)    |
+| `GET /api/v1/webhooks/meta`                  | Meta        | Challenge token verification query                    | Handshake validation (`hub.challenge`)                                                            |
+| `POST /api/v1/webhooks/meta`                 | Meta        | `MetaWebhookGuard` (HMAC-SHA256 X-Hub-Signature-256)  | Inbound WhatsApp & Instagram messaging events (including message echo filtering)                  |
 
 ---
 
@@ -82,9 +84,18 @@ The Cashfree webhook listener processes order fulfillment and payment failure ev
 
 After parsing an incoming Meta webhook (e.g., a direct message), the `handleMessageIntent` method loops over an array of injected `WebhookMessageHandler` implementations. It calls `.canHandle(message)` on each and stops at the first one that accepts it. This provides a pluggable architecture for handling different types of DMs (OTPs, support tickets, etc.) without modifying the core service.
 
-### 2. Challenge-Response Handshake (Meta)
+### 2. Challenge-Response Handshake & Echo Filtering (Meta)
 
-The `verifyMetaWebhook` method enforces Meta's challenge-response protocol. When subscribing the webhook URL in the Meta Developer Portal, Meta sends a `GET` request with a challenge string. The service verifies the token and returns the _raw string_ challenge (not a JSON object) to complete the handshake.
+The `verifyMetaWebhook` method enforces Meta's challenge-response protocol. When subscribing the webhook URL in the Meta Developer Portal, Meta sends a `GET` request with a challenge string. The service verifies the token and returns the _raw string_ challenge (not a JSON object) to complete the handshake. For inbound `POST /api/v1/webhooks/meta` events, `MetaWebhookParser` filters out `is_echo` outbound message echoes (`meta-webhook.parser.ts`) so the backend's own automated DMs never trigger self-verification loops.
+
+---
+
+## 📱 Store Subscription Webhooks (`SubscriptionsWebhookController`)
+
+In addition to `/api/v1/webhooks/*`, store billing webhooks are hosted on [`SubscriptionsWebhookController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/subscriptions/subscriptions-webhook.controller.ts) (`/api/v1/subscriptions/webhooks`, decorated with `@SkipClientIdentity()` and `@SkipAllThrottles()`):
+
+- **`POST /api/v1/subscriptions/webhooks/apple`**: Verifies StoreKit 2 `signedPayload` JWS certificates against Apple Root CA - G3 (`APPLE_ROOT_CA_PEM`), rejects `Sandbox` events in `production`, and maps events into `SubscriptionsService`.
+- **`POST /api/v1/subscriptions/webhooks/google`**: Protected by `GcpOidcAuthGuard` (`@ApiBearerAuth('gcp-oidc')`) to prevent spoofed RTDN deliveries and Google Play API quota exhaustion; decodes the Pub/Sub base64 payload and verifies the `purchaseToken` against Google Play Developer API before updating subscription state.
 
 ---
 

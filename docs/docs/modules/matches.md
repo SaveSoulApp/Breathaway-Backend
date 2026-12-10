@@ -47,7 +47,8 @@ sequenceDiagram
     end
 
     Note over Resolver, DB: Step 2: Lookup Reciprocal Like
-    Resolver->>DB: like.findFirst(sender: targetUserId, target: senderUserId,<br/>status IN [PENDING, VOIDED], expiresAt > now, deletedAt: null)
+    Resolver->>DB: like.findFirst(sender: targetUserId, target: senderUserId,<br/>status: PENDING, expiresAt > now, deletedAt: null)
+    Note over DB: VOIDED and WITHDRAWN likes are excluded;<br/>users must explicitly re-initiate a like to PENDING before re-matching.
     alt No reverse like found
         Resolver-->>Likes: End pipeline (no mutual interest yet)
     end
@@ -186,6 +187,13 @@ When users view their matches (`GET /api/v1/matches`), each match includes an `o
 4. **Graceful Cryptographic Degradation**:
    - Decryption errors are captured and logged with canonical structured metadata (`err: serializeError(error)`).
    - If a single target identity cannot be decrypted (e.g. corrupt ciphertext), its label degrades gracefully to `null` without crashing the entire match list request.
+
+### 5. Per-User Match Acknowledgment (`POST /api/v1/matches/:id/acknowledge`)
+
+To track whether each participant has seen/acknowledged a newly formed match (e.g., dismissing the "It's a Match!" reveal modal independently per user), `Match` maintains `userOneAcknowledgedAt` and `userTwoAcknowledgedAt`:
+
+- **Perspective-Mapped Visibility**: `MatchesService` exposes `isAcknowledged` (`boolean`) and `acknowledgedAt` (`Date | null`) in `MatchResponseDto` strictly from the calling user's perspective (`userOne` cannot see whether `userTwo` has acknowledged).
+- **Idempotent & Race-Safe Persistence**: `MatchesService.acknowledgeMatch(matchId, userId)` verifies active participation (`status: ACTIVE`, `deletedAt: null`), returns immediately if already acknowledged, and otherwise performs a conditional `updateMany` (`where: { id, status: ACTIVE, deletedAt: null, [userAckField]: null }`). If a concurrent request wins the update race (`count === 0`), it re-queries the active match (ensuring neither participant was deleted) and returns the persisted `acknowledgedAt` timestamp (`MatchAcknowledgeResponseDto`), emitting `AuditActionType.MATCH_ACKNOWLEDGED`.
 
 ---
 
