@@ -290,6 +290,19 @@ export class LiteAppWhatsAppAdapter
     return { messageId, status, final };
   }
 
+  /**
+   * Handles HTTP 429 rate-limit responses from LiteApp with bounded inline retries using
+   * `Retry-After` headers; defers to background retry (`WhatsAppSendError` with `RATE_LIMIT`)
+   * immediately if the delay exceeds inline wait budgets.
+   *
+   * @param endpoint - LiteApp send endpoint URL.
+   * @param body - Serialized request body.
+   * @param headers - Request authentication and content headers.
+   * @param initialError - Initial HTTP 429 Axios error.
+   * @param payload - Original notification payload for logging/error context.
+   * @returns Accepted `WhatsAppSendResult` if an inline retry succeeds.
+   * @throws {WhatsAppSendError} When inline retry budgets are exhausted or deferred.
+   */
   private async handleRateLimitRetries(
     endpoint: string,
     body: Record<string, unknown>,
@@ -439,6 +452,15 @@ export class LiteAppWhatsAppAdapter
     );
   }
 
+  /**
+   * Maps LiteApp HTTP status codes and Meta error subcodes into `RATE_LIMIT`,
+   * `TRANSIENT_META`, or `PERMANENT` retry classifications.
+   *
+   * @param httpStatus - HTTP status returned by LiteApp, if any.
+   * @param body - Parsed LiteApp error response body, if available.
+   * @param fallbackMessage - Error message fallback when response body lacks details.
+   * @returns Classified `retryKind`, normalized `errorCode`, and sanitized `errorMessage`.
+   */
   private classifySendFailure(
     httpStatus: number | undefined,
     body: LiteAppSendResponseBody | undefined,
@@ -485,6 +507,14 @@ export class LiteAppWhatsAppAdapter
     };
   }
 
+  /**
+   * Normalises LiteApp message status poll payloads (`sent`/`queued`, `delivered`/`read`,
+   * `failed`, or unexpected terminal states) into a typed `WhatsAppStatusResult`.
+   *
+   * @param requestedMessageId - Provider message ID queried from LiteApp.
+   * @param body - Raw status response payload from LiteApp.
+   * @returns Discriminated status outcome (`pending`, `delivered`, `failed`, or `terminal_error`).
+   */
   private parseStatusResponse(
     requestedMessageId: string,
     body: LiteAppStatusResponseBody | undefined,
@@ -545,6 +575,14 @@ export class LiteAppWhatsAppAdapter
     };
   }
 
+  /**
+   * Classifies status-polling HTTP/network errors: treats network timeouts and 5xx responses
+   * as transient (`pending` so the tracker polls again) and 4xx errors as `terminal_error`.
+   *
+   * @param messageId - Provider message ID being polled.
+   * @param error - Caught Axios or network error.
+   * @returns Status result indicating whether polling should continue or stop.
+   */
   private classifyStatusCheckError(
     messageId: string,
     error: unknown,

@@ -47,6 +47,11 @@ export interface SendDirectEmailOptions {
   templateData: Record<string, unknown>;
 }
 
+/**
+ * Compiles and caches Handlebars layouts, partials, and per-`EmailType` templates at startup,
+ * resolves verified recipient addresses, and dispatches transactional emails through the bound
+ * `IEmailAdapter` (`FailoverEmailAdapter`).
+ */
 @Injectable()
 export class EmailService extends BaseService implements OnModuleInit {
   /** Compiled layout template — cached at startup */
@@ -86,8 +91,10 @@ export class EmailService extends BaseService implements OnModuleInit {
   }
 
   /**
-   * Resolves user emails, renders the template, and dispatches via the active adapter.
-   * Each recipient is sent an individually rendered email (personalised subject + body).
+   * Resolves user emails, renders the template with per-recipient name isolation in batch
+   * sends, and dispatches via the active adapter.
+   *
+   * @param options - Email type, target user IDs, shared template data, and optional per-user overrides.
    */
   async send(options: SendEmailOptions): Promise<void> {
     const { emailType, userIds, templateData } = options;

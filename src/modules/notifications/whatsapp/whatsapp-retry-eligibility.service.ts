@@ -108,6 +108,14 @@ export class WhatsAppRetryEligibilityService extends BaseService {
     return true;
   }
 
+  /**
+   * Resolves whether WhatsApp notifications are still permitted for the tracker's recipient
+   * by checking explicit `row.userId` preferences or falling back to a claimed `PHONE` identity.
+   * Unclaimed recipients remain allowed by default.
+   *
+   * @param row - Delivery tracker row to check consent for.
+   * @returns `{ allowed, resolvedUserId }` where `allowed` is `false` for deleted or opted-out users.
+   */
   private async resolveRecipientConsent(
     row: WhatsAppDeliveryTracker,
   ): Promise<{ allowed: boolean; resolvedUserId: string | null }> {
@@ -169,6 +177,13 @@ export class WhatsAppRetryEligibilityService extends BaseService {
     return { allowed: true, resolvedUserId: null };
   }
 
+  /**
+   * Checks whether a newer non-`EXHAUSTED` tracker of the same type—or a higher-priority
+   * `NEW_MATCH` tracker—has already been created for this recipient, making the older retry obsolete.
+   *
+   * @param row - Older tracker row being evaluated before resend.
+   * @returns `true` if a superseding active tracker exists.
+   */
   private async hasNewerSupersedingTracker(
     row: WhatsAppDeliveryTracker,
   ): Promise<boolean> {

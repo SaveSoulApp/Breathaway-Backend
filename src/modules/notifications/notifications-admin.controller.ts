@@ -25,7 +25,7 @@ import { NotificationsService } from './notifications.service';
 /**
  * Administrative HTTP controller for notification operations.
  *
- * Dedicated to administrative multi-channel dispatch (Push, Email, SMS).
+ * Dedicated to administrative multi-channel dispatch (Push, Email, In-App, WhatsApp).
  * Protected at class level with Google OIDC Bearer Authentication (`AdminOidcAuthGuard`).
  */
 @ApiTags('Admin - Notifications')
@@ -46,7 +46,7 @@ export class NotificationsAdminController extends BaseController {
   }
 
   /**
-   * Dispatches a multi-channel notification (Push, Email, SMS) to target users.
+   * Dispatches a multi-channel notification (Push, Email, In-App, WhatsApp) to target users.
    *
    * Queues the request via Google Cloud Pub/Sub for asynchronous processing and delivery.
    */

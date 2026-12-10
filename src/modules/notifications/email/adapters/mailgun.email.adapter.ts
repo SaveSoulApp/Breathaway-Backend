@@ -12,6 +12,10 @@ import { EmailPayload, IEmailAdapter } from './email-adapter.interface';
 /** Default to the US Mailgun API endpoint; override via MAILGUN_HOST for EU. */
 const DEFAULT_MAILGUN_HOST = 'api.mailgun.net';
 
+/**
+ * Mailgun HTTP REST email adapter (`POST /v3/{domain}/messages`) submitting multipart
+ * form payloads through `HttpClientService`.
+ */
 @Injectable()
 export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
   private readonly apiKey: string;
@@ -60,6 +64,11 @@ export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
       this.configService.get<string>('EMAIL_FROM_NAME') ?? 'BreathAway';
   }
 
+  /**
+   * Sends a rendered HTML email via Mailgun's multipart messages API.
+   *
+   * @param payload - Normalized recipient, sender override, subject, and HTML body.
+   */
   async send(payload: EmailPayload): Promise<void> {
     if (!payload.to) {
       throw new Error(

@@ -31,8 +31,8 @@ import { WhatsAppProviderService } from './providers/whatsapp.provider.service';
 import { PUSH_TEMPLATE_MAP } from './push-template.registry';
 
 /**
- * Maps a push NotificationType to the corresponding EmailType for template selection.
- * Only types that have a corresponding email template need to be listed here.
+ * Maps a `NotificationType` domain event to the corresponding `EmailType` for template selection.
+ * Only notification types that support email delivery need an entry here.
  */
 const NOTIFICATION_TYPE_TO_EMAIL_TYPE: Partial<
   Record<NotificationType, EmailType>
@@ -55,6 +55,10 @@ const NOTIFICATION_TYPE_TO_EMAIL_TYPE: Partial<
   [NotificationType.DSAR_EXPORT_READY]: EmailType.DSAR_EXPORT_READY,
 };
 
+/**
+ * Orchestrates notification queuing (via Cloud Pub/Sub), persistent in-app inbox feed
+ * creation, preference enforcement, push/email/WhatsApp provider fan-out, and read/dismiss state.
+ */
 @Injectable()
 export class NotificationsService extends BaseService {
   constructor(
@@ -250,8 +254,8 @@ export class NotificationsService extends BaseService {
   }
 
   /**
-   * Dispatches notifications via the PUSH channel:
-   * Persists record to DB, filters by preference, fetches devices, and sends via FCM.
+   * Dispatches notifications via the PUSH channel for an already-persisted request:
+   * filters recipients by `pushEnabled`, loads active `Device` tokens, and delegates to FCM.
    */
   private async sendPushNotification(
     dto: SendNotificationRequestDto,
@@ -442,7 +446,14 @@ export class NotificationsService extends BaseService {
   }
 
   /**
-   * Fetches the authenticated user's notification inbox feed with cursor-based pagination.
+   * Fetches the authenticated user's notification inbox feed with keyset/cursor pagination.
+   *
+   * Computes `unreadCount` only on the initial page load (`cursor` omitted) to avoid
+   * redundant count queries during infinite scroll.
+   *
+   * @param userId - ULID of the authenticated user.
+   * @param query - Cursor, limit (clamped to `1..100`), category filter, and `unreadOnly` flag.
+   * @returns Paginated notification items, `nextCursor`, `hasMore`, and initial `unreadCount`.
    */
   async getUserNotifications(
     userId: string,

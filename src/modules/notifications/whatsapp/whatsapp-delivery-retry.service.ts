@@ -135,8 +135,8 @@ export class WhatsAppDeliveryRetryService extends BaseService {
   }
 
   /**
-   * Returns `true` when an active (`AWAITING_STATUS` or `PENDING_RETRY`) tracker already exists
-   * for the recipient phone and notification type, preventing duplicate sends during retries.
+   * Returns `true` when an active (`AWAITING_STATUS`, `PENDING_RETRY`, or `PROCESSING`) tracker
+   * already exists for the recipient phone and notification type, preventing duplicate sends during retries.
    */
   async hasActiveTracker(
     to: string,
@@ -437,6 +437,13 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     }
   }
 
+  /**
+   * Recovers trackers stuck in `PROCESSING` longer than `PROCESSING_LEASE_TIMEOUT_MS`
+   * (e.g. from a crashed Cloud Run worker), routing rows with a `providerMessageId` back
+   * to `AWAITING_STATUS` and unsent rows to `PENDING_RETRY`.
+   *
+   * @param now - Reference timestamp for lease expiry comparison and rescheduled `nextActionAt`.
+   */
   private async recoverStaleProcessingLeases(now: Date): Promise<void> {
     const staleThreshold = new Date(
       now.getTime() - PROCESSING_LEASE_TIMEOUT_MS,
@@ -480,6 +487,13 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     }
   }
 
+  /**
+   * Atomically claims up to `batchSize` due `AWAITING_STATUS` and `PENDING_RETRY` rows by
+   * transitioning them to `PROCESSING` with a fresh `lockedAt` lease inside a transaction.
+   *
+   * @param now - Current reference timestamp; rows due within `DUE_GRACE_WINDOW_MS` are eligible.
+   * @returns Claimed tracker snapshots ready for concurrent status-check or retry execution.
+   */
   private async claimDueRows(now: Date): Promise<WhatsAppDeliveryTracker[]> {
     const dueThreshold = new Date(now.getTime() + DUE_GRACE_WINDOW_MS);
 
@@ -549,6 +563,14 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     return this.handlePendingRetryRow(row);
   }
 
+  /**
+   * Polls LiteApp for delivery status of an `AWAITING_STATUS` message: deletes the tracker
+   * on `delivered`/`read`, schedules exponential backoff on Meta `131049` (or marks `EXHAUSTED`),
+   * reschedules pending checks up to the `statusMaxAgeHours` cutoff, or exhausts terminal errors.
+   *
+   * @param row - Claimed tracker record with a non-null `providerMessageId`.
+   * @returns Outcome counter for batch telemetry.
+   */
   private async handleAwaitingStatusRow(
     row: WhatsAppDeliveryTracker,
   ): Promise<RowOutcome> {
@@ -702,6 +724,14 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     }
   }
 
+  /**
+   * Processes a due `PENDING_RETRY` tracker: verifies retry eligibility (consent, non-deleted,
+   * not superseded/acknowledged), decrypts contact/params, resends via `whatsAppAdapter`,
+   * transitions accepted sends to `AWAITING_STATUS`, and delegates errors to `handleRetrySendError`.
+   *
+   * @param row - Claimed tracker record scheduled for resend.
+   * @returns Outcome counter (`delivered`, `skippedStale`, `resent`, `scheduledRetry`, or `exhausted`).
+   */
   private async handlePendingRetryRow(
     row: WhatsAppDeliveryTracker,
   ): Promise<RowOutcome> {
@@ -796,6 +826,16 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     }
   }
 
+  /**
+   * Classifies send exceptions on retry attempts: allows one short `TRANSIENT_META` retry,
+   * schedules backoff via `retryDelaysHours` on `RATE_LIMIT` (429), and marks permanent or
+   * exhausted errors as `EXHAUSTED`.
+   *
+   * @param row - Tracker row whose resend attempt threw.
+   * @param error - Caught `WhatsAppSendError` or unexpected runtime error.
+   * @param now - Reference timestamp for computing `nextActionAt`.
+   * @returns `scheduledRetry` or `exhausted` outcome counter.
+   */
   private async handleRetrySendError(
     row: WhatsAppDeliveryTracker,
     error: unknown,
@@ -862,6 +902,14 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     return 'exhausted';
   }
 
+  /**
+   * Encrypts recipient phone and template parameters with AES-GCM and computes the normalized
+   * lookup hash so no plaintext PII rests in `WhatsAppDeliveryTracker`.
+   *
+   * @param to - Recipient phone number.
+   * @param params - Optional template parameters map to encrypt as JSON.
+   * @returns Ciphertexts and deterministic `recipientPhoneHash`.
+   */
   private async encryptPayload(
     to: string,
     params?: Record<string, unknown>,
@@ -886,6 +934,13 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     };
   }
 
+  /**
+   * Decrypts `recipientPhoneEncrypted` and optional template `paramsEncrypted` JSON from a
+   * tracker row, returning `null` if decryption fails or yields an empty phone number.
+   *
+   * @param row - Tracker database record holding encrypted contact and parameter payloads.
+   * @returns Decrypted E.164 phone number and template parameter map, or `null` on failure.
+   */
   private async decryptPayload(row: WhatsAppDeliveryTracker): Promise<{
     phone: string;
     params?: Record<string, unknown>;
@@ -958,6 +1013,13 @@ export class WhatsAppDeliveryRetryService extends BaseService {
     return parsed.length > 0 ? parsed : DEFAULT_RETRY_DELAYS_HOURS;
   }
 
+  /**
+   * Masks digit sequences resembling phone numbers in error strings and truncates to
+   * `MAX_ERROR_MESSAGE_LENGTH` before persisting to PostgreSQL.
+   *
+   * @param message - Raw provider or HTTP error message.
+   * @returns Sanitized, bounded error summary safe for storage and logs.
+   */
   private truncateErrorMessage(message: string): string {
     if (!message) {
       return '';

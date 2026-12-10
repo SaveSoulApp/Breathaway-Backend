@@ -5,6 +5,9 @@ import { ConfigService } from '@nestjs/config';
 import SendGrid from '@sendgrid/mail';
 import { EmailPayload, IEmailAdapter } from './email-adapter.interface';
 
+/**
+ * SendGrid `@sendgrid/mail` SDK adapter used inside the cascading email failover chain.
+ */
 @Injectable()
 export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
   private readonly fromAddress: string;
@@ -31,6 +34,11 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
       this.configService.get<string>('EMAIL_FROM_NAME') ?? 'BreathAway';
   }
 
+  /**
+   * Sends a rendered HTML email through the configured SendGrid API client.
+   *
+   * @param payload - Normalized recipient, sender override, subject, and HTML body.
+   */
   async send(payload: EmailPayload): Promise<void> {
     const from = {
       email: payload.from ?? this.fromAddress,
