@@ -68,7 +68,7 @@ fi
 # Format: "<secret_id>|<section>|<env_label>|<rotation>"
 SECRETS_SPEC=(
     # --- Integrations ---
-    "${SECRET_INSTAGRAM_ACCESS_TOKEN}|integrations|${ENV_LABEL}|automated"
+    "${SECRET_INSTAGRAM_ACCESS_TOKEN}|integrations|${ENV_LABEL}|manual"
     "${SECRET_IPINFO_TOKEN}|integrations|${ENV_LABEL}|manual"
     "${SECRET_META_APP_SECRET}|integrations|${ENV_LABEL}|manual"
 
