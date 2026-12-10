@@ -257,7 +257,7 @@ export async function createAuthTestApp(
   // Ensure required test environment variables are populated
   process.env.GCP_OIDC_AUDIENCE =
     process.env.GCP_OIDC_AUDIENCE ||
-    'https://backend-service-at7g3x4m6q-el.a.run.app';
+    'https://backend-service-54c574542a-el.a.run.app';
   process.env.RAZORPAY_KEY_ID =
     process.env.RAZORPAY_KEY_ID || 'rzp_test_mock_key_id';
   process.env.RAZORPAY_KEY_SECRET =

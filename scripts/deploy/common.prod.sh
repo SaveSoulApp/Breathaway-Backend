@@ -17,7 +17,7 @@ export JWT_ISSUER='https://breathaway.app'
 export APP_URL='https://breathaway.app/app'
 
 # Google Cloud OIDC Audience (Internal Services)
-export GCP_OIDC_AUDIENCE='https://backend-service-at7g3x4m6q-el.a.run.app'
+export GCP_OIDC_AUDIENCE='https://backend-service-iluznymhka-el.a.run.app,https://maintenance-service-iluznymhka-el.a.run.app'
 
 # Swagger UI Access Control (Disabled for prod)
 export SWAGGER_ENABLED='false'
