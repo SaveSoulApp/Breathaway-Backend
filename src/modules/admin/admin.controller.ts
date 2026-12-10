@@ -47,6 +47,14 @@ import {
 } from './dto';
 import { AdminOidcAuthGuard } from './guards/admin-oidc-auth.guard';
 
+/**
+ * Handles privileged administrative HTTP operations under `/api/v1/admin`.
+ *
+ * All routes bypass mobile client headers via `@SkipClientIdentity()` and require
+ * Google Cloud OIDC Bearer authentication + GCP IAM authorization via `AdminOidcAuthGuard`.
+ * Non-production utilities (`dev-login`, `database/truncate`) are additionally gated by
+ * `@NonProductionOnly()`.
+ */
 @ApiTags('Admin')
 @SkipClientIdentity()
 @ApiStandardErrors()
@@ -66,6 +74,13 @@ export class AdminController extends BaseController {
     super(logger);
   }
 
+  /**
+   * Soft-deletes a user account and cascades teardown across social, auth, and session state.
+   *
+   * @param userId - ULID of the target user account to soft-delete.
+   * @param dto - Operational reason recorded in structured audit logs.
+   * @throws {AdminUserNotFoundException} When the user does not exist or is already soft-deleted.
+   */
   @Delete('users/:userId')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
@@ -88,12 +103,12 @@ export class AdminController extends BaseController {
   }
 
   /**
-   * Grants credits to a user account. Callable only with valid admin Basic Auth
-   * credentials — no user JWT is accepted on this route.
+   * Grants credits to a user account. Callable only by authorized GCP administrators
+   * via Google Cloud OIDC ID tokens (`AdminOidcAuthGuard`) — no user JWT is accepted.
    *
-   * @param dto - Grant payload: target `userId`, `amount`, `source`, and optional `referenceId` / `expiresAt`.
+   * @param dto - Grant payload: target `userId`, `amount`, `source`, and optional `referenceId` / `expiryDays`.
    * @returns The newly created ledger entry recording the credit grant.
-   * @throws {BadRequestException} When the `LIKE_USAGE` credit source is supplied.
+   * @throws {InvalidCreditSourceException} When the system-only `LIKE_USAGE` credit source is supplied.
    */
   @Post('credits/grant')
   @HttpCode(HttpStatus.CREATED)
@@ -112,8 +127,8 @@ export class AdminController extends BaseController {
   async grantCredits(
     @Body() dto: GrantCreditsRequestDto,
   ): Promise<CreditLedgerResponseDto> {
-    // req.timezone is attached by TimezoneMiddleware, defaulting to UTC if invalid
-    // Since we enforce x-timezone header, req.timezone will be the normalized IANA timezone
+    // RequireTimezoneGuard validates the x-timezone header on ingress; admin grants
+    // intentionally pass undefined timezone so expiry defaults to UTC days if supplied.
     return this.creditsService.grantCredits(dto, undefined);
   }
 
@@ -123,8 +138,7 @@ export class AdminController extends BaseController {
    *
    * @param dto - Consume payload: target `userId`, `amount`, and `referenceId`.
    * @returns The newly created ledger entry recording the debit transaction.
-   * @throws {BadRequestException} When the user's current balance is insufficient to cover the requested amount.
-   * @throws {UserNotFoundException} When the target user does not exist.
+   * @throws {InsufficientCreditsException} When the user's current balance is insufficient to cover the requested amount.
    */
   @Post('credits/consume')
   @HttpCode(HttpStatus.CREATED)

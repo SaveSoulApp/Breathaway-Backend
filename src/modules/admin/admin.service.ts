@@ -37,6 +37,10 @@ export const TRUNCATED_DATABASE_TABLES = [
   'WhatsAppDeliveryTracker',
 ] as const;
 
+/**
+ * Executes privileged administrative operations including full account teardown
+ * and non-production database resets.
+ */
 @Injectable()
 export class AdminService extends BaseService {
   constructor(
@@ -47,6 +51,22 @@ export class AdminService extends BaseService {
     super(logger);
   }
 
+  /**
+   * Soft-deletes a user account and tears down all active sessions, social links,
+   * and device tokens atomically.
+   *
+   * Executes a 10-step Prisma `$transaction`: soft-deletes the user and auth credentials,
+   * detaches identities back to reclaimable ghost state (`userId: null, isVerified: false`),
+   * revokes refresh sessions, deactivates push devices, dissolves matches while voiding
+   * counterpart likes, voids outbound/inbound pending likes, and stamps `userPhoneHash` /
+   * `blockedPhoneHash` (deleting phone-less orphan blocks). Afterwards, synchronously
+   * revokes Redis JWT cache (`JwtAuthCacheService.revokeUser`), records an audit log,
+   * and emits `USER_DELETED_EVENT` for asynchronous Supabase chat cleanup.
+   *
+   * @param targetUserId - ULID of the user account to soft-delete.
+   * @param reason - Administrative reason recorded in structured logs and audit trails.
+   * @throws {AdminUserNotFoundException} When no user exists for `targetUserId` or the user is already soft-deleted.
+   */
   async deleteAccount(targetUserId: string, reason: string): Promise<void> {
     const ctx = { targetUserId, reason };
 
@@ -233,7 +253,7 @@ export class AdminService extends BaseService {
   /**
    * Truncates database contents for internal and staging testing from scratch.
    *
-   * Executes atomic CASCADE truncation across all 21 user, session, interaction,
+   * Executes atomic CASCADE truncation across all 22 user, session, interaction,
    * ledger, consent, and order tables, while completely preserving subscription plans,
    * pricing history, legal document versions, and payment gateway configurations.
    *

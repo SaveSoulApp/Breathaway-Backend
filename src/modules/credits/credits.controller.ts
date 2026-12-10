@@ -34,7 +34,7 @@ import {
  * HTTP resource for the /credits domain; all endpoints require a valid JWT.
  * Credit grants and debits/consumption are handled exclusively by the Admin
  * controller (`POST /admin/credits/grant`, `POST /admin/credits/consume`) which
- * is protected by Basic Auth.
+ * is protected by `AdminOidcAuthGuard` (Google Cloud OIDC + GCP IAM).
  */
 @ApiTags('Credits')
 @ApiBearerAuth()
@@ -111,9 +111,9 @@ export class CreditsController extends BaseController {
    * Retrieves a single ledger entry by ID, strictly scoped to the caller to
    * prevent cross-user data access.
    *
-   * @param id - The UUID of the ledger entry to fetch.
+   * @param id - The ULID of the ledger entry to fetch.
    * @returns The matching ledger entry.
-   * @throws `NotFoundException` when the entry does not exist or belongs to a different user.
+   * @throws {CreditLedgerEntryNotFoundException} When the entry does not exist or belongs to a different user.
    */
   @Get('ledger/:id')
   @ApiOperation({ summary: 'Get single ledger entry' })
