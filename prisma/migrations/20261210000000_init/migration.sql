@@ -79,6 +79,9 @@ CREATE TYPE "SubscriptionPriceChangeType" AS ENUM ('INITIAL_PRICE', 'BASE_PRICE_
 -- CreateEnum
 CREATE TYPE "DsarExportStatus" AS ENUM ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED');
 
+-- CreateEnum
+CREATE TYPE "WhatsAppDeliveryStatus" AS ENUM ('AWAITING_STATUS', 'PENDING_RETRY', 'PROCESSING', 'EXHAUSTED');
+
 -- CreateTable
 CREATE TABLE "User" (
     "id" TEXT NOT NULL,
@@ -152,6 +155,9 @@ CREATE TABLE "Like" (
     "intent" "IntentType" NOT NULL,
     "status" "LikeStatus" NOT NULL DEFAULT 'PENDING',
     "label" TEXT,
+    "notifyRecipientAnonymously" BOOLEAN NOT NULL DEFAULT true,
+    "senderHintIdentityId" TEXT,
+    "senderMaskedHint" TEXT,
     "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "expiresAt" TIMESTAMPTZ,
     "deletedAt" TIMESTAMPTZ,
@@ -168,6 +174,8 @@ CREATE TABLE "Match" (
     "likeTwoId" TEXT NOT NULL,
     "intentOne" "IntentType" NOT NULL,
     "intentTwo" "IntentType" NOT NULL,
+    "userOneAcknowledgedAt" TIMESTAMPTZ,
+    "userTwoAcknowledgedAt" TIMESTAMPTZ,
     "status" "MatchStatus" NOT NULL DEFAULT 'ACTIVE',
     "matchedAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ NOT NULL,
@@ -517,6 +525,35 @@ CREATE TABLE "DsarExport" (
     CONSTRAINT "DsarExport_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "WhatsAppDeliveryTracker" (
+    "id" TEXT NOT NULL,
+    "userId" TEXT,
+    "recipientPhoneEncrypted" TEXT NOT NULL,
+    "recipientPhoneHash" BYTEA NOT NULL,
+    "notificationType" VARCHAR(64) NOT NULL,
+    "template" VARCHAR(128) NOT NULL,
+    "language" VARCHAR(16) NOT NULL DEFAULT 'en',
+    "paramsEncrypted" TEXT,
+    "dedupKey" VARCHAR(255),
+    "referenceType" VARCHAR(32),
+    "referenceId" VARCHAR(64),
+    "status" "WhatsAppDeliveryStatus" NOT NULL DEFAULT 'AWAITING_STATUS',
+    "providerMessageId" VARCHAR(255),
+    "lastSentAt" TIMESTAMPTZ,
+    "statusCheckCount" INTEGER NOT NULL DEFAULT 0,
+    "retryCount" INTEGER NOT NULL DEFAULT 0,
+    "transientRetryUsed" BOOLEAN NOT NULL DEFAULT false,
+    "nextActionAt" TIMESTAMPTZ NOT NULL,
+    "lockedAt" TIMESTAMPTZ,
+    "lastErrorCode" VARCHAR(64),
+    "lastErrorMessage" VARCHAR(512),
+    "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT "WhatsAppDeliveryTracker_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE INDEX "User_createdAt_idx" ON "User"("createdAt");
 
@@ -787,6 +824,21 @@ CREATE INDEX "DsarExport_userId_requestedAt_idx" ON "DsarExport"("userId", "requ
 -- CreateIndex
 CREATE INDEX "DsarExport_status_idx" ON "DsarExport"("status");
 
+-- CreateIndex
+CREATE INDEX "WhatsAppDeliveryTracker_status_nextActionAt_idx" ON "WhatsAppDeliveryTracker"("status", "nextActionAt");
+
+-- CreateIndex
+CREATE INDEX "WhatsAppDeliveryTracker_status_lockedAt_idx" ON "WhatsAppDeliveryTracker"("status", "lockedAt");
+
+-- CreateIndex
+CREATE INDEX "WhatsAppDeliveryTracker_recipientPhoneHash_notificationType_idx" ON "WhatsAppDeliveryTracker"("recipientPhoneHash", "notificationType", "status");
+
+-- CreateIndex
+CREATE INDEX "WhatsAppDeliveryTracker_recipientPhoneHash_createdAt_idx" ON "WhatsAppDeliveryTracker"("recipientPhoneHash", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "WhatsAppDeliveryTracker_userId_idx" ON "WhatsAppDeliveryTracker"("userId");
+
 -- AddForeignKey
 ALTER TABLE "UserProfile" ADD CONSTRAINT "UserProfile_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
@@ -882,4 +934,7 @@ ALTER TABLE "Notification" ADD CONSTRAINT "Notification_userId_fkey" FOREIGN KEY
 
 -- AddForeignKey
 ALTER TABLE "DsarExport" ADD CONSTRAINT "DsarExport_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "WhatsAppDeliveryTracker" ADD CONSTRAINT "WhatsAppDeliveryTracker_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
