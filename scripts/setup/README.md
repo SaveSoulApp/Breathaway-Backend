@@ -48,13 +48,15 @@ bash scripts/setup/setup-secrets.sh --env=prod
 | `--help`, `-h`            |    —    | Show usage information                             |
 
 > [!IMPORTANT]
-> `setup-secrets.sh` creates secret containers and labels only—it does **not** populate secret values. Add secret versions manually after creation:
+>
+> - **Required IAM Permissions**: Running `setup-secrets.sh` against GCP requires **`roles/secretmanager.admin`** (or `secretmanager.secrets.create` + `secretmanager.secrets.update`). Note that `setup-wif.sh` intentionally grants GitHub Actions only `roles/secretmanager.viewer`, and Terraform grants Cloud Run `backend-service` least-privilege `roles/secretmanager.secretAccessor` — CI/CD cannot create new Secret Manager containers unless an operator runs `setup-secrets.sh` with admin permissions.
+> - **Values Are Manual**: `setup-secrets.sh` creates secret containers and labels only—it does **not** populate secret values. Add secret versions manually after creation:
 >
 > ```bash
 > printf '%s' '<VALUE>' | gcloud secrets versions add <secret-id> --data-file=- --project=<PROJECT_ID>
 > ```
 >
-> It also enforces an inventory drift check asserting `${#SECRETS_SPEC[@]} == ${#COMMON_SECRETS[@]}` so new secrets added to `common.secrets.sh` are never missed.
+> - **Internal Drift Check**: Asserts `${#SECRETS_SPEC[@]} == ${#COMMON_SECRETS[@]}` inside `common.secrets.sh` so new secrets added to `COMMON_SECRETS` always have matching labels in `SECRETS_SPEC` (keep synchronized with `src/common/enums/gcp-secret-name.enum.ts` and `terraform/modules/backend/secrets.tf`).
 
 ---
 

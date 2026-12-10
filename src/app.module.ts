@@ -75,6 +75,11 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
  * `requestId`, `traceContext`), Redis-backed multi-tier rate limiting (`short`/`medium`/`long`),
  * global infrastructure modules, all 30 domain feature modules, and application-wide
  * guards/pipes (`AppValidationPipe`, `ThrottlerGuard`, `ClientIdentityGuard`).
+ *
+ * @remarks
+ * Feature modules are currently loaded eagerly at startup and rely on Cloud Run `--cpu-boost`
+ * during container initialization (see `docs/docs/architecture/cloud-run-optimization.md`).
+ * Consider NestJS `LazyModuleLoader` for low-frequency paths if cold-start boot approaches the 4–8s threshold.
  */
 @Module({
   imports: [

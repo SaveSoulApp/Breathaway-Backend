@@ -57,6 +57,15 @@ pnpm run studio:dev
 
 ---
 
+## TypeScript 5.7+ & Prisma 7 `Bytes` Augmentation (`src/types/prisma-bytes.d.ts`)
+
+PostgreSQL `BYTEA` columns (`Bytes @db.ByteA` for cryptographic hashes and encrypted payloads) compile under Prisma Client v7 as `ReturnType<Uint8Array['slice']>` (`Uint8Array<ArrayBuffer>`), whereas TypeScript 5.7+ / Node.js 22 types model `Buffer` as `Uint8Array<ArrayBufferLike>`. Without an adapter, passing Node `Buffer` values to Prisma `Bytes` fields raises `TS2322`.
+
+- [src/types/prisma-bytes.d.ts](../src/types/prisma-bytes.d.ts) (`@techdebt TS57-PRISMA7-BYTES-AUGMENTATION`) globally widens `Uint8Array.slice` to `Uint8Array<ArrayBufferLike>` across the TypeScript project so `Buffer` inputs compile cleanly.
+- Remove that declaration file once Prisma Client widens `Bytes` to accept `Uint8Array<ArrayBufferLike>` natively.
+
+---
+
 ## Supabase Realtime & RLS Ordering
 
 PostgreSQL tables `ChatRoom` and `Message` are owned by Prisma DDL, while Supabase Realtime publication, Row-Level Security policies, and `service_role` / `authenticated` grants live in [supabase/migrations/20261026133609_chat_realtime_setup.sql](../supabase/migrations/20261026133609_chat_realtime_setup.sql).
