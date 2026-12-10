@@ -94,15 +94,20 @@ export class LikesController extends BaseController {
    * Records the authenticated user's like for a target identity.
    *
    * If the caller provides a raw `targetIdentity` instead of a `targetIdentityId`,
-   * the service will resolve or create the identity transparently. Match resolution
-   * runs asynchronously after the response is returned — it does not block this call.
+   * the service resolves or creates the identity transparently and deducts credits
+   * atomically with like persistence. Match resolution runs synchronously by default
+   * (`query.async` defaults to `false`), or in the background when `?async=true`.
    *
-   * @param dto - Target identity reference and optional intent/label for the like.
-   * @returns The newly created like, including the decrypted target identity.
-   * @throws {BadRequestException} When neither `targetIdentityId` nor `targetIdentity` is provided,
-   *   or when the user attempts to like themselves.
-   * @throws {NotFoundException} When the referenced target identity does not exist.
-   * @throws {ConflictException} When an active like for the same target identity already exists.
+   * @param userId - ULID of the authenticated user sending the like.
+   * @param dto - Target identity reference and optional intent/label/expiry for the like.
+   * @param query - Optional execution mode flags (`async`).
+   * @returns The newly created like, including decrypted target identity and match status.
+   * @throws {MissingTargetIdentityException} When neither `targetIdentityId` nor `targetIdentity` is provided.
+   * @throws {IdentityNotFoundException} When the referenced target identity does not exist.
+   * @throws {SelfLikeException} When the user attempts to like themselves.
+   * @throws {AlreadyLikedException} When an active like for the same target identity already exists.
+   * @throws {AlreadyMatchedException} When an active match already exists with the target user.
+   * @throws {InsufficientCreditsException} When the user lacks credits to send a like.
    */
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -148,9 +153,9 @@ export class LikesController extends BaseController {
   /**
    * Retrieves a single like by its ID, scoped to the authenticated user.
    *
-   * @param id - UUID of the like to retrieve.
+   * @param id - ULID of the like to retrieve.
    * @returns The matching like with decrypted target identity data.
-   * @throws {NotFoundException} When no like with the given ID exists for the current user.
+   * @throws {LikeNotFoundException} When no non-deleted like with the given ID exists for the current user.
    */
   @Get(':id')
   @ApiOperation({ summary: 'Get a specific like by ID' })
@@ -167,10 +172,10 @@ export class LikesController extends BaseController {
    * MATCHED, VOIDED), so users can always annotate their history. Sending `null`
    * clears an existing label.
    *
-   * @param id  - UUID of the like to update.
+   * @param id - ULID of the like to update.
    * @param dto - New label value; `null` removes the label.
    * @returns The updated like with the new label applied.
-   * @throws {NotFoundException} When no like with the given ID exists for the current user.
+   * @throws {LikeNotFoundException} When no like with the given ID exists for the current user.
    */
   @Patch(':id/label')
   @HttpCode(HttpStatus.OK)
@@ -191,9 +196,9 @@ export class LikesController extends BaseController {
    * Only PENDING likes can be removed; attempting to delete a MATCHED or VOIDED
    * like will be rejected. The like record is preserved for audit purposes.
    *
-   * @param id - UUID of the like to delete.
-   * @throws {NotFoundException} When no like with the given ID exists for the current user.
-   * @throws {BadRequestException} When the like is not in PENDING status.
+   * @param id - ULID of the like to delete.
+   * @throws {LikeNotFoundException} When no like with the given ID exists for the current user.
+   * @throws {InvalidLikeStateException} When the like is not in PENDING status.
    */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)

@@ -17,9 +17,10 @@ import { MaintenanceService } from './maintenance.service';
  *
  * Imports:
  *   - ConfigModule: provides ConfigService so MaintenanceService can read
- *     `CREDIT_EXPIRY_BATCH_SIZE` from the application configuration.
+ *     `CREDIT_EXPIRY_BATCH_SIZE` and session cleanup settings from the application configuration.
  *   - CreditsModule: provides credit expiry domain operations.
- *   - InstagramModule: provides InstagramService for monthly token rotation.
+ *   - InstagramModule: provides `InstagramService` (token rotation job currently disabled in controller).
+ *   - NotificationsModule: provides `WhatsAppDeliveryRetryService` for scheduled WhatsApp status/retry polling.
  *   - PaymentsModule: provides payment order reconciliation.
  *   - SubscriptionsModule: provides subscription expiry operations.
  *

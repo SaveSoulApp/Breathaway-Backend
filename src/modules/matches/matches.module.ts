@@ -11,8 +11,7 @@ import { MatchesService } from './matches.service';
  * match details, and allowing users to unmatch from one another.
  *
  * Imports:
- *   - BlocksModule: provides BlocksService so the match logic can consult
- *     the block list when needed (e.g., filtering out blocked users).
+ *   - BlocksModule: imported for domain cohesion around match safety/blocking boundaries.
  *   - IdentityCryptoModule: decrypts target identity public values for match label fallback.
  *
  * Exports:

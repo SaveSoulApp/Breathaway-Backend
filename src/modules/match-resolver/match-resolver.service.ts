@@ -29,8 +29,9 @@ export type LikeSummary = Pick<
 
 @Injectable()
 /**
- * Orchestrates the match resolution pipeline that runs synchronously after a
- * new like is persisted.
+ * Orchestrates match resolution triggered after a like is persisted (synchronously by default,
+ * or asynchronously when `LikesController` receives `?async=true`) and on `IDENTITY_CLAIMED`
+ * events when a user claims an identity that had pending incoming likes.
  *
  * The resolution sequence is: verify the target identity is resolved → find a
  * reverse like → validate intent compatibility and block status → execute the

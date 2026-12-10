@@ -159,6 +159,12 @@ export class MaintenanceService extends BaseService {
     }
   }
 
+  /**
+   * Delegates the scheduled subscription expiry sweep to `SubscriptionsService`
+   * with structured job start, completion, and failure logging.
+   *
+   * @returns Summary of expired subscription records processed.
+   */
   async expireSubscriptions() {
     this.logger.log('Subscription expiry job started', {
       step: 'init',
@@ -289,7 +295,7 @@ export class MaintenanceService extends BaseService {
    * Executes chunked deletion using index-optimized lookups (`expiresAt < cutoffDate`)
    * to prevent database lock contention and memory exhaustion on high-volume tables.
    *
-   * @param retentionDays - Optional custom retention period in days (defaults to 7 days).
+   * @param retentionDays - Optional custom retention period in days (defaults to `USER_SESSION_RETENTION_DAYS` config, fallback 7 days).
    * @returns Summary of purged records and the cutoff timestamp.
    */
   async purgeExpiredUserSessions(

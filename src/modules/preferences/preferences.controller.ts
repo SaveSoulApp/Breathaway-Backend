@@ -48,7 +48,7 @@ export class PreferencesController extends BaseController {
    * Returns system defaults (all channels enabled) if the user's preference
    * record has not yet been explicitly created.
    *
-   * @param userId - UUID of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @returns The user's notification preference state across all four channels.
    */
   @Get()
@@ -67,7 +67,7 @@ export class PreferencesController extends BaseController {
    * Fulfills GDPR Article 7 auditability by returning an immutable, timestamped chronological log
    * of consent state changes for the requesting user with standard pagination.
    *
-   * @param userId - UUID of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @param query - Pagination parameters and optional channel filter.
    * @returns Paginated list of consent log entries ordered newest first with navigation metadata.
    */
@@ -90,7 +90,7 @@ export class PreferencesController extends BaseController {
    * Only fields provided in the request body are changed; omitted fields
    * retain their current values. Creates the preference record if it does not exist.
    *
-   * @param userId - UUID of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @param dto - Partial set of notification channel toggles to apply.
    * @returns The full updated notification preference state after the change.
    */

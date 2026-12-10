@@ -96,7 +96,7 @@ export class MatchesService extends BaseService {
   }
 
   /**
-   * Fetches all ACTIVE matches for a user with cursor-style pagination,
+   * Fetches all ACTIVE matches for a user with offset-based (`page` / `limit`) pagination,
    * excluding records where either participant has been soft-deleted.
    *
    * Runs a count and a data query in parallel via `Promise.all` to avoid
@@ -646,6 +646,14 @@ export class MatchesService extends BaseService {
     return false;
   }
 
+  /**
+   * Projects a `MatchWithUsers` database record into the caller's directional response shape
+   * (`me` vs `otherUser`, `myIntent` vs `theirIntent`, acknowledgement state, and resolved label).
+   *
+   * @param match - Loaded match record with both participants and likes.
+   * @param currentUserId - ULID of the viewing participant.
+   * @returns Normalized match DTO shape tailored to the caller's perspective.
+   */
   private async mapToResponseDto(match: MatchWithUsers, currentUserId: string) {
     const isUserOne = match.userOneId === currentUserId;
     const me = isUserOne ? match.userOne : match.userTwo;
@@ -720,7 +728,8 @@ export class MatchesService extends BaseService {
   /**
    * Decrypts the public value of a target identity and normalises its output format.
    *
-   * For PHONE identities, formats the number into international E.164 (`+` prefix).
+   * For PHONE identities, formats the number into readable international format (e.g.
+   * `"+91 98765 43210"` or `"+1 415 555 2671"` via `formatInternational()`).
    * For other identity types (INSTAGRAM, EMAIL, etc.), returns the decrypted string as-is.
    * Catches and suppresses decryption errors to prevent single-record failures from
    * crashing the entire match list.

@@ -98,7 +98,7 @@ export class BlocksController extends BaseController {
    * Retrieves a single block record by its ID, scoped to the authenticated caller
    * to prevent one user from reading another user's block data.
    *
-   * @param id - UUID of the block record to retrieve.
+   * @param id - ULID of the block record to retrieve.
    * @returns The matching block record.
    * @throws `NotFoundException` if no block with the given `id` exists for the caller.
    */
@@ -114,7 +114,7 @@ export class BlocksController extends BaseController {
    * Unblocks a user via soft delete; the block record is retained for audit purposes
    * and the same user may be re-blocked at a later time.
    *
-   * @param id - UUID of the block record to soft-delete.
+   * @param id - ULID of the block record to soft-delete.
    * @throws `NotFoundException` if no active block with the given `id` exists for the caller.
    */
   @Delete(':id')
