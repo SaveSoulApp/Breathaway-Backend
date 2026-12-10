@@ -42,6 +42,7 @@
     "migrate:dev": "cross-env OPERATION_MODE=migration pnpm run prisma:dev -- migrate deploy",
     "migrate:prod": "cross-env OPERATION_MODE=migration pnpm run prisma:prod -- migrate deploy",
     "seed:dev": "node --env-file=.env -r ts-node/register prisma/seed.ts",
+    "seed:prod": "pnpm run syncenv:production && (node --env-file=.env -r ts-node/register prisma/seed.ts; EXIT_CODE=$?; pnpm run syncenv:development; exit $EXIT_CODE)",
     "docs:start": "pnpm --filter docs run start",
     "docs:build": "pnpm --filter docs run build",
     "docs:serve": "pnpm --filter docs run serve"

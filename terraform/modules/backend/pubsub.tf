@@ -71,6 +71,10 @@ resource "google_pubsub_topic" "app_topics" {
 
   name    = each.value.topic_name
   project = var.project_id
+
+  message_storage_policy {
+    allowed_persistence_regions = [var.region]
+  }
 }
 
 # 5. Pub/Sub Push Subscriptions with OIDC Authentication

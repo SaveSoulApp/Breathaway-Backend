@@ -61,3 +61,5 @@ terraform apply
 ```
 
 > **Note:** Secret **values** are not stored or managed in Terraform. Create Secret Manager secret resources/versions in GCP Console or via `gcloud secrets`, then register the canonical secret ID across `secrets.tf`, `GcpSecretName`, and `scripts/deploy/common.secrets.sh` before applying.
+>
+> **Fresh GCP Project Bootstrap:** On a brand-new GCP project where the Google-managed Pub/Sub service agent (`service-<PROJECT_NUMBER>@gcp-sa-pubsub.iam.gserviceaccount.com`) has not been provisioned yet, run `gcloud beta services identity create --service=pubsub.googleapis.com --project=<PROJECT_ID> --quiet` before full `terraform apply` so `pubsub_token_creator` and `pubsub_bq_writer` IAM bindings succeed.
