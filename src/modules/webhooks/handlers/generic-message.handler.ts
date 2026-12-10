@@ -6,6 +6,10 @@ import { Injectable } from '@nestjs/common';
 import { ParsedInstagramMessage } from '../interfaces/meta-webhook-result.interface';
 import { WebhookMessageHandler } from './webhook-handler.interface';
 
+/**
+ * Catch-all Meta webhook message handler that forwards non-OTP Instagram DMs to
+ * `PubSubTopic.META_WEBHOOKS` (`META_WEBHOOK_RECEIVED`) for downstream archival or processing.
+ */
 @Injectable()
 export class GenericMessageHandler
   extends BaseHandler

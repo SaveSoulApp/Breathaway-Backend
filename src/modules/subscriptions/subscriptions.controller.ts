@@ -62,10 +62,10 @@ export class SubscriptionsController extends BaseController {
    * Lists all active subscription plans, localized by geography.
    *
    * Available publicly. Region is resolved authoritatively from:
-   * 1. Authenticated user profile country code (if logged in and country is set).
-   * 2. Public client IP address via IPinfo Lite (if unauthenticated or user country is null).
-   * 3. System default fallback ('IN').
-   * An explicit query param `countryCode` may also be supplied (e.g. from currency switcher).
+   * 1. Explicit `countryCode` query override (when provided).
+   * 2. Authenticated user profile country code (when logged in and set).
+   * 3. Public client IP address via IPinfo Lite.
+   * 4. System default fallback (`DEFAULT_COUNTRY_CODE`, defaults to `'IN'`).
    *
    * @param query - Optional query parameters containing ISO 3166-1 alpha-2 country code.
    * @param userId - Optional authenticated user ID resolved from Bearer token.
@@ -105,7 +105,7 @@ export class SubscriptionsController extends BaseController {
    * Useful for fetching detailed plan information before presenting
    * purchase options to the user.
    *
-   * @param id - UUID of the subscription plan.
+   * @param id - ULID of the subscription plan.
    * @returns The requested subscription plan.
    * @throws {SubscriptionPlanNotFoundException} When no plan exists with the given id.
    */

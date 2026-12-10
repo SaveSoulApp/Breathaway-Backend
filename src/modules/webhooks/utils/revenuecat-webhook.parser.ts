@@ -97,12 +97,12 @@ function collectCandidateUserIds(
 /**
  * Normalises a RevenueCat webhook delivery into a `ParsedPurchaseEvent`.
  *
- * Reads the body defensively rather than trusting a validated DTO. The route
- * cannot run the application's strict validation pipe — it rejects unrecognised
- * properties, and RevenueCat adds them over time — so field extraction is the
- * only place the payload's shape is actually checked. A body that carries no
- * usable event is classified UNKNOWN and ignored, never thrown on: an exception
- * here would become a retried delivery for a payload that will never improve.
+ * Reads the body defensively rather than trusting a validated DTO. The controller route
+ * validates the payload loosely (`whitelist: false`, `forbidNonWhitelisted: false`) so new
+ * RevenueCat properties never trigger 400 Bad Request; field extraction here is therefore the
+ * authoritative structural check. A body carrying no usable event is classified UNKNOWN and
+ * ignored, never thrown on: an exception here would become a retried delivery for a payload
+ * that will never improve.
  *
  * @param payload - The raw webhook body.
  * @returns The provider-neutral event for handler dispatch.

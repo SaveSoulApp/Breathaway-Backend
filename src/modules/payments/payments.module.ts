@@ -32,6 +32,8 @@ import { PaymentsService } from './payments.service';
  * - `PaymentsService`: exported so `WebhooksModule` can call `fulfil()` from the
  *   Razorpay/Cashfree webhook handlers without duplicating the fulfillment logic.
  * - `PaymentRoutesService`: exported for administrative operations (`AdminModule`) and tests.
+ * - `PaymentsReconciliationService`: exported for `MaintenanceModule` Cloud Scheduler jobs.
+ * - `CashfreeGateway` & `RazorpayGateway`: exported for gateway verification and webhook/admin consumers.
  */
 @Module({
   imports: [

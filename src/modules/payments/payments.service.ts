@@ -169,8 +169,8 @@ export class PaymentsService extends BaseService {
     // 4. Resolve user contact info for prefill (best-effort — never blocks the order).
     const userContact = await this.resolveUserContact(userId, dto.contact);
 
-    // 5. Create a placeholder PaymentOrder ULID to use as the gateway receipt.
-    //    We insert it after the gateway responds, using the returned gatewayOrderId.
+    // 5. Generate a unique receipt reference for the gateway order;
+    //    we insert the PaymentOrder row after the gateway responds with gatewayOrderId.
     const receipt = this.generateReceipt();
 
     // 6. Call the gateway.
@@ -408,7 +408,8 @@ export class PaymentsService extends BaseService {
   }
 
   /**
-   * Verifies the Razorpay checkout signature and fulfils the order if valid.
+   * Verifies the client-side payment proof/signature via the order's gateway adapter and
+   * fulfils the order if valid.
    *
    * This is the **client-side shortcut** — it saves waiting for the webhook
    * in the happy path. The webhook remains the authoritative source of truth,
@@ -418,8 +419,8 @@ export class PaymentsService extends BaseService {
    * Idempotent: if the order is already PAID (webhook arrived first),
    * returns the existing `creditsGranted` without re-granting.
    *
-   * @throws {UnauthorizedException} When the signature does not match.
-   * @throws {OrderNotFoundException}  When the order doesn't exist or isn't owned by the user.
+   * @throws {UnauthorizedException} When the gateway signature or verification check fails.
+   * @throws {OrderNotFoundException} When the order doesn't exist or isn't owned by the user.
    */
   async verifyPayment(
     userId: string,
@@ -535,7 +536,7 @@ export class PaymentsService extends BaseService {
   /**
    * Atomically marks the order PAID, writes the Transaction, and grants credits.
    *
-   * Called both from `verifyPayment` (client-side shortcut) and from
+   * Called from `verifyPayment` (client-side shortcut), payment webhook handlers, and
    * `PaymentsReconciliationService` (cron-based recovery).
    *
    * Idempotency: a duplicate `(gateway, gatewayTransactionId)` on `Transaction`
@@ -721,6 +722,15 @@ export class PaymentsService extends BaseService {
     return plan;
   }
 
+  /**
+   * Loads localized pricing for `planId` matching `countryCode`, falling back to
+   * `DEFAULT_COUNTRY_CODE` (`IN`) if no regional entry exists.
+   *
+   * @param planId - ULID of the subscription/credit plan.
+   * @param countryCode - Caller ISO 3166-1 alpha-2 country code.
+   * @returns Latest regional `SubscriptionPlanPrice` projection for checkout calculation.
+   * @throws {SubscriptionPlanPriceNotFoundException} When neither target nor default country pricing exists.
+   */
   private async loadPlanPrice(planId: string, countryCode: string) {
     const normalizedCountryCode = countryCode.toUpperCase();
     const defaultCountryCode = (
@@ -767,6 +777,15 @@ export class PaymentsService extends BaseService {
     return price;
   }
 
+  /**
+   * Selects the highest-priority enabled `PaymentGatewayRoute` matching `countryCode` and
+   * amount thresholds, falling back to `DEFAULT_COUNTRY_CODE` (`IN`) routes when unconfigured.
+   *
+   * @param countryCode - Resolved buyer ISO 3166-1 alpha-2 country code.
+   * @param amount - Payable amount used to match route `minAmount` / `maxAmount` bounds.
+   * @returns Selected gateway route configuration.
+   * @throws {GatewayNotAvailableException} When no eligible enabled route exists.
+   */
   private async selectGateway(countryCode: string, amount: number) {
     const normalizedCountryCode = countryCode.toUpperCase();
     const defaultCountryCode = (

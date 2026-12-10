@@ -42,7 +42,9 @@ export class PubSubPublisherService
    * the attributes map.
    *
    * The `eventType` attribute is mandatory because the ingestion controller
-   * uses it to route messages to the correct @PubSubListener handler.
+   * Uses it to route messages to the correct `@PubSubListener` handler and automatically
+   * propagates active CLS `requestId` (as `originRequestId`) and `traceContext` attributes
+   * across the async queue boundary.
    *
    * @param topicName - GCP Pub/Sub topic name (not the full resource path).
    * @param eventType - Application-level event discriminator (e.g., `'meta.webhook.received'`).

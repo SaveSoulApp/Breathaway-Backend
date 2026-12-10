@@ -96,10 +96,10 @@ export class GoogleSubscriptionService extends BaseService {
    * their API using the purchase token to get current state, price, and expiration.
    *
    * @param packageName - The Android package identifier (e.g., com.example.app).
-   * @param subscriptionId - The Google Play product ID.
+   * @param subscriptionId - Google Play product ID retained for structured log context (unused in the `subscriptionsv2` URL).
    * @param purchaseToken - The unique token identifying the purchase.
    * @returns The full purchase state and details.
-   * @throws {Error} When the Google API request fails (e.g., invalid token).
+   * @throws {InvalidGooglePurchaseException} When the Google Play Developer API request fails (e.g., invalid token).
    */
   async verifyPurchase(
     packageName: string,

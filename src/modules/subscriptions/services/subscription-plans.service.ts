@@ -42,6 +42,10 @@ const PLAN_PRICE_SELECT = {
   updatedAt: true,
 } as const;
 
+/**
+ * Evaluates whether a plan's promotional discount window is currently active and
+ * derives `effectivePrice`, `discountPercentage`, and `savingsAmount` for API responses.
+ */
 function formatPriceForDisplay(
   price: {
     id: string;
@@ -115,6 +119,10 @@ export class SubscriptionPlansService extends BaseService {
     super(logger);
   }
 
+  /**
+   * Resolves the acting admin identity for temporal price audit trails: prefers an explicit
+   * non-`system` user ID, falls back to CLS `adminEmail` set by `AdminOidcAuthGuard`, then `'system'`.
+   */
   private resolveActorUserId(providedUserId?: string): string {
     if (providedUserId && providedUserId !== 'system') {
       return providedUserId;
@@ -262,7 +270,7 @@ export class SubscriptionPlansService extends BaseService {
   }
 
   /**
-   * Fetches a single subscription plan by its internal UUID.
+   * Fetches a single subscription plan by its internal ULID.
    */
   async getPlanById(id: string) {
     const plan = await this.prisma.subscriptionPlan.findUnique({
@@ -539,8 +547,8 @@ export class SubscriptionPlansService extends BaseService {
   }
 
   /**
-   * Attaches a new localized price to an existing subscription plan and establishes
-   * its initial temporal audit record.
+   * Attaches a new localized price to an existing subscription plan and opens
+   * its initial SCD Type 2 temporal history interval (`effectiveFrom = now`, `effectiveTo = null`).
    */
   async addPlanPrice(
     planId: string,
@@ -652,8 +660,8 @@ export class SubscriptionPlansService extends BaseService {
   }
 
   /**
-   * Modifies an existing localized price configuration (e.g. Base Price hike or promotional discount),
-   * closing the previous temporal interval and establishing a new audit trail record.
+   * Modifies an existing localized price configuration (e.g. base price update or promo window),
+   * closing the active SCD Type 2 interval (`effectiveTo = now`) and opening a new interval atomically.
    */
   async updatePlanPrice(
     planId: string,
@@ -844,7 +852,8 @@ export class SubscriptionPlansService extends BaseService {
   }
 
   /**
-   * Detaches a localized price from a subscription plan and closes its active audit interval.
+   * Detaches a localized price from a subscription plan and closes its active
+   * SCD Type 2 temporal history interval (`effectiveTo = now`).
    */
   async removePlanPrice(
     planId: string,
@@ -928,7 +937,7 @@ export class SubscriptionPlansService extends BaseService {
   }
 
   /**
-   * Queries temporal price history across any date range or for a specific point in time.
+   * Queries SCD Type 2 temporal price history across a date range or for a specific point in time.
    */
   async getPriceHistory(planId: string, query: QueryPriceHistoryRequestDto) {
     await this.getPlanById(planId);

@@ -31,6 +31,11 @@ import { CashfreePaymentHandler } from './handlers/cashfree-payment.handler';
 import { RazorpayPaymentHandler } from './handlers/razorpay-payment.handler';
 import { WebhooksService } from './webhooks.service';
 
+/**
+ * Handles unauthenticated provider webhook callbacks from Meta (Instagram/WhatsApp),
+ * Razorpay, Cashfree, and RevenueCat, delegating cryptographic verification to per-route guards
+ * and skipping JWT/client-identity/throttling guards.
+ */
 @ApiTags('Webhooks')
 @Controller({
   path: 'webhooks',

@@ -9,6 +9,11 @@ import { PubSubPublisherService } from '@modules/pubsub/pubsub-publisher.service
 import { ParsedInstagramMessage } from '../interfaces/meta-webhook-result.interface';
 import { WebhookMessageHandler } from './webhook-handler.interface';
 
+/**
+ * High-priority Meta webhook message handler that extracts explicit `"verify: <otp>"` or
+ * natural-language 3-word kebab-case verification phrases and publishes `INSTAGRAM_OTP_RECEIVED`
+ * events to Cloud Pub/Sub for asynchronous identity verification.
+ */
 @Injectable()
 export class OtpVerificationHandler
   extends BaseHandler
