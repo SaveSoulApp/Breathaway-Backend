@@ -68,12 +68,11 @@ export class InstagramController extends BaseController {
   }
 
   /**
-   * Refreshes the system-level Instagram access token sourced from environment
+   * Manually refreshes the system-level Instagram access token sourced from environment
    * configuration and persists the updated token to GCP Secret Manager.
    *
-   * Unlike `refresh`, this endpoint reads the token from `INSTAGRAM_ACCESS_TOKEN`
-   * config — no caller-supplied value is required. Use this for scheduled
-   * token-rotation tasks.
+   * @deprecated Scheduled token rotation is disabled because the unified Facebook/Instagram
+   *   System User token no longer expires. Retained only for manual administrative recovery.
    *
    * @returns The Graph API refresh response including the new token and expiry.
    * @throws {MissingInstagramConfigException} When `INSTAGRAM_ACCESS_TOKEN` is absent

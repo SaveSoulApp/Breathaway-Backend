@@ -27,9 +27,8 @@ import { OneTimePasswordsService } from './one-time-passwords.service';
  * Handles HTTP operations for the /one-time-passwords resource.
  *
  * All endpoints require a valid JWT — OTPs are bound to the authenticated
- * user's ID and are used to generate short-lived, single-use tokens for
- * cross-device identity bridging (e.g., a web client passing a session token
- * to a mobile app).
+ * user's ID and are used to generate short-lived, single-use slug tokens wrapped
+ * in natural-language messages for out-of-band Instagram DM identity verification.
  */
 export class OneTimePasswordsController extends BaseController {
   constructor(
@@ -47,7 +46,7 @@ export class OneTimePasswordsController extends BaseController {
    * configured `OTP_RATE_LIMIT_TTL` interval. The plain-text OTP is returned
    * once and never stored — only its hash is persisted in Redis.
    *
-   * @returns The generated OTP string and its TTL in seconds.
+   * @returns The generated OTP string, natural-language DM message, and TTL in seconds.
    * @throws {OtpRateLimitExceededException} When the user has already generated an OTP
    *   within the active rate-limit window.
    */

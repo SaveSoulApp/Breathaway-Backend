@@ -58,10 +58,16 @@ export class IdentityWorkflowsService extends BaseService {
    * Processes an Instagram OTP received via DM to verify and claim the sender's
    * Instagram identity on behalf of the BreathAway user who initiated the flow.
    *
-   * Sequence: verifies and consumes the OTP → resolves the Instagram sender to a
-   * social identity record → claims or creates a canonical Identity → fires a
-   * push notification to confirm linkage. Notification failures are swallowed so
-   * they do not invalidate the successful claim.
+   * Sequence:
+   * 1. Resolves the Instagram sender via `SocialidentitiesService.verifyInstagramIdentity`.
+   * 2. Verifies and consumes the OTP via `OneTimePasswordsService.verifyAndConsumeOtp`.
+   * 3. Validates the sender handle against Redis `getPendingInstagramHandle(userId)` (sending
+   *    a mismatch DM + push notification and aborting if they differ).
+   * 4. Claims or creates the canonical `Identity` (catching `IdentityAlreadyClaimedException`
+   *    to notify the user via conflict DM + push).
+   * 5. Sends an automated confirmation DM via `InstagramService.sendDirectMessage` and fires
+   *    a verification push notification (notification/DM failures are logged and swallowed so
+   *    they do not invalidate a completed identity claim).
    *
    * @param data - Event payload containing the extracted OTP, Instagram sender ID,
    *               and the message timestamp.

@@ -73,7 +73,7 @@ export class IdentitiesService extends BaseService {
    * By keeping unverified Instagram handles in Redis rather than PostgreSQL, we prevent
    * squatting or locking the handle to a user who may have mistyped it or abandoned the flow.
    *
-   * @param userId - UUID of the user attempting verification.
+   * @param userId - ULID of the user attempting verification.
    * @param handle - Plaintext Instagram handle entered by the user.
    */
   async setPendingInstagramHandle(
@@ -92,7 +92,7 @@ export class IdentitiesService extends BaseService {
   /**
    * Retrieves the pending unverified Instagram handle stored in Redis for the given user, if any.
    *
-   * @param userId - UUID of the user.
+   * @param userId - ULID of the user.
    * @returns The raw pending Instagram handle string, or null if expired or not set.
    */
   async getPendingInstagramHandle(userId: string): Promise<string | null> {
@@ -103,7 +103,7 @@ export class IdentitiesService extends BaseService {
   /**
    * Clears the ephemeral pending Instagram handle from Redis upon successful verification or deletion.
    *
-   * @param userId - UUID of the user.
+   * @param userId - ULID of the user.
    */
   async clearPendingInstagramHandle(userId: string): Promise<void> {
     const key = this.getPendingInstagramRedisKey(userId);
@@ -154,15 +154,21 @@ export class IdentitiesService extends BaseService {
   /**
    * Registers a new identity for a user, or claims an existing unowned record.
    *
-   * If an active identity of the same type already exists with a matching `publicValueHash`
-   * or `platformIdHash` and has no owner (`userId = null`), the service claims that record
-   * by setting the user ID rather than inserting a duplicate row. Owned duplicates are
-   * rejected with a `ConflictException`. Emits an `IDENTITY_CREATED` audit log on success.
+   * For `IdentityType.INSTAGRAM`, avoids creating an unverified DB row (preventing handle
+   * squatting and pre-verification ownership enumeration): validates that the caller does not
+   * already hold a verified Instagram identity, stores the pending handle in Redis, and
+   * returns a synthetic `pending_${userId}_instagram` payload until DM OTP verification completes.
    *
-   * @param userId - UUID of the authenticated user claiming ownership.
+   * For other identity types, if an identity of the same type matches `publicValueHash` or
+   * `platformIdHash` and is not actively owned, claims it rather than inserting a duplicate;
+   * actively owned duplicates are rejected with `IdentityAlreadyExistsException`.
+   *
+   * @param userId - ULID of the authenticated user claiming ownership.
    * @param dto    - Identity type, raw public value, and optional platform ID.
-   * @returns The created or claimed identity in masked form (no plaintext values).
-   * @throws {ConflictException} When an active identity with the same type and value or
+   * @returns The created, claimed, or pending identity in masked form (no plaintext values).
+   * @throws {IdentityAlreadyVerifiedException} When adding an Instagram handle while the user
+   *   already has a verified Instagram identity.
+   * @throws {IdentityAlreadyExistsException} When an active identity with the same type and value or
    *   platform ID is already owned by another user.
    */
   async create(userId: string, dto: CreateIdentityRequestDto) {
@@ -314,7 +320,7 @@ export class IdentitiesService extends BaseService {
    *
    * Returns masked representations only — no decryption is performed.
    *
-   * @param userId - UUID of the user whose identities to list.
+   * @param userId - ULID of the user whose identities to list.
    * @returns Array of masked identity objects, newest first.
    */
   async findAllByUser(userId: string) {
@@ -347,7 +353,7 @@ export class IdentitiesService extends BaseService {
    * crypto service — cost scales linearly with the number of identities. Avoid calling
    * this in tight loops or background jobs that process many users.
    *
-   * @param userId - UUID of the user whose complete identities to list.
+   * @param userId - ULID of the user whose complete identities to list.
    * @returns Array of complete identity objects including decrypted `publicValue` and `platformId`.
    */
   async findAllCompleteByUser(userId: string) {
@@ -420,10 +426,10 @@ export class IdentitiesService extends BaseService {
   /**
    * Retrieves a single identity by ID in masked form, enforcing ownership.
    *
-   * @param id     - UUID of the identity.
-   * @param userId - UUID of the user who must own it.
+   * @param id     - ULID of the identity.
+   * @param userId - ULID of the user who must own it.
    * @returns Masked identity record.
-   * @throws {NotFoundException} When no non-deleted identity with the given ID exists for this user.
+   * @throws {IdentityNotFoundException} When no non-deleted identity with the given ID exists for this user.
    */
   async findOne(id: string, userId: string) {
     const identity = await this.findOwnedOrFail(id, userId);
@@ -435,10 +441,10 @@ export class IdentitiesService extends BaseService {
    *
    * Performs live decryption; values are not cached on the service layer.
    *
-   * @param id     - UUID of the identity.
-   * @param userId - UUID of the user who must own it.
+   * @param id     - ULID of the identity.
+   * @param userId - ULID of the user who must own it.
    * @returns Complete identity record with decrypted values.
-   * @throws {NotFoundException} When no non-deleted identity with the given ID exists for this user.
+   * @throws {IdentityNotFoundException} When no non-deleted identity with the given ID exists for this user.
    */
   async findOneComplete(id: string, userId: string) {
     const identity = await this.findOwnedOrFail(id, userId);
@@ -481,15 +487,18 @@ export class IdentitiesService extends BaseService {
    * If neither field is provided the existing record is returned unchanged without a DB write.
    * Before writing, duplicate detection checks all other active identities of the same type.
    * Changing `publicValue` does NOT automatically reset `isVerified` here — the caller is
-   * responsible for triggering re-verification if required by product policy.
+   * responsible for triggering re-verification if required by product policy. If another
+   * non-actively-owned duplicate matches the new hash, that duplicate is soft-deleted,
+   * unbound (`userId = null`), and hash-mangled (`SHA-256(hash || duplicate.id)`) inside
+   * the transaction to release composite unique constraints.
    *
-   * @param id     - UUID of the identity to update.
-   * @param userId - UUID of the user who must own it.
+   * @param id     - ULID of the identity to update.
+   * @param userId - ULID of the user who must own it.
    * @param dto    - Fields to update; at least one of `publicValue` or `platformId` must be set
    *                 for any write to occur.
    * @returns The updated identity in masked form.
-   * @throws {NotFoundException} When no non-deleted identity with the given ID exists for this user.
-   * @throws {ConflictException} When another active identity of the same type already holds the
+   * @throws {IdentityNotFoundException} When no non-deleted identity with the given ID exists for this user.
+   * @throws {IdentityAlreadyExistsException} When another active identity of the same type already holds the
    *   supplied value or platform ID.
    */
   async update(id: string, userId: string, dto: UpdateIdentityRequestDto) {
@@ -615,8 +624,8 @@ export class IdentitiesService extends BaseService {
    * while preserving historical likes and audit trails. Resetting verification ensures
    * any future claimant must independently re-verify ownership.
    *
-   * @param id     - UUID of the identity to delete.
-   * @param userId - UUID of the user who must own it.
+   * @param id     - ULID of the identity to delete.
+   * @param userId - ULID of the user who must own it.
    * @throws {NotFoundException} When no non-deleted identity with the given ID exists for this user.
    */
   async delete(id: string, userId: string) {
@@ -667,7 +676,7 @@ export class IdentitiesService extends BaseService {
    * @param type        - Category of the identity (e.g. `INSTAGRAM`, `PHONE`).
    * @param publicValue - Plaintext value returned by the OAuth provider.
    * @param platformId  - Provider-issued numeric ID (stable across handle changes).
-   * @param userId      - UUID of the user claiming the identity.
+   * @param userId      - ULID of the user claiming the identity.
    * @returns The claimed or created identity in masked form.
    * @throws {ConflictException} When the identity already belongs to a different user.
    */
@@ -763,7 +772,7 @@ export class IdentitiesService extends BaseService {
    * ciphertext to return the original value. Useful for clients that know the contact
    * value (e.g. from a local contacts scan) but need the internal identity ID.
    *
-   * @param userId - UUID of the user who must own the identity.
+   * @param userId - ULID of the user who must own the identity.
    * @param dto    - Identity type and raw public value to look up.
    * @returns The complete identity record with decrypted `publicValue` and `platformId`.
    * @throws {NotFoundException} When no identity matching the type + value exists for this user.
@@ -846,7 +855,7 @@ export class IdentitiesService extends BaseService {
    * Called by the LikesService to attach the decrypted identity value to like responses
    * without going through the full identity ownership check (likes already enforce scope).
    *
-   * @param identityId - UUID of the identity to decrypt.
+   * @param identityId - ULID of the identity to decrypt.
    * @returns The decrypted plaintext public value string.
    * @throws {NotFoundException} When no identity with the given ID exists in the database.
    */
@@ -887,11 +896,11 @@ export class IdentitiesService extends BaseService {
    * Fetches an identity by ID, scoped to the given user, and throws if not found.
    *
    * Centralises the ownership + existence check used by `findOne`, `findOneComplete`,
-   * `update`, `delete`, and `verify` to avoid repeating the same Prisma query.
+   * `update`, and `delete` to avoid repeating the same Prisma query.
    *
-   * @param id     - UUID of the identity.
-   * @param userId - UUID of the user who must own it.
-   * @throws {NotFoundException} When no non-deleted identity with the given ID exists for this user.
+   * @param id     - ULID of the identity.
+   * @param userId - ULID of the user who must own it.
+   * @throws {IdentityNotFoundException} When no non-deleted identity with the given ID exists for this user.
    */
   private async findOwnedOrFail(id: string, userId: string) {
     const identity = await this.prisma.identity.findFirst({
@@ -918,7 +927,7 @@ export class IdentitiesService extends BaseService {
    * Only verified identities are consulted to avoid sourcing a bad prefix from an
    * unconfirmed entry.
    *
-   * @param userId - UUID of the authenticated user sending the like.
+   * @param userId - ULID of the authenticated user sending the like.
    * @returns The country code including the leading `+` (e.g. `"+91"`), or `null`
    *   when the user has no verified PHONE identity.
    */
@@ -974,7 +983,7 @@ export class IdentitiesService extends BaseService {
    * Used for checkout prefill (e.g. Razorpay/Cashfree) so that the customer does
    * not need to manually enter their phone number on the payment gateway screen.
    *
-   * @param userId - UUID of the user.
+   * @param userId - ULID of the user.
    * @returns The fully formatted E.164 phone string (e.g. `"+919876543210"`),
    *   or `null` when the user has no verified PHONE identity or parsing fails.
    */

@@ -75,7 +75,7 @@ export class JwtAuthCacheService {
    * Constructs the Redis set key for an active user session.
    * Key shape: user:active:<userId>
    *
-   * @param userId - The user UUID.
+   * @param userId - The user ULID.
    * @returns Formatted Redis key string.
    */
   getCacheKey(userId: string): string {
@@ -85,7 +85,7 @@ export class JwtAuthCacheService {
   /**
    * Checks whether the user's active status is cached in Redis using O(1) set membership.
    *
-   * @param userId - The user UUID.
+   * @param userId - The user ULID.
    * @param jti - Optional JWT ID claim.
    * @returns True on cache hit, false on cache miss or when Redis is disabled/unavailable.
    */
@@ -146,7 +146,7 @@ export class JwtAuthCacheService {
    * Uses an atomic Redis pipeline to guarantee that key addition and TTL setting happen simultaneously.
    * Appends to existing active sessions (multi-device support) without overwriting.
    *
-   * @param userId - The user UUID.
+   * @param userId - The user ULID.
    * @param jti - Optional JWT ID claim.
    */
   async setUserActive(userId: string, jti?: string): Promise<void> {
@@ -210,7 +210,7 @@ export class JwtAuthCacheService {
    *   with a bounded TTL (REVOKED_TOKEN_TTL_SECONDS) to prevent post-signout token reuse, keeping other devices intact.
    * - If jti is omitted: deletes the single user key (DEL), instantaneously invalidating all sessions across all devices.
    *
-   * @param userId - The user UUID.
+   * @param userId - The user ULID.
    * @param jti - Optional specific JWT ID to revoke.
    */
   async revokeUser(userId: string, jti?: string): Promise<void> {

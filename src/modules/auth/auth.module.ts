@@ -23,6 +23,10 @@ import { JwtStrategy } from './strategies/jwt.strategy';
  *   - JwtAuthModule: Registers the asymmetric/symmetric token generation configurations.
  *   - IdentityCryptoModule: Provides hashing and encryption methods for storing privacy-safe credentials.
  *   - LegalModule: Handles legal document compliance validation and consent recording during signup.
+ *
+ * Exports:
+ *   - AuthService: Exposes developer login (`devLogin`) and auth lifecycle helpers to AdminModule.
+ *   - JwtAuthCacheService: Exposes Redis active-session cache revocation to AdminModule and SessionsModule.
  */
 @Module({
   imports: [
