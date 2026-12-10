@@ -55,7 +55,7 @@ export class NotificationsAdminController extends BaseController {
   @ApiOperation({
     summary: 'Dispatch multi-channel notifications (Admin)',
     description:
-      'Queues multi-channel notifications (Push, Email, SMS) for specified users via Pub/Sub. Requires HTTP Basic Auth with admin credentials.',
+      'Queues multi-channel notifications (Push, Email, In-App, WhatsApp) for specified users via Pub/Sub. Requires Google OIDC Bearer authentication (`AdminOidcAuthGuard`).',
   })
   @ApiResponse({
     status: HttpStatus.ACCEPTED,
@@ -64,7 +64,7 @@ export class NotificationsAdminController extends BaseController {
   })
   @ApiResponse({
     status: HttpStatus.UNAUTHORIZED,
-    description: 'Invalid or missing admin Basic Auth credentials.',
+    description: 'Invalid or missing admin Google OIDC Bearer credentials.',
   })
   async send(
     @Body() dto: SendNotificationRequestDto,

@@ -14,12 +14,12 @@ This document serves as the authoritative architectural record and operational g
 
 > [!IMPORTANT]
 > **Golden Rule**: **Never change `app.set('trust proxy', true)` to `1` in this codebase.**
-> 
+>
 > Generic security checklists frequently recommend `trust proxy: 1` under the naive assumption that Cloud Run is a single-hop proxy. In BreathAway's production infrastructure, web and mobile clients connect through intermediate edge networks (Vercel Next.js edge rewrites, Cloudflare WAF/CDN, and Google Cloud External HTTPS Load Balancers).
-> 
+>
 > Setting `trust proxy: 1` forces Express to trust only the immediate internal Google Front End (GFE) hop. It treats the intermediate edge proxy (Vercel or Cloudflare) as the "client", causing all users across the world to share the same proxy IP. This corrupts `UserSession.ipAddress`, triggers false-positive fraud blocks in payment gateways (Cashfree & Razorpay), breaks SSL protocol detection, and causes rate limiters to throttle all users under a single shared bucket.
-> 
-> Instead, BreathAway decouples Express reverse-proxy trust (`trust proxy: true`) from client IP resolution, enforcing a hardened, 5-layer deterministic extraction pipeline in [`extractClientIp()`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/utils/request.utils.ts).
+>
+> Instead, BreathAway decouples Express reverse-proxy trust (`trust proxy: true`) from client IP resolution, enforcing a hardened, 5-layer deterministic extraction pipeline in `extractClientIp()` (`src/common/utils/request.utils.ts`).
 
 ---
 
@@ -75,26 +75,33 @@ flowchart TD
 
 Generic audit scanners (e.g. SonarQube, basic OWASP checklists) routinely flag `app.set('trust proxy', true)` with the following theoretical argument:
 
-> *"If you set `trust proxy: true`, Express trusts the entire `X-Forwarded-For` chain. An attacker can send a forged `X-Forwarded-For: 1.2.3.4` header, and Express will set `req.ip` to `1.2.3.4`."*
+> _"If you set `trust proxy: true`, Express trusts the entire `X-Forwarded-For` chain. An attacker can send a forged `X-Forwarded-For: 1.2.3.4` header, and Express will set `req.ip` to `1.2.3.4`."_
 
 While that argument holds for an unconfigured Express app reading raw `req.ip` behind a single local Nginx reverse proxy, applying `trust proxy: 1` to a multi-hop Cloud Run deployment creates four catastrophic production failures:
 
 ### 1. `UserSession.ipAddress` Poisoning
+
 Express evaluates `trust proxy: n` from **right to left** (walking backwards from the TCP socket):
+
 - **Rightmost entry**: Appended by GFE (`Cloudflare Egress IP` or `Vercel Egress IP`).
 - **With `trust proxy: 1`**: Express strips exactly one hop (GFE) and stops. It declares the next IP to the left as the client IP.
 - **The Result**: The client IP resolves to Vercel's or Cloudflare's datacenter IP (`44.192.105.200`, `104.16.x.x`). Every active user session in the `UserSession` table records the same datacenter IP, permanently destroying audit trails, geolocation lookup, and security incident investigations.
 
 ### 2. Payment Gateway Fraud Rejection (Cashfree & Razorpay)
+
 Both Cashfree and Razorpay require the genuine customer IP address when initializing checkout orders (`customer_details.customer_ip`):
+
 - Payment gateway fraud models cross-reference the client IP against issuing bank location, BIN country, and device velocity.
 - If all orders originate from a shared hosting/proxy datacenter IP, gateway risk engines flag the merchant account for automated credential stuffing or card-testing attacks, declining legitimate payments.
 
 ### 3. Rate Limiting Denial of Service (Global 429 Lockout)
+
 The global rate limiter (`ThrottlerGuard` in `AppModule`) uses the client IP as its rate-tracking key. If `trust proxy: 1` collapses all incoming requests to Vercel's proxy IP, **all concurrent web users share the exact same rate limit bucket**. Within seconds of launch, the entire customer base receives `429 Too Many Requests`.
 
 ### 4. Express Protocol & Cookie Failures (`req.secure`)
+
 When `trust proxy: 1` is configured and traffic traverses two hops (e.g. `Client -> Cloudflare -> Cloud Run`), Express treats the request as insecure HTTP because the `X-Forwarded-Proto: https` header was set by an upstream hop beyond the 1-hop horizon. This causes:
+
 - Secure cookies (`SameSite=None; Secure`) to be rejected by modern browsers.
 - HTTPS redirection middleware to enter infinite redirect loops.
 
@@ -105,6 +112,7 @@ When `trust proxy: 1` is configured and traffic traverses two hops (e.g. `Client
 To achieve 100% resilience against both proxy collapse and header spoofing, BreathAway decouples Express container configuration from client IP extraction:
 
 1. **Express Layer (`src/config/security.config.ts`)**:
+
    ```typescript
    export function configureSecurity(app: NestExpressApplication): void {
      // Trust upstream reverse proxy hops (GCP Cloud Run edge and upstream proxies like Vercel/Cloudflare)
@@ -113,9 +121,10 @@ To achieve 100% resilience against both proxy collapse and header spoofing, Brea
      app.use(createSecurityMiddleware());
    }
    ```
+
    Enables Express to accurately recognize HTTPS, maintain full `req.ips` arrays, and handle multi-hop proxy forwarding.
 
-2. **Resolution Layer ([`src/common/utils/request.utils.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/utils/request.utils.ts))**:
+2. **Resolution Layer (`src/common/utils/request.utils.ts`)**:
    All internal services, guards, interceptors, and decorators call `extractClientIp(req)`:
 
 ```typescript
@@ -183,7 +192,8 @@ export function extractClientIp(req: {
 
 In GCP Cloud Run, internal Google infrastructure components (GFE proxies, VPC network interfaces, and container sidecars) often communicate via link-local (`169.254.x.x`) or private RFC 1918 subnets (`10.x.x.x`, `172.16-31.x.x`).
 
-[`isInternalOrLinkLocal()`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/utils/request.utils.ts#L10-L58) rigorously filters out:
+`isInternalOrLinkLocal()` (`src/common/utils/request.utils.ts#L10-L58`) rigorously filters out:
+
 - **Loopback**: `127.0.0.1`, `::1`, `localhost`
 - **Link-Local & Cloud Metadata**: `169.254.0.0/16` (GCP/AWS metadata and virtual bridge routers)
 - **RFC 1918 Private Ranges**: `10.0.0.0/8`, `192.168.0.0/16`, `172.16.0.0/12`
@@ -195,16 +205,16 @@ If a client sends an `X-Forwarded-For` chain containing internal proxy hops prep
 
 ## 🧪 Automated Verification Suite
 
-This architecture is verified by 12 dedicated unit tests in [`request.utils.spec.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/tests/utils/request.utils.spec.ts):
+This architecture is verified by 12 dedicated unit tests in `src/common/tests/utils/request.utils.spec.ts`:
 
-| Test Case | Scenario Tested | Verified Outcome |
-| :--- | :--- | :--- |
-| `CF-Connecting-IP priority` | Request contains `cf-connecting-ip`, `x-real-ip`, and `x-forwarded-for` | Selects `cf-connecting-ip` (Cloudflare edge authoritative) |
-| `X-Real-IP priority` | Request contains `x-real-ip` and multi-hop `x-forwarded-for` | Selects `x-real-ip` (Vercel edge authoritative) |
-| `Multi-hop Vercel to Cloud Run` | `x-forwarded-for: 49.43.243.125, 44.192.105.200` | Selects public client `49.43.243.125`, ignoring Vercel proxy `44.192.105.200` |
-| `Link-local GFE stripping` | `x-forwarded-for: 169.254.1.1, 49.43.243.125, 44.192.105.200` | Skips `169.254.1.1` GFE address, selects `49.43.243.125` |
-| `Local development fallback` | All IPs are internal (`127.0.0.1, 10.0.0.1`) | Falls back gracefully to first entry without error |
-| `Port number sanitization` | IPv4 (`49.43.243.125:443`) and IPv6 (`[2001:db8::1]:8080`) | Normalizes to clean IP strings (`49.43.243.125`, `2001:db8::1`) |
+| Test Case                       | Scenario Tested                                                         | Verified Outcome                                                              |
+| :------------------------------ | :---------------------------------------------------------------------- | :---------------------------------------------------------------------------- |
+| `CF-Connecting-IP priority`     | Request contains `cf-connecting-ip`, `x-real-ip`, and `x-forwarded-for` | Selects `cf-connecting-ip` (Cloudflare edge authoritative)                    |
+| `X-Real-IP priority`            | Request contains `x-real-ip` and multi-hop `x-forwarded-for`            | Selects `x-real-ip` (Vercel edge authoritative)                               |
+| `Multi-hop Vercel to Cloud Run` | `x-forwarded-for: 49.43.243.125, 44.192.105.200`                        | Selects public client `49.43.243.125`, ignoring Vercel proxy `44.192.105.200` |
+| `Link-local GFE stripping`      | `x-forwarded-for: 169.254.1.1, 49.43.243.125, 44.192.105.200`           | Skips `169.254.1.1` GFE address, selects `49.43.243.125`                      |
+| `Local development fallback`    | All IPs are internal (`127.0.0.1, 10.0.0.1`)                            | Falls back gracefully to first entry without error                            |
+| `Port number sanitization`      | IPv4 (`49.43.243.125:443`) and IPv6 (`[2001:db8::1]:8080`)              | Normalizes to clean IP strings (`49.43.243.125`, `2001:db8::1`)               |
 
 ---
 

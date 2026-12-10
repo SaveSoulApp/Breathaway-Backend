@@ -104,7 +104,7 @@ To ensure that the user claiming an Instagram handle is the exact person messagi
 
 ### 5. Identity Deletion & Ghost Lifecycle (Why We Never Hard-Delete)
 
-When an authenticated user deletes or unlinks an identity (`DELETE /api/v1/identities/:id`), the backend does **not** execute a physical database row deletion. Instead, [`IdentitiesService.delete()`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/identities/identities.service.ts) performs a soft-deletion and customer detachment:
+When an authenticated user deletes or unlinks an identity (`DELETE /api/v1/identities/:id`), the backend does **not** execute a physical database row deletion. Instead, `IdentitiesService.delete()` (`src/modules/identities/identities.service.ts`) performs a soft-deletion and customer detachment:
 
 ```typescript
 await this.prisma.identity.update({
@@ -197,7 +197,7 @@ When a user adds or links an identity that already exists in the unowned ghost s
 
 ### Email Verification Sub-Module (`EmailIdentitiesModule`)
 
-To prevent controller and service bloat on the root `Identities` domain, email-specific verification logic (in-house OTP generation, atomic Redis Lua rate limiting, cascading email failover via `FailoverEmailAdapter`, and verification) is encapsulated within a dedicated sub-module: [`src/modules/identities/email/`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/identities/email/).
+To prevent controller and service bloat on the root `Identities` domain, email-specific verification logic (in-house OTP generation, atomic Redis Lua rate limiting, cascading email failover via `FailoverEmailAdapter`, and verification) is encapsulated within a dedicated sub-module: `src/modules/identities/email/`.
 
 - **Route Prefix**: `/api/v1/identities/email`
 - **Key Capabilities**: Multi-email management without duplicate Firebase Auth records, atomic multi-tier rate limiting via Redis Lua scripting (user + email cooldowns & hourly caps), brute-force burning, constant-time hash comparison, and decoupled notification dispatch via `EMAIL_VERIFICATION_REQUESTED_EVENT`.

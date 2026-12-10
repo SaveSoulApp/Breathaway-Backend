@@ -37,7 +37,7 @@ pnpm run test:load:pipeline
 1. **Production Safety Guard (`assertSafeEnvironment`)**: Aborts immediately if `NODE_ENV=production`, `DEPLOYMENT_ENV=prod|production`, or `DATABASE_URL` / `DIRECT_URL` contains `prod` / `production` (unless `ALLOW_DANGEROUS_LOAD_TEST_ON_PRODUCTION=true` is explicitly exported).
 2. **Pool Sizing Advisory**: Warns if `LOAD_TEST_USERS > DB_POOL_MAX * 2` so connection pool contention does not skew benchmark results.
 3. **Deterministic Benchmark Accounts**: Creates (or re-credits) `N` users with synthetic phone numbers `+912222000001` .. `+912222<suffix>`, profiles (`LoadTest_User_<i>`), `100` admin credits, and KMS/HMAC-encrypted `Identity` records using `IdentityCryptoService`.
-4. **JWT & Header Manifest**: Mints 15-minute access tokens (`JWT_SECRET`, `JWT_AUDIENCE`, `JWT_ISSUER`), extracts valid `x-api-key`, `x-client-id`, `x-user-agent`, `x-device-id`, and `x-timezone` headers from `API_KEYS` / `CLIENT_IDS` (or `API_KEY` / `CLIENT_ID`), and writes [`test/load/.test-session.json`](../../test/load/.test-session.json).
+4. **JWT & Header Manifest**: Mints 15-minute access tokens (`JWT_SECRET`, `JWT_AUDIENCE`, `JWT_ISSUER`), extracts valid `x-api-key`, `x-client-id`, `x-user-agent`, `x-device-id`, and `x-timezone` headers from `API_KEYS` / `CLIENT_IDS` (or `API_KEY` / `CLIENT_ID`), and writes `test/load/.test-session.json`.
 
 ### Environment Variables & Usage
 

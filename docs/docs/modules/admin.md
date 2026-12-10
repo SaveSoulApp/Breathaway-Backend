@@ -22,7 +22,7 @@ All administrative routes are protected by **Google OpenID Connect (OIDC)** and 
 
 ## 🔐 Security Architecture: Google OIDC + GCP IAM
 
-Administrative routes are secured by [`AdminOidcAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/guards/admin-oidc-auth.guard.ts).
+Administrative routes are secured by `AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`).
 
 ```mermaid
 sequenceDiagram
@@ -117,7 +117,7 @@ For internal administrative operations, logging the plaintext email (`adminEmail
 - `adminSub`: Google's immutable user ID.
 - `adminEmailHash`: SHA-256 hash of the email.
 
-Any service extending [`BaseService`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/core/base/base.service.ts) automatically captures these CLS values when calling `this.emitAuditLog(...)`, ensuring all downstream Pub/Sub and BigQuery audit events carry the administrator's identity.
+Any service extending `BaseService` (`src/core/base/base.service.ts`) automatically captures these CLS values when calling `this.emitAuditLog(...)`, ensuring all downstream Pub/Sub and BigQuery audit events carry the administrator's identity.
 
 ---
 
@@ -245,21 +245,21 @@ For resetting staging and development environments cleanly between integration o
 
 ### Guards
 
-- **[`AdminOidcAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/guards/admin-oidc-auth.guard.ts)**: Primary guard enforcing Google OIDC verification and dynamic GCP IAM authorization.
-- **[`AdminBasicAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/guards/admin-basic-auth.guard.ts)**: Deprecated backward-compatible adapter extending `AdminOidcAuthGuard`.
+- **`AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`)**: Primary guard enforcing Google OIDC verification and dynamic GCP IAM authorization.
+- **`AdminBasicAuthGuard` (`src/modules/admin/guards/admin-basic-auth.guard.ts`)**: Deprecated backward-compatible adapter extending `AdminOidcAuthGuard`.
 
 ### Controllers Protected by Admin OIDC
 
-- **[`AdminController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/admin.controller.ts)**: User account deletion, manual credit adjustments, non-production developer authentication (`/api/v1/admin/dev-login`), and non-production database reset (`/api/v1/admin/database/truncate`).
-- **[`SubscriptionsAdminController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/subscriptions/subscriptions-admin.controller.ts)**: Subscription plan catalog, localized geo-pricing, promotional windows, and bi-temporal audit history catalog (`/api/v1/admin/subscriptions/*`). Enforces the `@CurrentAdminEmail()` decorator with CLS fallback for immutable audit attribution. See the comprehensive [Subscription Plans & Pricing Admin Guide](./subscription-plans-admin.md).
-- **[`PaymentRoutesAdminController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/payments/payment-routes-admin.controller.ts)**: Dynamic payment routing and circuit breaker switches (`/api/v1/admin/payments/routes/*`).
-- **[`SocialIdentitiesController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/social-identities/social-identities.controller.ts)**: Social identity verification (`/api/v1/social-identities/*`).
-- **[`TransactionsController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/transactions/transactions.controller.ts)**: Platform-wide ledger read surface (`/api/v1/admin/transactions/*`).
-- **[`InstagramController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/instagram/instagram.controller.ts)**: User/system Instagram token refresh (`/api/v1/instagram/*`).
-- **[`NotificationsAdminController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/notifications/notifications-admin.controller.ts)**: Multi-channel administrative dispatch (`/api/v1/notifications/send`).
-- **[`ReportsController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/reports/reports.controller.ts)**: Executive dashboard KPIs, demographics, financial metrics, and trends (`/api/v1/reports/*`).
-- **[`LegalController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/legal/legal.controller.ts)** (`POST /api/v1/legal/admin/versions`): Publishing new versioned legal documents.
+- **`AdminController` (`src/modules/admin/admin.controller.ts`)**: User account deletion, manual credit adjustments, non-production developer authentication (`/api/v1/admin/dev-login`), and non-production database reset (`/api/v1/admin/database/truncate`).
+- **`SubscriptionsAdminController` (`src/modules/admin/subscriptions/subscriptions-admin.controller.ts`)**: Subscription plan catalog, localized geo-pricing, promotional windows, and bi-temporal audit history catalog (`/api/v1/admin/subscriptions/*`). Enforces the `@CurrentAdminEmail()` decorator with CLS fallback for immutable audit attribution. See the comprehensive [Subscription Plans & Pricing Admin Guide](./subscription-plans-admin.md).
+- **`PaymentRoutesAdminController` (`src/modules/payments/payment-routes-admin.controller.ts`)**: Dynamic payment routing and circuit breaker switches (`/api/v1/admin/payments/routes/*`).
+- **`SocialIdentitiesController` (`src/modules/social-identities/social-identities.controller.ts`)**: Social identity verification (`/api/v1/social-identities/*`).
+- **`TransactionsController` (`src/modules/transactions/transactions.controller.ts`)**: Platform-wide ledger read surface (`/api/v1/admin/transactions/*`).
+- **`InstagramController` (`src/modules/instagram/instagram.controller.ts`)**: User/system Instagram token refresh (`/api/v1/instagram/*`).
+- **`NotificationsAdminController` (`src/modules/notifications/notifications-admin.controller.ts`)**: Multi-channel administrative dispatch (`/api/v1/notifications/send`).
+- **`ReportsController` (`src/modules/reports/reports.controller.ts`)**: Executive dashboard KPIs, demographics, financial metrics, and trends (`/api/v1/reports/*`).
+- **`LegalController` (`src/modules/legal/legal.controller.ts`)** (`POST /api/v1/legal/admin/versions`): Publishing new versioned legal documents.
 
 ### Services
 
-- **[`AdminService`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/admin.service.ts)**: Core administrative business logic (cascading soft-deletions, device deactivations).
+- **`AdminService` (`src/modules/admin/admin.service.ts`)**: Core administrative business logic (cascading soft-deletions, device deactivations).

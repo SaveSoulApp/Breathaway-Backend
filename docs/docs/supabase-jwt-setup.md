@@ -79,7 +79,7 @@ This is your **`SUPABASE_JWT_PRIVATE_KEY`**.
 
 ### Step 2: Convert the Private Key to Supabase JWK Format
 
-Supabase requires the public component of your key in **JWK (JSON Web Key)** format. Run the repository helper script [`scripts/utils/export-supabase-public-key.ts`](file:///scripts/utils/export-supabase-public-key.ts):
+Supabase requires the public component of your key in **JWK (JSON Web Key)** format. Run the repository helper script `scripts/utils/export-supabase-public-key.ts`:
 
 ```bash
 # If using local PEM file:
@@ -151,8 +151,8 @@ echo -n "postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.c
 
 Update `SUPABASE_JWT_KEY_ID` in deployment configs:
 
-- For Development: [`scripts/deploy/common.dev.sh`](file:///scripts/deploy/common.dev.sh)
-- For Production: [`scripts/deploy/common.prod.sh`](file:///scripts/deploy/common.prod.sh)
+- For Development: `scripts/deploy/common.dev.sh`
+- For Production: `scripts/deploy/common.prod.sh`
 
 ```bash
 export SUPABASE_JWT_KEY_ID='<your-copied-key-id-uuid>'
@@ -178,7 +178,7 @@ DATABASE_URL="postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supab
 Since this is a fresh Supabase project, execute the chat Realtime publication and RLS policies in the new project:
 
 1. Open the new Supabase Dashboard → **SQL Editor**.
-2. Run the contents of [`supabase/migrations/20261026133609_chat_realtime_setup.sql`](file:///supabase/migrations/20261026133609_chat_realtime_setup.sql):
+2. Run the contents of `supabase/migrations/20261026133609_chat_realtime_setup.sql`:
 
    ```sql
    -- 1. Ensure room-level encryption columns exist on ChatRoom (defensive check)
@@ -263,6 +263,6 @@ To verify your configuration:
 
 ## 📚 Related Documentation
 
-- [Supabase Realtime Architecture & Runbook](file:///docs/docs/architecture/supabase-realtime.md)
-- [GCP Secret Rotation Runbook](file:///docs/docs/secret-rotation.md)
-- [Troubleshooting Common Issues](file:///docs/docs/troubleshooting.md)
+- [Supabase Realtime Architecture & Runbook](/architecture/supabase-realtime)
+- [GCP Secret Rotation Runbook](/secret-rotation)
+- [Troubleshooting Common Issues](/troubleshooting)

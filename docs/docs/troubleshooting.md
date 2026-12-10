@@ -107,4 +107,4 @@ This page outlines common issues encountered during development and deployment o
    - Paste the output JWK JSON, save, and click **Rotate keys** to promote it to active.
    - Copy the active row's **Key ID** (`kid` UUID).
 4. Set `SUPABASE_JWT_KEY_ID` to this copied UUID in `.env` and `scripts/deploy/common.<env>.sh`.
-5. Consult the full guide in [Supabase Realtime Architecture](file:///docs/docs/architecture/supabase-realtime.md).
+5. Consult the full guide in [Supabase Realtime Architecture](/architecture/supabase-realtime).

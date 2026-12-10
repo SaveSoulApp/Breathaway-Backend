@@ -140,7 +140,7 @@ export class LikesController extends BaseController {
    * @returns A paginated envelope with likes and cursor metadata.
    */
   @Get()
-  @ApiOperation({ summary: 'Get authenticated user pending likes' })
+  @ApiOperation({ summary: 'Get authenticated user likes' })
   @ApiResponse({ status: HttpStatus.OK, type: PaginatedLikeResponseDto })
   @SerializeExpose(PaginatedLikeResponseDto)
   async findAll(

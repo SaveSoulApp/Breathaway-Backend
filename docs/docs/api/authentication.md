@@ -15,7 +15,7 @@ BreathAway APIs are secured using four distinct authentication layers depending 
 
 ## 📱 1. Client Identity Verification
 
-Enforced globally by [`ClientIdentityGuard`](file:///src/common/guards/client-identity.guard.ts) on all incoming client requests. It can be bypassed on specific routes (such as system webhooks or internal cloud tasks) by applying the `@SkipClientIdentity()` decorator.
+Enforced globally by `ClientIdentityGuard` (`src/common/guards/client-identity.guard.ts`) on all incoming client requests. It can be bypassed on specific routes (such as system webhooks or internal cloud tasks) by applying the `@SkipClientIdentity()` decorator.
 
 ### Required Ingress Request Headers
 
@@ -54,7 +54,7 @@ To prevent client impersonation and cross-platform key leakage, `API_KEYS` and `
 
 ### 🧭 Platform User-Agent Resolution Rules {#platform-user-agent-resolution-rules}
 
-User-Agent headers are resolved via [`UserAgentUtils.resolveCanonicalUserAgent`](file:///src/common/utils/user-agent.utils.ts), prioritizing `x-user-agent` for native mobile apps and standard `user-agent` for web browsers:
+User-Agent headers are resolved via `UserAgentUtils.resolveCanonicalUserAgent` (`src/common/utils/user-agent.utils.ts`), prioritizing `x-user-agent` for native mobile apps and standard `user-agent` for web browsers:
 
 | Platform      | Permitted User-Agent Formats                                                                                                                            | Version Gate (`MIN_APP_VERSION`)                      | App Name Gate (`APP_NAME`)            | Resolved Device Model / OS Metadata                                              |
 | :------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------ | :---------------------------------------------------- | :------------------------------------ | :------------------------------------------------------------------------------- |
@@ -368,8 +368,8 @@ In serverless Google Cloud Run deployments fronted by Google Cloud Load Balancin
 
 To enforce per-client rate isolation:
 
-1. **Express Reverse Proxy Trust**: Configured via `app.set('trust proxy', true)` in [`src/config/security.config.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/config/security.config.ts#L78). This enables Express to accurately detect HTTPS protocol state (`req.secure`) and preserve header forwarding across Cloud Run and intermediate CDN/WAF layers (Cloudflare, Vercel, GCLB).
-2. **Deterministic IP Resolution (`extractClientIp`)**: Defined in [`src/common/utils/request.utils.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/utils/request.utils.ts#L105-L155) and wired into `ThrottlerModule.forRootAsync` via `getTracker`:
+1. **Express Reverse Proxy Trust**: Configured via `app.set('trust proxy', true)` in `src/config/security.config.ts#L78`. This enables Express to accurately detect HTTPS protocol state (`req.secure`) and preserve header forwarding across Cloud Run and intermediate CDN/WAF layers (Cloudflare, Vercel, GCLB).
+2. **Deterministic IP Resolution (`extractClientIp`)**: Defined in `src/common/utils/request.utils.ts#L105-L155` and wired into `ThrottlerModule.forRootAsync` via `getTracker`:
    - Prioritizes authoritative edge headers (`CF-Connecting-IP`, `X-Real-IP`).
    - Filters out internal Google Front End (GFE) link-local (`169.254.x.x`) and RFC 1918 private proxy hops from `X-Forwarded-For`.
    - Resolves the genuine originating client IP without succumbing to the single-hop proxy collapse flaw of `trust proxy: 1`.
@@ -393,7 +393,7 @@ Rather than a single coarse window, BreathAway configures three concurrent time 
 
 #### Rate Limiting Bypass (`@SkipAllThrottles`)
 
-Infrastructure endpoints, health checks, cron triggers, Pub/Sub push workers, and server-to-server webhook ingests must never be throttled by user IP buckets. In `@nestjs/throttler` v5+, `@SkipThrottle()` defaults only to skipping `'default'`; to prevent multi-tier throttlers (`short`, `medium`, `long`) from intercepting server operations, BreathAway provides [`@SkipAllThrottles()`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/decorators/skip-all-throttles.decorator.ts):
+Infrastructure endpoints, health checks, cron triggers, Pub/Sub push workers, and server-to-server webhook ingests must never be throttled by user IP buckets. In `@nestjs/throttler` v5+, `@SkipThrottle()` defaults only to skipping `'default'`; to prevent multi-tier throttlers (`short`, `medium`, `long`) from intercepting server operations, BreathAway provides `@SkipAllThrottles()` (`src/common/decorators/skip-all-throttles.decorator.ts`):
 
 - `GET /health`, `GET /ready` (`HealthController`)
 - `POST /api/v1/internal/jobs/*` (`MaintenanceController`)
@@ -439,7 +439,7 @@ To allow users to view, manage, and terminate their login sessions across web an
 
 #### Current User Parameter Decorators
 
-Controllers handle authenticated request contexts using the parameter decorators defined in [`src/common/decorators/current-user.decorator.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/decorators/current-user.decorator.ts):
+Controllers handle authenticated request contexts using the parameter decorators defined in `src/common/decorators/current-user.decorator.ts`:
 
 ```typescript
 import {
@@ -467,7 +467,7 @@ async revokeOtherSessions(
 
 ## ☁️ 3. Internal GCP Service Authentication (OIDC)
 
-Internal endpoints that are triggered exclusively by Google Cloud services—specifically **Cloud Scheduler cron jobs** (`/api/v1/internal/jobs/*`) and **Cloud Pub/Sub push subscriptions** (`/api/v1/pubsub/ingest`)—are secured by [`GcpOidcAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/guards/gcp-oidc-auth.guard.ts).
+Internal endpoints that are triggered exclusively by Google Cloud services—specifically **Cloud Scheduler cron jobs** (`/api/v1/internal/jobs/*`) and **Cloud Pub/Sub push subscriptions** (`/api/v1/pubsub/ingest`)—are secured by `GcpOidcAuthGuard` (`src/common/guards/gcp-oidc-auth.guard.ts`).
 
 These routes apply `@SkipClientIdentity()` (since requests originate from Google infrastructure rather than mobile devices) and `@UseGuards(GcpOidcAuthGuard)`.
 
@@ -542,7 +542,7 @@ sequenceDiagram
 
 ## 🛠️ 4. Administrative & Developer Authentication (Google OIDC + GCP IAM)
 
-Administrative APIs (`/api/v1/admin/*` including developer bypass `/api/v1/admin/dev-login`, `/api/v1/notifications/*`, `/api/v1/reports/*`, `/api/v1/payments/routes/*`, `/api/v1/social-identities/*`, `/api/v1/transactions/*`, `/api/v1/instagram/*`) are secured by [`AdminOidcAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/guards/admin-oidc-auth.guard.ts).
+Administrative APIs (`/api/v1/admin/*` including developer bypass `/api/v1/admin/dev-login`, `/api/v1/notifications/*`, `/api/v1/reports/*`, `/api/v1/payments/routes/*`, `/api/v1/social-identities/*`, `/api/v1/transactions/*`, `/api/v1/instagram/*`) are secured by `AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`).
 
 This replaces legacy HTTP Basic Auth and shared static passwords with **Zero-Trust Google OpenID Connect (OIDC)**, delegating identity verification to Google and authorization to Google Cloud IAM.
 

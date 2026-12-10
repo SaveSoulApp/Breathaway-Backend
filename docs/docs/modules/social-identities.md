@@ -35,9 +35,9 @@ To protect against SSRF and Graph API path/query parameter injection, `instagram
 
 ### Controller
 
-- **[SocialIdentitiesController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/social-identities/social-identities.controller.ts)**: Handles social identity verification workflows for internal administrators, protected by `AdminOidcAuthGuard` (`@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
+- **`SocialIdentitiesController` (`src/modules/social-identities/social-identities.controller.ts`)**: Handles social identity verification workflows for internal administrators, protected by `AdminOidcAuthGuard` (`@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
   - Route Prefix: `/api/v1/social-identities`
 
 ### Service
 
-- **[SocialIdentitiesService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/social-identities/social-identities.service.ts)**: Saves and manages social profiles inside the `Identity` model database layer.
+- **`SocialIdentitiesService` (`src/modules/social-identities/social-identities.service.ts`)**: Saves and manages social profiles inside the `Identity` model database layer.

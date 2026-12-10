@@ -68,7 +68,7 @@ The `SessionsService` performs an $O(1)$ correlated join in memory:
 
 ### 3. User-Agent Parsing & Client Metadata
 
-The [`SessionMetadataParser`](file:///src/modules/sessions/utils/session-metadata.parser.ts) extracts clean, user-friendly device models and browser names from raw HTTP User-Agent strings across mobile, web, and API client environments:
+The `SessionMetadataParser` (`src/modules/sessions/utils/session-metadata.parser.ts`) extracts clean, user-friendly device models and browser names from raw HTTP User-Agent strings across mobile, web, and API client environments:
 
 | User-Agent Format                                              | Detected Platform | Device Model / Browser       |
 | :------------------------------------------------------------- | :---------------- | :--------------------------- |
@@ -114,7 +114,7 @@ This guarantees that push notifications are immediately halted to logged-out dev
 
 ## 🛠 Context Decorators
 
-The following parameter decorators in [`src/common/decorators/current-user.decorator.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/decorators/current-user.decorator.ts) extract authenticated session properties from `request.user`:
+The following parameter decorators in `src/common/decorators/current-user.decorator.ts` extract authenticated session properties from `request.user`:
 
 ```typescript
 import {
@@ -273,21 +273,21 @@ x-device-id: device-uuid-1
 
 ### Controller
 
-- **[`SessionsController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/sessions/sessions.controller.ts)**: Handles HTTP routing, Swagger documentation, and context parameter extraction.
+- **`SessionsController` (`src/modules/sessions/sessions.controller.ts`)**: Handles HTTP routing, Swagger documentation, and context parameter extraction.
 
 ### Service
 
-- **[`SessionsService`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/sessions/sessions.service.ts)**: Orchestrates active session fetching, device correlation, session termination, and audit log emissions.
+- **`SessionsService` (`src/modules/sessions/sessions.service.ts`)**: Orchestrates active session fetching, device correlation, session termination, and audit log emissions.
 
 ### Utilities & Parsers
 
-- **[`SessionMetadataParser`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/sessions/utils/session-metadata.parser.ts)**: Regular expression parser extracting platform, operating system, browser, and device model from User-Agent headers.
+- **`SessionMetadataParser` (`src/modules/sessions/utils/session-metadata.parser.ts`)**: Regular expression parser extracting platform, operating system, browser, and device model from User-Agent headers.
 
 ### Data Transfer Objects (DTOs)
 
-- **[`UserSessionsResponseDto`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/sessions/dto/response/user-sessions.response.dto.ts)**: Composite response container.
-- **[`SessionResponseDto`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/sessions/dto/response/session.response.dto.ts)**: Single session descriptor.
-- **[`SessionLocationDto`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/sessions/dto/response/session-location.response.dto.ts)**: Tentative geographic location descriptor (city, region, country, timezone, formatted label).
-- **[`SessionDeviceDto`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/sessions/dto/response/session-device.response.dto.ts)**: Correlated device information.
-- **[`AssociatedDeviceResponseDto`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/sessions/dto/response/associated-device.response.dto.ts)**: Registered push device descriptor.
-- **[`RevokeOtherSessionsResponseDto`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/sessions/dto/response/revoke-other-sessions.response.dto.ts)**: Revocation summary report.
+- **`UserSessionsResponseDto` (`src/modules/sessions/dto/response/user-sessions.response.dto.ts`)**: Composite response container.
+- **`SessionResponseDto` (`src/modules/sessions/dto/response/session.response.dto.ts`)**: Single session descriptor.
+- **`SessionLocationDto` (`src/modules/sessions/dto/response/session-location.response.dto.ts`)**: Tentative geographic location descriptor (city, region, country, timezone, formatted label).
+- **`SessionDeviceDto` (`src/modules/sessions/dto/response/session-device.response.dto.ts`)**: Correlated device information.
+- **`AssociatedDeviceResponseDto` (`src/modules/sessions/dto/response/associated-device.response.dto.ts`)**: Registered push device descriptor.
+- **`RevokeOtherSessionsResponseDto` (`src/modules/sessions/dto/response/revoke-other-sessions.response.dto.ts`)**: Revocation summary report.

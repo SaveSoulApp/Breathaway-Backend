@@ -39,14 +39,14 @@ The service provides programmatic messaging capabilities using Meta's Direct Mes
 
 ### Controller
 
-- **[InstagramController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/instagram/instagram.controller.ts)**: Exposes internal administrative endpoints for token refresh operations (`/api/v1/instagram/refresh-token` and `/api/v1/instagram/refresh-env-token`), protected by `AdminOidcAuthGuard` (`@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
+- **`InstagramController` (`src/modules/instagram/instagram.controller.ts`)**: Exposes internal administrative endpoints for token refresh operations (`/api/v1/instagram/refresh-token` and `/api/v1/instagram/refresh-env-token`), protected by `AdminOidcAuthGuard` (`@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
   - Route Prefix: `/api/v1/instagram`
 
 ### Service
 
-- **[InstagramService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/instagram/instagram.service.ts)**: Handles HTTP requests to the Instagram Graph API, exchanges authorization codes for access tokens, rotates credentials, and sends direct messages.
+- **`InstagramService` (`src/modules/instagram/instagram.service.ts`)**: Handles HTTP requests to the Instagram Graph API, exchanges authorization codes for access tokens, rotates credentials, and sends direct messages.
 
 ### DTOs
 
-- **[SendInstagramMessageRequestDto](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/instagram/dto/request/send-instagram-message.request.dto.ts)**: Validates outbound message payloads with `@IsNotEmpty()`, `@IsString()`, and `@MaxLength(1000)`.
-- **[SendInstagramMessageResponseDto](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/instagram/dto/response/send-instagram-message.response.dto.ts)**: Standardized response envelope containing `recipientId` and `messageId` returned by Meta.
+- **`SendInstagramMessageRequestDto` (`src/modules/instagram/dto/request/send-instagram-message.request.dto.ts`)**: Validates outbound message payloads with `@IsNotEmpty()`, `@IsString()`, and `@MaxLength(1000)`.
+- **`SendInstagramMessageResponseDto` (`src/modules/instagram/dto/response/send-instagram-message.response.dto.ts`)**: Standardized response envelope containing `recipientId` and `messageId` returned by Meta.

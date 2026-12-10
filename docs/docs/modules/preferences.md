@@ -50,12 +50,12 @@ When a user updates their preferences via `updatePreferences`, the service execu
 
 ### Controller
 
-- **[PreferencesController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/preferences/preferences.controller.ts)**: Exposes endpoints to retrieve and partially update user notification settings.
+- **`PreferencesController` (`src/modules/preferences/preferences.controller.ts`)**: Exposes endpoints to retrieve and partially update user notification settings.
   - Route Prefix: `/api/v1/preferences`
 
 ### Service
 
-- **[PreferencesService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/preferences/preferences.service.ts)**: Handles database reads, upsert updates to ensure a preference record is initialized if missing, and audit event logging.
+- **`PreferencesService` (`src/modules/preferences/preferences.service.ts`)**: Handles database reads, upsert updates to ensure a preference record is initialized if missing, and audit event logging.
 
 ---
 

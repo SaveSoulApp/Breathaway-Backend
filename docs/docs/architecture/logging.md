@@ -82,7 +82,7 @@ expect(contextualLogger.event).toHaveBeenCalledWith(
 
 ## HTTP Request Lifecycle & Noise Elimination
 
-Incoming HTTP traffic is monitored globally by [`LoggingInterceptor`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/core/logger/logging.interceptor.ts). To maintain production observability without degrading container throughput or inflating Cloud Logging ingestion costs, the interceptor adheres to two strict design principles:
+Incoming HTTP traffic is monitored globally by `LoggingInterceptor` (`src/core/logger/logging.interceptor.ts`). To maintain production observability without degrading container throughput or inflating Cloud Logging ingestion costs, the interceptor adheres to two strict design principles:
 
 ### 1. `DEBUG` Level for Per-Request Lifecycle Markers
 
@@ -102,7 +102,7 @@ Earlier architectures intercepted errors in both the interceptor and global exce
 Under our decoupled model:
 
 - `LoggingInterceptor` **does not** catch or log errors.
-- Unhandled domain exceptions bubble straight to [`GlobalExceptionFilter`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/core/exception-filters/global-exception.filter.ts) and [`PrismaExceptionFilter`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/infrastructure/database/exception-filters/prisma-exception.filter.ts).
+- Unhandled domain exceptions bubble straight to `GlobalExceptionFilter` (`src/core/exception-filters/global-exception.filter.ts`) and `PrismaExceptionFilter` (`src/infrastructure/database/exception-filters/prisma-exception.filter.ts`).
 - This guarantees exactly **one** canonical, structured `ERROR` log entry per failed request in GCP Cloud Logging, complete with trace context and sanitized error serialization.
 
 ---
@@ -113,8 +113,8 @@ When an operation fans out to Google Cloud Pub/Sub, the `AsyncLocalStorage` cont
 
 We bridge the queue boundary via coordinated publisher and subscriber mechanics:
 
-1. **Outbound Injection ([`PubSubPublisherService`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/pubsub/pubsub-publisher.service.ts))**: Automatically extracts `requestId` and `traceContext` from the active CLS store and attaches `originRequestId` and `traceContext` as Pub/Sub message attributes.
-2. **Inbound Restoration ([`PubSubIngestionController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/pubsub/pubsub-ingestion.controller.ts))**: Extracts `originRequestId` and `traceContext` from incoming message attributes before invoking registered `@PubSubListener` handlers.
+1. **Outbound Injection (`PubSubPublisherService` (`src/modules/pubsub/pubsub-publisher.service.ts`))**: Automatically extracts `requestId` and `traceContext` from the active CLS store and attaches `originRequestId` and `traceContext` as Pub/Sub message attributes.
+2. **Inbound Restoration (`PubSubIngestionController` (`src/modules/pubsub/pubsub-ingestion.controller.ts`))**: Extracts `originRequestId` and `traceContext` from incoming message attributes before invoking registered `@PubSubListener` handlers.
 3. **Trace Unified in Cloud Logging**:
    - `requestId` in CLS is set to `originRequestId` (falling back to `messageId` if unpublished internally).
    - `pubsubMessageId` is preserved in CLS for tracking across message retries in BigQuery.

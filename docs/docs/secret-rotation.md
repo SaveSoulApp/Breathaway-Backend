@@ -43,7 +43,7 @@ Cloud Run containers run in a stateless, autoscaled environment. Secrets are mou
 
 To prevent **autoscaling split-brain** and credential drift:
 
-1. **Dynamic Deploy-Time Version Pinning (`INFRA-03`)**: [`scripts/deploy/deploy.sh`](file:///scripts/deploy/deploy.sh) concurrently queries Secret Manager for the latest active version in the target GCP project and attaches concrete version numbers (e.g. `DATABASE_URL=database-url:4`) to the new Cloud Run revision.
+1. **Dynamic Deploy-Time Version Pinning (`INFRA-03`)**: `scripts/deploy/deploy.sh` concurrently queries Secret Manager for the latest active version in the target GCP project and attaches concrete version numbers (e.g. `DATABASE_URL=database-url:4`) to the new Cloud Run revision.
 2. **Environment Independence**: `dev` and `prod` maintain their own independent version sequences while sharing the exact same codebase and deployment tooling.
 3. **Graceful Instance Replacement**: Deploying a new revision triggers Cloud Run to boot fresh instances with the new secret, execute readiness probes (`/health/ready`), shift 100% of user traffic, and issue `SIGTERM` to safely drain and terminate all instances running the previous revision.
 
@@ -94,7 +94,7 @@ flowchart TD
 2. **Terraform Infrastructure Layer (`terraform/modules/backend/secrets.tf` & `terraform/modules/backend/backend-iam.tf`)**:
    - Declares the secret in `local.secret_names`.
    - Binds `roles/secretmanager.secretAccessor` to `backend-service` runtime service account (least privilege).
-   - For bootstrapping new environments, [`scripts/setup/setup-secrets.sh`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/scripts/setup/setup-secrets.sh) creates missing Secret Manager entries and tags `section`, `env`, and `rotation` labels idempotently.
+   - For bootstrapping new environments, `scripts/setup/setup-secrets.sh` creates missing Secret Manager entries and tags `section`, `env`, and `rotation` labels idempotently.
 3. **Deployment Layer (`scripts/deploy/common.secrets.sh` & `scripts/deploy/deploy.sh`)**:
    - `common.secrets.sh` exports canonical identifiers and maps them into `COMMON_SECRETS=(...)`.
    - `deploy.sh` resolves the latest active version per environment at deploy time, mounts pinned versions, and triggers a rolling Cloud Run revision update.
@@ -544,7 +544,7 @@ Copy the exported JWK JSON object.
    ./scripts/deploy/deploy.sh --env=prod
    ```
 
-_For complete end-to-end details, consult [Supabase Realtime Architecture & Runbook](file:///docs/docs/architecture/supabase-realtime.md)._
+_For complete end-to-end details, consult [Supabase Realtime Architecture & Runbook](/architecture/supabase-realtime)._
 
 ---
 

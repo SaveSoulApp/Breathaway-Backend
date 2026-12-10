@@ -21,7 +21,7 @@ The `ReportsModule` provides Google OIDC-protected executive analytics, KPI summ
 
 ## 🔐 Security & Access Control
 
-All routes in [`ReportsController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/reports/reports.controller.ts) sit under `/api/v1/reports`, bypass mobile client headers via `@SkipClientIdentity()`, and enforce class-level `@UseGuards(AdminOidcAuthGuard)` with `@ApiBearerAuth('gcp-oidc')`.
+All routes in `ReportsController` (`src/modules/reports/reports.controller.ts`) sit under `/api/v1/reports`, bypass mobile client headers via `@SkipClientIdentity()`, and enforce class-level `@UseGuards(AdminOidcAuthGuard)` with `@ApiBearerAuth('gcp-oidc')`.
 
 ---
 
@@ -84,7 +84,7 @@ Route Prefix: `/api/v1/reports`
 
 ## 🛠 File & Class Definitions
 
-- **[ReportsController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/reports/reports.controller.ts)**: Exposes the 7 OIDC-protected analytics routes under `/api/v1/reports`.
-- **[ReportsService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/reports/reports.service.ts)**: Executes parallel Prisma aggregations and parameterized `$queryRaw` analytics queries.
+- **`ReportsController` (`src/modules/reports/reports.controller.ts`)**: Exposes the 7 OIDC-protected analytics routes under `/api/v1/reports`.
+- **`ReportsService` (`src/modules/reports/reports.service.ts`)**: Executes parallel Prisma aggregations and parameterized `$queryRaw` analytics queries.
 - **Request DTOs**: `GetReportRequestDto`, `GetReportTrendsRequestDto` (`src/modules/reports/dto/request/`).
 - **Response DTOs**: `ReportSummaryResponseDto`, `ReportUsersResponseDto`, `ReportEngagementResponseDto`, `ReportFinancialResponseDto`, `ReportTrendsResponseDto`, `ReportTotalResponseDto`, `ReportTimeframeResponseDto` (`src/modules/reports/dto/response/`).

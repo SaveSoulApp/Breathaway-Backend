@@ -32,5 +32,5 @@ The `validateFirebaseToken` method doesn't just verify the JWT signature; it exp
 
 ### Service
 
-- **[FirebaseService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/firebase/firebase.service.ts)**: Interacts with the Firebase Admin Client. It contains methods like `verifyIdToken(token)` and `sendMulticast(payload)`.
+- **`FirebaseService` (`src/modules/firebase/firebase.service.ts`)**: Interacts with the Firebase Admin Client. It contains methods like `verifyIdToken(token)` and `sendMulticast(payload)`.
 - It does not expose HTTP controllers.

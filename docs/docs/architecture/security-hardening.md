@@ -29,7 +29,7 @@ flowchart TD
 
 ## 1. Route-Scoped Helmet CSP (`security.config.ts`)
 
-Defined in [`src/config/security.config.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/config/security.config.ts), `configureSecurity(app)` enforces:
+Defined in `src/config/security.config.ts`, `configureSecurity(app)` enforces:
 
 - **Base Security Headers**: Applies `helmet` globally with `crossOriginResourcePolicy: { policy: 'cross-origin' }`, `nosniff`, and HSTS.
 - **Strict API Content Security Policy (`API_CSP_DIRECTIVES`)**: JSON API endpoints enforce `defaultSrc: ["'none'"]`, `frameAncestors: ["'none'"]`, `baseUri: ["'none'"]`, and `formAction: ["'none'"]`, preventing clickjacking and unauthorized script/style execution if an API response is rendered in a browser context.
@@ -39,7 +39,7 @@ Defined in [`src/config/security.config.ts`](file:///Users/mohitmalpani/Business
 
 ## 2. Middleware Exclusions & Raw Body Buffering (`middleware.config.ts`)
 
-[`configureMiddleware()`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/middlewares/middleware.config.ts) registers `RequestIdMiddleware` and `TimezoneMiddleware` globally while explicitly excluding infrastructure and external callback routes that do not transmit mobile tracing headers:
+`configureMiddleware()` (`src/common/middlewares/middleware.config.ts`) registers `RequestIdMiddleware` and `TimezoneMiddleware` globally while explicitly excluding infrastructure and external callback routes that do not transmit mobile tracing headers:
 
 - **Pub/Sub & Internal Jobs**: `pubsub/*`, `internal/jobs/*` (invoked by GCP Pub/Sub & Cloud Scheduler).
 - **Webhooks**: `webhooks/*` (invoked by Meta, Cashfree, Razorpay, RevenueCat).
@@ -51,7 +51,7 @@ Inbound webhook routes rely on Express raw-body buffering (`request.rawBody`) en
 
 ## 3. Client Identity Production Hardening (`ClientIdentityGuard`)
 
-[`ClientIdentityGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/guards/client-identity.guard.ts) protects public mobile/web routes:
+`ClientIdentityGuard` (`src/common/guards/client-identity.guard.ts`) protects public mobile/web routes:
 
 - **Production Postman Kill-Switch**: When `NODE_ENV === 'production'` or `DEPLOYMENT_ENV === 'production'`, `Platform.POSTMAN` is automatically stripped from `requiredPlatforms` at initialization and rejected at request time, even if `postman` was accidentally left in `REQUIRED_PLATFORMS`.
 - **Resilient Config Parsing**: Handles quoted or non-JSON platform lists (e.g., `[ios,android,web]` or comma-separated strings) alongside strict JSON arrays.
@@ -60,7 +60,7 @@ Inbound webhook routes rely on Express raw-body buffering (`request.rawBody`) en
 
 ## 4. Non-Production Endpoint Gating (`NonProductionGuard`)
 
-Internal developer and reset endpoints (`POST /api/v1/admin/dev-login` and `POST /api/v1/admin/database/truncate`) are decorated with `@NonProductionOnly()`, enforced by [`NonProductionGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/guards/non-production.guard.ts):
+Internal developer and reset endpoints (`POST /api/v1/admin/dev-login` and `POST /api/v1/admin/database/truncate`) are decorated with `@NonProductionOnly()`, enforced by `NonProductionGuard` (`src/common/guards/non-production.guard.ts`):
 
 - Inspects both `NODE_ENV` and `DEPLOYMENT_ENV`.
 - If either equals `'production'`, logs a structured warning (`step: 'non_production_blocked'` with `clientIp` and route) and throws **`404 NotFoundException`** (instead of `403 Forbidden`) to avoid disclosing endpoint existence.
@@ -73,7 +73,7 @@ Internal developer and reset endpoints (`POST /api/v1/admin/dev-login` and `POST
 To ensure structured logs (`LoggerService`) and `GlobalExceptionFilter` never leak customer PII, credentials, or crash on circular Node.js streams:
 
 - **`scrubPii(text)`**: Redacts email addresses, phone patterns, bearer tokens, and secrets embedded inside arbitrary error messages.
-- **`sanitizeValue()` & `serializeError()`** ([`error.utils.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/utils/error.utils.ts)):
+- **`sanitizeValue()` & `serializeError()`** (`src/common/utils/error.utils.ts`):
   - Enforces `MAX_SANITIZE_DEPTH` and tracks object graphs via `WeakSet` to eliminate circular-reference stack overflows.
   - Guards against Node.js `Stream` (`[Stream]`), `ServerResponse` (`[ServerResponse]`), functions, symbols, and bigints.
   - Detects Axios and Axios-like errors (`isAxiosLikeError`, `isAxiosResponse`), stripping `config`, `request`, and socket handles so upstream API keys or Authorization headers never enter Cloud Logging.
@@ -82,7 +82,7 @@ To ensure structured logs (`LoggerService`) and `GlobalExceptionFilter` never le
 
 ## 6. Server-Side Masked Identity Hints (`identity-hint.utils.ts`)
 
-When users opt to send a masked clue with an anonymous like (`POST /api/v1/likes`), [`identity-hint.utils.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/utils/identity-hint.utils.ts) enforces cryptographic-grade anti-enumeration rules:
+When users opt to send a masked clue with an anonymous like (`POST /api/v1/likes`), `src/common/utils/identity-hint.utils.ts` enforces cryptographic-grade anti-enumeration rules:
 
 ```mermaid
 flowchart LR

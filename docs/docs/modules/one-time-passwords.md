@@ -27,7 +27,7 @@ Instead of using rigid numeric codes that look artificial when messaged over soc
 
 When users send an OTP to BreathAway via Instagram Direct Message, rigid templates like `"Your verification code is 123456"` frequently trip Meta's anti-spam heuristics and automated bot shields.
 
-To prevent message suppression and account blocks, [`OtpMessageGenerator`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/one-time-passwords/utils/otp-message-generator.util.ts) dynamically constructs organic conversational messages using a combinatorial synthesizer:
+To prevent message suppression and account blocks, `OtpMessageGenerator` (`src/modules/one-time-passwords/utils/otp-message-generator.util.ts`) dynamically constructs organic conversational messages using a combinatorial synthesizer:
 
 - **Four Combinatorial Components**:
   1. **Intent / Greeting**: Conversational openers (e.g. `"Just registered on Breathaway."`, `"Setting up my profile today."`, `"Confirming my profile connection."`).
@@ -59,13 +59,13 @@ To prevent exploitation in the event of a cache breach:
 
 ### Controller
 
-- **[OneTimePasswordsController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/one-time-passwords/one-time-passwords.controller.ts)**: Handles sending and verifying OTP codes.
+- **`OneTimePasswordsController` (`src/modules/one-time-passwords/one-time-passwords.controller.ts`)**: Handles sending and verifying OTP codes.
   - Route Prefix: `/api/v1/otps`
 
 ### Service
 
-- **[OneTimePasswordsService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/one-time-passwords/one-time-passwords.service.ts)**: Implements generation, rate limiting, and matching validations.
+- **`OneTimePasswordsService` (`src/modules/one-time-passwords/one-time-passwords.service.ts`)**: Implements generation, rate limiting, and matching validations.
 
 ### Utilities
 
-- **[OtpMessageGenerator](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/one-time-passwords/utils/otp-message-generator.util.ts)**: High-entropy natural language synthesizer producing organic message copy that wraps slug tokens while strictly avoiding spam trigger words.
+- **`OtpMessageGenerator` (`src/modules/one-time-passwords/utils/otp-message-generator.util.ts`)**: High-entropy natural language synthesizer producing organic message copy that wraps slug tokens while strictly avoiding spam trigger words.

@@ -327,15 +327,15 @@ All exceptions return standard RFC 7807 `application/problem+json` error respons
 
 ## 📁 Key Files & References
 
-- **Controller**: [`src/modules/chats/chats.controller.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/chats.controller.ts)
-- **Service**: [`src/modules/chats/chats.service.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/chats.service.ts)
-- **Cryptography Service**: [`src/modules/chats/services/chat-crypto.service.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/services/chat-crypto.service.ts)
-- **Token Service**: [`src/modules/chats/services/supabase-auth.service.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/services/supabase-auth.service.ts)
-- **IDOR Guard**: [`src/modules/chats/guards/chat-room-participant.guard.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/guards/chat-room-participant.guard.ts)
-- **Room Decorator**: [`src/modules/chats/decorators/current-chat-room.decorator.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/decorators/current-chat-room.decorator.ts)
-- **Room Key DTO**: [`src/modules/chats/dto/response/chat-room-key.response.dto.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/dto/response/chat-room-key.response.dto.ts)
-- **Delete Messages Request DTO**: [`src/modules/chats/dto/request/delete-messages.request.dto.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/dto/request/delete-messages.request.dto.ts)
-- **Delete Messages Response DTO**: [`src/modules/chats/dto/response/delete-messages.response.dto.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/dto/response/delete-messages.response.dto.ts)
-- **Domain Exceptions**: [`src/modules/chats/application/exceptions/`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/application/exceptions/)
-- **Room Utilities**: [`src/modules/chats/utils/chats.utils.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/chats/utils/chats.utils.ts)
-- **Realtime Infrastructure Runbook**: [`docs/docs/architecture/supabase-realtime.md`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/docs/docs/architecture/supabase-realtime.md)
+- **Controller**: `src/modules/chats/chats.controller.ts`
+- **Service**: `src/modules/chats/chats.service.ts`
+- **Cryptography Service**: `src/modules/chats/services/chat-crypto.service.ts`
+- **Token Service**: `src/modules/chats/services/supabase-auth.service.ts`
+- **IDOR Guard**: `src/modules/chats/guards/chat-room-participant.guard.ts`
+- **Room Decorator**: `src/modules/chats/decorators/current-chat-room.decorator.ts`
+- **Room Key DTO**: `src/modules/chats/dto/response/chat-room-key.response.dto.ts`
+- **Delete Messages Request DTO**: `src/modules/chats/dto/request/delete-messages.request.dto.ts`
+- **Delete Messages Response DTO**: `src/modules/chats/dto/response/delete-messages.response.dto.ts`
+- **Domain Exceptions**: `src/modules/chats/application/exceptions/`
+- **Room Utilities**: `src/modules/chats/utils/chats.utils.ts`
+- **Realtime Infrastructure Runbook**: [`docs/docs/architecture/supabase-realtime.md`](/architecture/supabase-realtime)

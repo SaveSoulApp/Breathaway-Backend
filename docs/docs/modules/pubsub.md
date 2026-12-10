@@ -106,7 +106,7 @@ If a guard only validates the Google signature, `iss`, and `aud`, **it would acc
 
 ### The 5-Point Validation Strategy
 
-[`GcpOidcAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/guards/gcp-oidc-auth.guard.ts) executes a 5-step verification process to prevent this vulnerability:
+`GcpOidcAuthGuard` (`src/common/guards/gcp-oidc-auth.guard.ts`) executes a 5-step verification process to prevent this vulnerability:
 
 ```mermaid
 flowchart TD
@@ -133,7 +133,7 @@ flowchart TD
 
 ## 🏗️ Terraform Infrastructure Setup
 
-Push subscriptions are managed via Terraform in [`terraform/modules/backend/pubsub.tf`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/modules/backend/pubsub.tf):
+Push subscriptions are managed via Terraform in `terraform/modules/backend/pubsub.tf`:
 
 ```hcl
 # 1. Dedicated Service Account for Pub/Sub push delivery

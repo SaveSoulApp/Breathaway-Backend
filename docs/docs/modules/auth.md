@@ -261,24 +261,24 @@ flowchart TD
 
 ### Module Entry Point
 
-- **[AuthModule](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/auth.module.ts)**: Configures Passport strategies, JWT modules, and registers the Auth controller and service.
+- **`AuthModule` (`src/modules/auth/auth.module.ts`)**: Configures Passport strategies, JWT modules, and registers the Auth controller and service.
 
 ### Controller
 
-- **[AuthController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/auth.controller.ts)**: Exposes endpoints for user registration, authentication, social sign-ins, and logout actions.
+- **`AuthController` (`src/modules/auth/auth.controller.ts`)**: Exposes endpoints for user registration, authentication, social sign-ins, and logout actions.
   - Route Prefix: `/api/v1/auth`
 
 ### Services
 
-- **[AuthService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/auth.service.ts)**: Orchestrates user authentication flows, Firebase ID token verification, social profile claiming, account deletion teardown, and delegates token lifecycle operations.
-- **[AuthTokenService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/services/auth-token.service.ts)**: Handles access token signing, refresh token rotation (RTR), SHA-256 token hashing, `familyId` lineage tracking, atomic CAS session transitions, and targeted/global signouts.
-- **[JwtAuthCacheService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/services/jwt-auth-cache.service.ts)**: Manages in-memory active session Sets (`user:active:<userId>`), multi-device token JTIs, single-device signout removal (`SREM`), 15-minute revocation blacklists (`auth:revoked:<jti>`), and atomic pipelined TTL refreshes in Redis.
-- **[AuthCredentialService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/services/auth-credential.service.ts)**: Encapsulates user credential creation, primary/secondary credential associations, OTP-based verification workflows, and anti-evasion block re-linking.
-- **[JwtModule](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/jwt.module.ts)**: Dedicated JWT configuration provider.
+- **`AuthService` (`src/modules/auth/auth.service.ts`)**: Orchestrates user authentication flows, Firebase ID token verification, social profile claiming, account deletion teardown, and delegates token lifecycle operations.
+- **`AuthTokenService` (`src/modules/auth/services/auth-token.service.ts`)**: Handles access token signing, refresh token rotation (RTR), SHA-256 token hashing, `familyId` lineage tracking, atomic CAS session transitions, and targeted/global signouts.
+- **`JwtAuthCacheService` (`src/modules/auth/services/jwt-auth-cache.service.ts`)**: Manages in-memory active session Sets (`user:active:<userId>`), multi-device token JTIs, single-device signout removal (`SREM`), 15-minute revocation blacklists (`auth:revoked:<jti>`), and atomic pipelined TTL refreshes in Redis.
+- **`AuthCredentialService` (`src/modules/auth/services/auth-credential.service.ts`)**: Encapsulates user credential creation, primary/secondary credential associations, OTP-based verification workflows, and anti-evasion block re-linking.
+- **`JwtModule` (`src/modules/auth/jwt.module.ts`)**: Dedicated JWT configuration provider.
 
 ### Decorators
 
-- **[@CurrentJti()](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/decorators/current-user-id.decorator.ts)**: Route parameter decorator that extracts the active access token's `jti` from `req.user.jti` populated by `JwtStrategy`, enabling targeted single-device signout.
+- **`@CurrentJti()` (`src/common/decorators/current-user-id.decorator.ts`)**: Route parameter decorator that extracts the active access token's `jti` from `req.user.jti` populated by `JwtStrategy`, enabling targeted single-device signout.
 
 ---
 

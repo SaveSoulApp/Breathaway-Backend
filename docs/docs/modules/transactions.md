@@ -74,7 +74,7 @@ sequenceDiagram
 
 ## 📡 Administrative API Endpoints
 
-All endpoints in [`TransactionsController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/transactions/transactions.controller.ts) sit under `/api/v1/admin/transactions`, bypass mobile client headers via `@SkipClientIdentity()`, and require Google Cloud OIDC Bearer authentication via `AdminOidcAuthGuard`.
+All endpoints in `TransactionsController` (`src/modules/transactions/transactions.controller.ts`) sit under `/api/v1/admin/transactions`, bypass mobile client headers via `@SkipClientIdentity()`, and require Google Cloud OIDC Bearer authentication via `AdminOidcAuthGuard`.
 
 > [!NOTE]
 > There are no client-facing write endpoints on `/transactions`. Rows are written exclusively inside backend webhook handlers and payment/subscription fulfillment transactions.
@@ -97,7 +97,7 @@ Fetches a single transaction by ULID (`TransactionResponseDto`). Throws `Transac
 
 ## 🛠 File & Class Definitions
 
-- **[TransactionsController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/transactions/transactions.controller.ts)**: Read-only admin API (`/api/v1/admin/transactions`) secured by `AdminOidcAuthGuard`.
-- **[TransactionsService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/transactions/transactions.service.ts)**: Implements `record`, `findByGatewayTransaction`, `attachRawPayload`, `findAll`, `findOne`, and recursive `sanitizePayload`.
-- **[RecordTransactionRequestDto](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/transactions/dto/request/record-transaction.request.dto.ts)** / **[TransactionQueryRequestDto](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/transactions/dto/request/transaction-query.request.dto.ts)**: Internal recording and admin query contracts.
-- **[TransactionResponseDto](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/transactions/dto/response/transaction.response.dto.ts)**: Publicly serialized response model (deliberately omits `rawPayload` and `userPhoneHash`).
+- **`TransactionsController` (`src/modules/transactions/transactions.controller.ts`)**: Read-only admin API (`/api/v1/admin/transactions`) secured by `AdminOidcAuthGuard`.
+- **`TransactionsService` (`src/modules/transactions/transactions.service.ts`)**: Implements `record`, `findByGatewayTransaction`, `attachRawPayload`, `findAll`, `findOne`, and recursive `sanitizePayload`.
+- **`RecordTransactionRequestDto` (`src/modules/transactions/dto/request/record-transaction.request.dto.ts`)** / **`TransactionQueryRequestDto` (`src/modules/transactions/dto/request/transaction-query.request.dto.ts`)**: Internal recording and admin query contracts.
+- **`TransactionResponseDto` (`src/modules/transactions/dto/response/transaction.response.dto.ts`)**: Publicly serialized response model (deliberately omits `rawPayload` and `userPhoneHash`).

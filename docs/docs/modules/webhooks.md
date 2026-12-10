@@ -92,7 +92,7 @@ The `verifyMetaWebhook` method enforces Meta's challenge-response protocol. When
 
 ## 📱 Store Subscription Webhooks (`SubscriptionsWebhookController`)
 
-In addition to `/api/v1/webhooks/*`, store billing webhooks are hosted on [`SubscriptionsWebhookController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/subscriptions/subscriptions-webhook.controller.ts) (`/api/v1/subscriptions/webhooks`, decorated with `@SkipClientIdentity()` and `@SkipAllThrottles()`):
+In addition to `/api/v1/webhooks/*`, store billing webhooks are hosted on `SubscriptionsWebhookController` (`src/modules/subscriptions/subscriptions-webhook.controller.ts`) (`/api/v1/subscriptions/webhooks`, decorated with `@SkipClientIdentity()` and `@SkipAllThrottles()`):
 
 - **`POST /api/v1/subscriptions/webhooks/apple`**: Verifies StoreKit 2 `signedPayload` JWS certificates against Apple Root CA - G3 (`APPLE_ROOT_CA_PEM`), rejects `Sandbox` events in `production`, and maps events into `SubscriptionsService`.
 - **`POST /api/v1/subscriptions/webhooks/google`**: Protected by `GcpOidcAuthGuard` (`@ApiBearerAuth('gcp-oidc')`) to prevent spoofed RTDN deliveries and Google Play API quota exhaustion; decodes the Pub/Sub base64 payload and verifies the `purchaseToken` against Google Play Developer API before updating subscription state.
@@ -103,14 +103,14 @@ In addition to `/api/v1/webhooks/*`, store billing webhooks are hosted on [`Subs
 
 ### Controllers & Guards
 
-- **[WebhooksController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/webhooks/webhooks.controller.ts)**: Public webhook router (`/api/v1/webhooks`), decorated with `@SkipClientIdentity()`.
-- **[MetaWebhookGuard](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/webhooks/guards/meta-webhook.guard.ts)**: Validates `X-Hub-Signature-256` HMAC-SHA256 against `META_APP_SECRET`, with secret trimming and environment-scoped diagnostic logging.
-- **[CashfreeWebhookGuard](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/webhooks/guards/cashfree-webhook.guard.ts)**: Validates `x-webhook-signature` against `timestamp + rawBody`.
-- **[RazorpayWebhookGuard](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/webhooks/guards/razorpay-webhook.guard.ts)**: Validates `X-Razorpay-Signature` against `rawBody`.
-- **[RevenueCatWebhookGuard](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/webhooks/guards/revenuecat-webhook.guard.ts)**: Validates authorization header against shared secret.
+- **`WebhooksController` (`src/modules/webhooks/webhooks.controller.ts`)**: Public webhook router (`/api/v1/webhooks`), decorated with `@SkipClientIdentity()`.
+- **`MetaWebhookGuard` (`src/modules/webhooks/guards/meta-webhook.guard.ts`)**: Validates `X-Hub-Signature-256` HMAC-SHA256 against `META_APP_SECRET`, with secret trimming and environment-scoped diagnostic logging.
+- **`CashfreeWebhookGuard` (`src/modules/webhooks/guards/cashfree-webhook.guard.ts`)**: Validates `x-webhook-signature` against `timestamp + rawBody`.
+- **`RazorpayWebhookGuard` (`src/modules/webhooks/guards/razorpay-webhook.guard.ts`)**: Validates `X-Razorpay-Signature` against `rawBody`.
+- **`RevenueCatWebhookGuard` (`src/modules/webhooks/guards/revenuecat-webhook.guard.ts`)**: Validates authorization header against shared secret.
 
 ### Handlers & DTOs
 
-- **[CashfreePaymentHandler](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/webhooks/handlers/cashfree-payment.handler.ts)**: Atomic fulfillment for Cashfree capture events.
-- **[RazorpayPaymentHandler](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/webhooks/handlers/razorpay-payment.handler.ts)**: Atomic fulfillment for Razorpay capture events.
-- **[CashfreeWebhookRequestDto](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/webhooks/dto/request/cashfree-payment-webhook.request.dto.ts)**: Resilient DTO decorated with `@AllowNonWhitelisted()`.
+- **`CashfreePaymentHandler` (`src/modules/webhooks/handlers/cashfree-payment.handler.ts`)**: Atomic fulfillment for Cashfree capture events.
+- **`RazorpayPaymentHandler` (`src/modules/webhooks/handlers/razorpay-payment.handler.ts`)**: Atomic fulfillment for Razorpay capture events.
+- **`CashfreeWebhookRequestDto` (`src/modules/webhooks/dto/request/cashfree-payment-webhook.request.dto.ts`)**: Resilient DTO decorated with `@AllowNonWhitelisted()`.

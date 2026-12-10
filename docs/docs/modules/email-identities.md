@@ -231,8 +231,8 @@ In adherence to the **Decoupled Notifications Golden Rule**:
 
 - The `EmailVerificationService` **never** imports `NotificationsModule` or injects `NotificationsService`.
 - Upon successful OTP generation, it emits `EmailVerificationRequestedEvent(userId, email, otp, expiresInSeconds)`.
-- The central [`NotificationEventsListener`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/notifications/listeners/notification-events.listener.ts) intercepts the event asynchronously (`@OnEvent(..., { async: true })`), resolves the user's first name, and invokes [`EmailService.sendDirect()`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/notifications/email/email.service.ts).
-- `EmailService.renderAndSend` compiles [`email-verification-otp.hbs`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/notifications/templates/email-verification-otp.hbs), auto-merges layout defaults (`appUrl`, `currentYear`), and delivers the message via `FailoverEmailAdapter` (`Resend -> Brevo -> Mailgun`).
+- The central `NotificationEventsListener` (`src/modules/notifications/listeners/notification-events.listener.ts`) intercepts the event asynchronously (`@OnEvent(..., { async: true })`), resolves the user's first name, and invokes `EmailService.sendDirect()` (`src/modules/notifications/email/email.service.ts`).
+- `EmailService.renderAndSend` compiles `src/modules/notifications/templates/email-verification-otp.hbs`, auto-merges layout defaults (`appUrl`, `currentYear`), and delivers the message via `FailoverEmailAdapter` (`Resend -> Brevo -> Mailgun`).
 
 ---
 

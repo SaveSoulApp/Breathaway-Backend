@@ -95,6 +95,6 @@ The `purge-expired-sessions` job resolves this via a weekly automated cleanup ro
 
 ## 📁 File & Module Structure
 
-- **[`MaintenanceController`](file:///src/modules/maintenance/maintenance.controller.ts)**: Exposes internal maintenance routes protected by `GcpOidcAuthGuard`.
-- **[`MaintenanceService`](file:///src/modules/maintenance/maintenance.service.ts)**: Orchestrates data-hygiene jobs and Pub/Sub fan-out events.
-- **[`MaintenanceModule`](file:///src/modules/maintenance/maintenance.module.ts)**: Imports domain feature modules (`InstagramModule`, `CreditsModule`, `PaymentsModule`) to delegate business logic.
+- **`MaintenanceController` (`src/modules/maintenance/maintenance.controller.ts`)**: Exposes internal maintenance routes protected by `GcpOidcAuthGuard`.
+- **`MaintenanceService` (`src/modules/maintenance/maintenance.service.ts`)**: Orchestrates data-hygiene jobs and Pub/Sub fan-out events.
+- **`MaintenanceModule` (`src/modules/maintenance/maintenance.module.ts`)**: Imports domain feature modules (`InstagramModule`, `CreditsModule`, `PaymentsModule`) to delegate business logic.

@@ -162,7 +162,7 @@ export class MaintenanceController {
 
 ## ⏰ Active Cloud Scheduler Jobs
 
-All cron jobs are managed declaratively in [`terraform/modules/backend/scheduler.tf`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/terraform/modules/backend/scheduler.tf) and invoke `maintenance-service` over HTTPS:
+All cron jobs are managed declaratively in `terraform/modules/backend/scheduler.tf` and invoke `maintenance-service` over HTTPS:
 
 | Job Name                              |    Schedule    | Timezone | Endpoint                                            | Purpose                                                                                                                                           |
 | :------------------------------------ | :------------: | :------: | :-------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -305,7 +305,7 @@ src/
 
 ## 🚢 Deployment Script Operations
 
-Release operations are managed via [`scripts/deploy/deploy.sh`](file:///scripts/deploy/deploy.sh):
+Release operations are managed via `scripts/deploy/deploy.sh`:
 
 ```bash
 # Full deployment (Builds image once, deploys backend-service AND maintenance-service)

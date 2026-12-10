@@ -134,7 +134,7 @@ sequenceDiagram
 
 ### 1. `LegalDocumentType`
 
-Canonical document metadata is defined in [`LEGAL_DOCUMENTS_METADATA`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/legal/constants/legal-documents.constants.ts):
+Canonical document metadata is defined in `LEGAL_DOCUMENTS_METADATA` (`src/modules/legal/constants/legal-documents.constants.ts`):
 
 | Enum Value            | Display Title                  | Mandatory at Signup | Default Web Path           |
 | :-------------------- | :----------------------------- | :-----------------: | :------------------------- |
@@ -171,8 +171,8 @@ Route Prefix: `/api/v1/legal`
 
 ## 🛠 File & Class Definitions
 
-- **[LegalController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/legal/legal.controller.ts)**: Exposes public, authenticated user, and OIDC-protected admin legal endpoints.
-- **[LegalService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/legal/legal.service.ts)**: Implements version resolution, compliance evaluation, atomic signup consent persistence, consent recording, and policy publication.
-- **[LegalPolicyUpdatedEvent](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/legal/events/legal-policy-updated.event.ts)**: Emitted when a published document requires user re-acceptance.
-- **[legal-documents.constants.ts](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/legal/constants/legal-documents.constants.ts)**: Defines `LEGAL_DOCUMENTS_METADATA` and `MANDATORY_SIGNUP_DOCUMENTS`.
-- **[legal-throttle.constants.ts](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/legal/constants/legal-throttle.constants.ts)**: Defines `LEGAL_CONSENT_THROTTLE` rate limits for consent submissions.
+- **`LegalController` (`src/modules/legal/legal.controller.ts`)**: Exposes public, authenticated user, and OIDC-protected admin legal endpoints.
+- **`LegalService` (`src/modules/legal/legal.service.ts`)**: Implements version resolution, compliance evaluation, atomic signup consent persistence, consent recording, and policy publication.
+- **`LegalPolicyUpdatedEvent` (`src/modules/legal/events/legal-policy-updated.event.ts`)**: Emitted when a published document requires user re-acceptance.
+- **`src/modules/legal/constants/legal-documents.constants.ts`**: Defines `LEGAL_DOCUMENTS_METADATA` and `MANDATORY_SIGNUP_DOCUMENTS`.
+- **`src/modules/legal/constants/legal-throttle.constants.ts`**: Defines `LEGAL_CONSENT_THROTTLE` rate limits for consent submissions.
