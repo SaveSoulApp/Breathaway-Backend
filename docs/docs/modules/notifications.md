@@ -13,11 +13,11 @@ The `NotificationsModule` provides BreathAway's multi-channel notification infra
 - **Multi-Channel Dispatch**: Distributes notifications across **Email** (Brevo / Resend / Mailgun / SendGrid SMTP API), **Push** (Firebase Cloud Messaging: iOS, Android, WebPush), and **WhatsApp** (LiteApp / Meta Cloud API) without duplicating business logic.
 - **In-App Notification Center & Durable Storage**: Persists push-targeted communications in PostgreSQL with polymorphic JSONB payloads, read/unread states, and dismissal tracking, powering real-time inbox feeds and badge counters across all user devices.
 - **Selective Push Channel Persistence**: Enforces a strict separation between transient delivery protocols (Email, WhatsApp) and persistent in-app notifications. Only communications routed through the `PUSH` channel are written to the database.
-- **Segregated Controller Architecture**: Separates public client inbox interactions (`NotificationsController` secured by `JwtAuthGuard`) from administrative dispatch endpoints (`NotificationsAdminController` secured by `AdminBasicAuthGuard`).
+- **Segregated Controller Architecture**: Separates public client inbox interactions (`NotificationsController` secured by `JwtAuthGuard`) from administrative dispatch endpoints (`NotificationsAdminController` secured by `AdminOidcAuthGuard`).
 - **Two-Phase Sequential Dispatch**: Guarantees database record creation before provider network transmission, eliminating the "push-to-open" race condition when mobile users tap notifications.
 - **Zero-Migration Classification Architecture**: Utilizes varchar-backed database columns with TypeScript enums for `NotificationType`, `NotificationCategory`, and `NotificationPriority`, enabling instant taxonomy additions without database DDL schema migrations.
 - **Asynchronous Pub/Sub Fan-Out**: Decouples API endpoints from downstream notification providers using Google Cloud Pub/Sub, ensuring sub-80ms client response times.
-- **Transactional Email Engine**: Pre-compiles and caches responsive HTML templates via Handlebars, applies brand styling and partials (`header.hbs`, `footer.hbs`), and executes personalized interpolations.
+- **Handlebars Helpers (`handlebars.helpers.ts`)**: Registers `gt`, `gte`, `lt`, `lte`, `eq`, `pluralize` (e.g. `1 credit` vs `2 credits`), and `absoluteUrl` (normalizing relative `/app/...` deep links against `APP_URL`) across email and push template compilation.
 - **Decoupled Recipient Identity Resolution**: Encapsulates envelope-encrypted identity unwrapping and contact standardization (ITU-T E.164 phone normalization, lowercase trimmed emails) inside a dedicated `NotificationRecipientResolverService`, keeping delivery providers lean and isolated from direct database queries.
 - **WhatsApp Alert Infrastructure**: Connects to the LiteApp gateway with pluggable adapter patterns (`IWhatsAppAdapter`), rate-limiting 429 exponential retry, Redis-backed 24-hour event deduplication, and bilingual Meta approved template mapping.
 - **Preference Gatekeeping**: Enforces granular user privacy settings (`pushEnabled`, `emailEnabled`, `whatsappEnabled`) via `PreferencesService` before dispatching to provider networks.
@@ -39,6 +39,7 @@ flowchart TD
         MAINT["MaintenanceService<br/>(Likes Expired Cron)"]
         IDENT["IdentitiesService<br/>(Add / Remove Identity)"]
         DEV["DevicesService<br/>(Register Device)"]
+        LEGAL["LegalService<br/>(Policy Updated)"]
     end
 
     subgraph Event_Bus["In-Memory Event Bus"]
@@ -282,7 +283,7 @@ To maintain clean security boundaries and eliminate redundant method-level guard
 ```
 src/modules/notifications/
 ├── notifications.controller.ts        # Client-facing In-App Inbox API (JwtAuthGuard)
-└── notifications-admin.controller.ts  # Administrative & System Dispatch API (AdminBasicAuthGuard)
+└── notifications-admin.controller.ts  # Administrative & System Dispatch API (AdminOidcAuthGuard)
 ```
 
 ### 1. Client Inbox Controller (`NotificationsController`)
@@ -399,7 +400,7 @@ Soft-dismisses the notification (`isDismissed: true`), excluding it from future 
 ### 2. Administrative Dispatch Controller (`NotificationsAdminController`)
 
 - **Base Route**: `/api/v1/notifications`
-- **Security**: Class-level `@UseGuards(AdminBasicAuthGuard)` and `@ApiBasicAuth()`.
+- **Security**: Class-level `@UseGuards(AdminOidcAuthGuard)`, `@SkipClientIdentity()`, and `@ApiBearerAuth('gcp-oidc')`.
 - **Target Audience**: Internal administrative tooling, automated workflows, and backend system operators.
 
 #### Endpoint: `POST /api/v1/notifications/send`
@@ -779,11 +780,11 @@ To guarantee that a user never receives duplicate WhatsApp messages for the same
 
 All WhatsApp templates must be approved by Meta before dispatch. Template configurations are declared in `WHATSAPP_TEMPLATE_MAP`:
 
-| Event / Notification Type | Meta Template Name          | Target Recipients                                  | Language | Button / Deep Link                         | Description                                                                                                       |
-| :------------------------ | :-------------------------- | :------------------------------------------------- | :------- | :----------------------------------------- | :---------------------------------------------------------------------------------------------------------------- |
-| `NEW_MATCH`               | `breathaway_new_match`      | **Both matched users** (`userOneId` & `userTwoId`) | `en`     | Opens `https://breathaway.app/app/matches` | "You have a new match on BreathAway! Someone you liked has liked you back. Tap below to see who it is and say hi" |
-| `WELCOME`                 | `breathaway_new_user_login` | New account holder                                 | `en`     | Opens onboarding portal                    | Welcome alert upon initial verified login / registration                                                          |
-| `LIKE_SENT`               | `breathaway_like_sent`      | Like sender                                        | `en`     | Deep link with `buttonUrlVariable`         | Confirmation that secret like was safely dispatched                                                               |
+| `NEW_MATCH` | `breathaway_new_match_v2` | **Both matched users** (`userOneId` & `userTwoId`) | `en` | Dynamic `buttonUrlVariable: "matches"` | Mutual match alert with CTA opening `/matches` |
+| `WELCOME` | `breathaway_new_user_login` | New account holder | `en` | Static onboarding URL | Welcome alert upon initial verified login / registration |
+| `LIKE_SENT` | `breathaway_like_sent` | Like sender | `en` | Dynamic `buttonUrlVariable: "alerts"` | Confirmation that secret like was safely dispatched |
+| `LIKE_RECEIVED` | `breathaway_someone_liked_you_v3` | Liked recipient (`notifyRecipientAnonymously`) | `en` | Static CTA (`https://www.breathaway.app/`) | Anonymous alert when liked; buffered in Redis (`whatsapp:like_buffer:<hash>`) to avoid spamming |
+| `LIKE_RECEIVED_WITH_HINT` | `breathaway_someone_liked_you_hint_v1` | Liked recipient (when sender shares masked hint) | `en` | Static CTA (`https://www.breathaway.app/`) | Anonymous alert including formatted clue (`•`-masked digits or `@handle`) in `{{2}}`; uses shared `whatsapp:like_buffer:<hash>` lock |
 
 > [!IMPORTANT]
 > **Mutual Match WhatsApp Policy**: When a match is created, the alert is sent concurrently to **both** `userOneId` and `userTwoId`. Neither user is excluded, ensuring immediate re-engagement on mobile channels.
@@ -1108,6 +1109,15 @@ Sent when a new physical or web device registers an active push notification tok
 
 ---
 
+### 12. Legal Policy Update Event (`LEGAL_POLICY_UPDATED`)
+
+Emitted when an administrator publishes a new `LegalDocumentVersion` with `requiresReacceptance: true`.
+
+- **Trigger Point**: `LegalService.publishVersion()`
+- **Listener**: `NotificationEventsListener.handleLegalPolicyUpdated()` logs structured broadcast readiness metadata (`queue_legal_update_broadcast`) for Cloud Pub/Sub fanout without blocking the admin HTTP response; `push-template.registry.ts` defines the `LEGAL_POLICY_UPDATED` push payload routing to `/legal/consents`.
+
+---
+
 ## ⚡ Reliability & Decoupled Event Pattern
 
 ### Decoupled Domain Events via `@nestjs/event-emitter`
@@ -1202,7 +1212,7 @@ async handleLikeSent(event: LikeSentEvent): Promise<void> {
 | `PUBSUB_NOTIFICATIONS_TOPIC`        | String  | GCP Pub/Sub topic for async notification queue                       | `notifications-stream`                        |
 
 > [!CAUTION]
-> In production environments (Cloud Run), `BREVO_API_KEY`, `RESEND_API_KEY`, and `LITEAPP_WHATSAPP_KEY` must be mounted from **Google Cloud Secret Manager**. Never hardcode API keys or commit them to source control. Ensure cross-layer synchronization across `GcpSecretName`, `terraform/secrets.tf`, and `scripts/deploy/common.secrets.sh`.
+> In production environments (Cloud Run), `BREVO_API_KEY`, `RESEND_API_KEY`, and `LITEAPP_WHATSAPP_KEY` must be mounted from **Google Cloud Secret Manager**. Never hardcode API keys or commit them to source control. Ensure cross-layer synchronization across `GcpSecretName`, `terraform/modules/backend/secrets.tf`, and `scripts/deploy/common.secrets.sh`.
 
 ---
 
@@ -1222,7 +1232,7 @@ async handleLikeSent(event: LikeSentEvent): Promise<void> {
   - File: `src/modules/notifications/tests/email.service.spec.ts`
 - **`NotificationsController`**: Tests user-scoped queries, pagination cursors, unread badge counters, and idempotent read/dismiss mutations.
   - File: `src/modules/notifications/tests/notifications.controller.spec.ts`
-- **`NotificationsAdminController`**: Tests admin HTTP Basic Auth guard enforcement and payload dispatch to Pub/Sub.
+- **`NotificationsAdminController`**: Tests `AdminOidcAuthGuard` enforcement and payload dispatch to Pub/Sub.
   - File: `src/modules/notifications/tests/notifications-admin.controller.spec.ts`
 - **`NotificationsService`**: Tests selective push persistence, fallback name resolution, provider fan-out with `Promise.allSettled`, and inbox pagination.
   - File: `src/modules/notifications/tests/notifications.service.spec.ts`

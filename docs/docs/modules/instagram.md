@@ -12,8 +12,8 @@ The `InstagramModule` manages OAuth integrations, profile syncing, and direct me
 
 - **Instagram OAuth**: Authenticates users against the Instagram Graph API and manages access tokens.
 - **Media Fetching**: Retrieves a user's recent posts/images to populate profile pictures or media grids within the BreathAway app.
-- **Direct Messaging**: Dispatches automated direct messages to users via the Instagram Graph API (`/v24.0/me/messages`) within Meta's active 24-hour messaging window.
-- **Credential Storage**: Securely reads and rotates access tokens stored in GCP Secret Manager (`access-token-instagram`).
+- **Direct Messaging**: Dispatches automated direct messages to users via the Meta Graph API (`https://graph.facebook.com/{version}/{accountId}/messages`) within Meta's active 24-hour messaging window.
+- **Credential Storage**: Reads the unified Facebook/Instagram System User access token stored in GCP Secret Manager (`access-token-instagram`).
 
 ---
 
@@ -21,20 +21,17 @@ The `InstagramModule` manages OAuth integrations, profile syncing, and direct me
 
 ### 1. Direct Messaging via Meta Graph API (`sendDirectMessage`)
 
-The service provides programmatic messaging capabilities using Meta's Direct Messaging endpoint (`POST https://graph.instagram.com/{version}/me/messages`):
+The service provides programmatic messaging capabilities using Meta's Direct Messaging endpoint (`POST https://graph.facebook.com/{version}/{accountId}/messages`):
 
 - **Active 24-Hour Window**: Messages can be sent to users who have initiated a conversation with BreathAway's Instagram business account within the last 24 hours (e.g. sending an OTP for identity verification).
-- **Configurable API Versioning**: Defaults to Graph API version `v24.0`, configurable at runtime via `INSTAGRAM_GRAPH_API_VERSION`.
+- **Configurable API Versioning & Account ID**: Defaults to Graph API version `v24.0` (`INSTAGRAM_GRAPH_API_VERSION`) and targets `INSTAGRAM_ACCOUNT_ID` (defaulting to `me`).
 - **Credential Resolution**: Resolves the system access token from GCP Secret Manager (`access-token-instagram`), with graceful fallback to `ConfigService` (`INSTAGRAM_ACCESS_TOKEN`).
 - **Defensive Message Truncation**: Meta enforces a strict 1,000-character limit on message text. To prevent HTTP 400 errors (`OAuthException: (#100) Param text exceeds maximum character length`), `sendDirectMessage` defensively truncates any input exceeding 1,000 characters to 997 characters plus an ellipsis (`...`).
 
-### 2. Secret Manager Upserts
+### 2. User Token Refresh & Deprecated System Rotation
 
-The service decouples user token operations from system token management. `refreshAccessToken` calls the Graph API to rotate a user's long-lived access token and returns it directly to the caller without mutating system secrets. `refreshSystemAccessToken` handles platform-level rotation: it retrieves the system token, refreshes it via the Graph API, and dynamically writes the new token back to GCP Secret Manager (`access-token-instagram`) via an upsert. This protects the operational system token from being overwritten by user tokens.
-
-### 3. System Token Delegation
-
-For automated maintenance jobs that interact with Instagram on behalf of the platform, `refreshSystemAccessToken` reads the current system token from Secret Manager (with ConfigService fallback), rotates it via the Graph API, and updates Secret Manager. This abstracts the credential source away from the maintenance jobs.
+- **`refreshAccessToken(token)`**: Calls the Graph API to refresh a caller-supplied user access token and returns it directly without mutating system secrets.
+- **`refreshSystemAccessToken()` (Deprecated)**: Marked `@deprecated` because the unified Facebook/Instagram System User access token no longer expires. The scheduled Cloud Scheduler cron job (`rotate-instagram-token-job`) has been removed, and `POST /api/v1/internal/jobs/rotate-instagram-token` now returns `410 Gone`.
 
 ---
 
@@ -42,7 +39,7 @@ For automated maintenance jobs that interact with Instagram on behalf of the pla
 
 ### Controller
 
-- **[InstagramController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/instagram/instagram.controller.ts)**: Exposes internal administrative endpoints for user and system token refresh operations, protected by `AdminBasicAuthGuard`.
+- **[InstagramController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/instagram/instagram.controller.ts)**: Exposes internal administrative endpoints for token refresh operations (`/api/v1/instagram/refresh-token` and `/api/v1/instagram/refresh-env-token`), protected by `AdminOidcAuthGuard` (`@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
   - Route Prefix: `/api/v1/instagram`
 
 ### Service

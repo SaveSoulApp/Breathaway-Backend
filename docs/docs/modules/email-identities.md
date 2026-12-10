@@ -16,7 +16,7 @@ In the BreathAway platform, authenticated customers can sign in using their phon
 
 1. **Avoiding Account Duplication**: Firebase Authentication creates a separate user account (`UserRecord`) for each email address registered. Registering secondary or auxiliary emails via Firebase would result in fragmented, duplicate user entities in Firebase Auth that are disconnected from the customer's primary account.
 2. **Identity-Only Scope**: Secondary email addresses are purely for contactability, identity discovery, and matching. They are **not** login credentials (`AuthCredential`).
-3. **Decoupled Delivery**: Leverages BreathAway's existing Brevo transactional email infrastructure, allowing custom Handlebars templates (`email-verification-otp.hbs`) and unified brand messaging.
+3. **Decoupled Delivery**: Leverages BreathAway's resilient transactional email failover infrastructure (`FailoverEmailAdapter` across Resend, Brevo, and Mailgun), allowing custom Handlebars templates (`email-verification-otp.hbs`) and unified brand messaging.
 4. **Zero Database Migrations**: Seamlessly reuses PostgreSQL's existing `Identity` schema (`type = 'EMAIL'`, deterministic HMAC-SHA256 indexing via `publicValueHash`, and envelope encryption).
 
 ---
@@ -44,7 +44,7 @@ flowchart TD
         BUS(("EventEmitter2"))
         LISTENER["NotificationEventsListener"]
         EMAIL_SVC["EmailService.sendDirect()"]
-        BREVO["Brevo SMTP / API"]
+        FAILOVER["FailoverEmailAdapter<br/>(Resend -> Brevo -> Mailgun)"]
     end
 
     subgraph CoreIdentities["Root Identities Module & Database"]
@@ -57,14 +57,13 @@ flowchart TD
     CLIENT -->|"2. POST /api/v1/identities/email/verify-otp"| CTRL
     CTRL --> SVC
 
-    SVC -->|"Check / Set Cooldowns & Hourly Caps"| REDIS
-    SVC -->|"Store Hashed OTP (TTL: 10m)"| REDIS
+    SVC -->|"Atomic Lua Script (EVAL): Cooldowns, Caps & Hashed OTP"| REDIS
     SVC -->|"Validate Pre-flight Ownership"| PG
 
     SVC -->|"Emit EmailVerificationRequestedEvent"| BUS
     BUS --> LISTENER
     LISTENER -->|"Resolve Name & Dispatch"| EMAIL_SVC
-    EMAIL_SVC -->|"Deliver Verification Email"| BREVO
+    EMAIL_SVC -->|"Deliver Verification Email"| FAILOVER
 
     SVC -->|"Consume OTP & Delegate Claim"| IDENT_SVC
     IDENT_SVC -->|"Envelope Encryption (AES-256-GCM)"| CRYPTO
@@ -90,7 +89,7 @@ sequenceDiagram
     participant Bus as EventEmitter2
     participant Listener as NotificationEventsListener
     participant Email as EmailService
-    participant Brevo as Brevo API
+    participant Failover as FailoverEmailAdapter
 
     User->>Client: Enters email to link
     Client->>Ctrl: POST /api/v1/identities/email/send-otp { email } (Bearer JWT)
@@ -105,26 +104,19 @@ sequenceDiagram
         end
     end
 
-    rect rgb(255, 245, 238)
-        Note over Svc,Redis: Step 2: Multi-Tier Rate Limiting Checks
-        Svc->>Redis: Check userCooldown, emailCooldown, userHourlyCap, emailHourlyCap
-        alt Rate limit exceeded
+    rect rgb(245, 255, 250)
+        Note over Svc,Redis: Step 2: Atomic OTP Generation, Rate Limiting & Storage (Redis Lua EVAL)
+        Svc->>Svc: Generate 6-digit CSPRNG OTP (crypto.randomInt)<br/>& SHA-256 hash (hashString)
+        Svc->>Redis: RedisService.eval(EMAIL_OTP_RATE_LIMIT_LUA_SCRIPT,<br/>5 KEYS, 5 ARGV)
+        Note over Redis: Atomically verifies userCooldown, emailCooldown,<br/>userHourlyCap, emailHourlyCap.<br/>If allowed: sets OTP (TTL 600s), cooldowns (60s),<br/>and increments hourly counters (TTL 3600s).
+        alt Rate limit exceeded ([0, reason])
             Svc-->>Ctrl: 429 OtpRateLimitExceededException
             Ctrl-->>Client: 429 Too Many Requests
         end
     end
 
-    rect rgb(245, 255, 250)
-        Note over Svc,Redis: Step 3: OTP Generation & Persistence
-        Svc->>Svc: Generate 6-digit CSPRNG OTP (crypto.randomInt)
-        Svc->>Svc: Hash OTP with SHA-256 (hashString)
-        Svc->>Redis: SET email_verification_otp:<userId>:<emailHex> (TTL: 600s)
-        Svc->>Redis: SET userCooldown (60s) & emailCooldown (60s)
-        Svc->>Redis: INCR & EXPIRE userHourlyCap & emailHourlyCap (3600s)
-    end
-
     rect rgb(255, 250, 240)
-        Note over Svc,Brevo: Step 4: Asynchronous Notification Dispatch
+        Note over Svc,Failover: Step 3: Asynchronous Notification Dispatch
         Svc->>Bus: emit(EMAIL_VERIFICATION_REQUESTED_EVENT)
         Svc-->>Ctrl: { message, expiresIn: 600, resendAfter: 60 }
         Ctrl-->>Client: 200 OK
@@ -132,8 +124,8 @@ sequenceDiagram
         Bus->>Listener: handleEmailVerificationRequested (async)
         Listener->>DB: resolveUserFirstName(userId)
         Listener->>Email: sendDirect({ to, emailType, templateData })
-        Email->>Brevo: Send email via Brevo SMTP / API
-        Brevo-->>User: Delivers OTP Email
+        Email->>Failover: Send via Resend -> Brevo -> Mailgun
+        Failover-->>User: Delivers OTP Email
     end
 ```
 
@@ -212,7 +204,8 @@ The `EmailVerificationService` enforces defense-in-depth across five security la
 - **Email Cooldown**: Enforces a 60-second cooldown per target email address hash (`rate_limit:email_otp:email:<emailHex>`).
 - **User Hourly Cap**: Limits an individual user to a maximum of 5 OTP requests per hour (`rate_limit:email_otp:hourly:<userId>`).
 - **Email Hourly Cap**: Limits any individual email address to a maximum of 5 OTP requests per hour across all accounts (`rate_limit:email_otp:hourly:email:<emailHex>`). This protects third-party victim inboxes from distributed harassment attacks where an adversary rotates multiple accounts.
-- **Zombie Key Prevention**: After executing Redis `INCR`, the service inspects key TTL. If the key was created without an expiration (`TTL = -1`), it automatically sets a 3,600-second TTL.
+- **Atomic Redis Lua Script Execution (`EMAIL_OTP_RATE_LIMIT_LUA_SCRIPT`)**: All four rate-limit checks (`userCooldown`, `emailCooldown`, `userHourlyCap`, `emailHourlyCap`) and the OTP write execute in a single atomic `RedisService.eval()` round-trip bound to named constants (`EMAIL_OTP_LUA_KEY_INDICES` and `EMAIL_OTP_LUA_ARGV_INDICES`), eliminating TOCTOU race conditions and zombie keys without `EXPIRE` race windows.
+- **In-Memory Fallback**: If Redis is unavailable, the service gracefully falls back to individual check/set calls so OTP operations remain resilient.
 
 ### 2. Cryptographic Security & High Entropy
 
@@ -239,7 +232,7 @@ In adherence to the **Decoupled Notifications Golden Rule**:
 - The `EmailVerificationService` **never** imports `NotificationsModule` or injects `NotificationsService`.
 - Upon successful OTP generation, it emits `EmailVerificationRequestedEvent(userId, email, otp, expiresInSeconds)`.
 - The central [`NotificationEventsListener`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/notifications/listeners/notification-events.listener.ts) intercepts the event asynchronously (`@OnEvent(..., { async: true })`), resolves the user's first name, and invokes [`EmailService.sendDirect()`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/notifications/email/email.service.ts).
-- `EmailService.renderAndSend` compiles [`email-verification-otp.hbs`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/notifications/templates/email-verification-otp.hbs), auto-merges layout defaults (`appUrl`, `currentYear`), and delivers the message via Brevo.
+- `EmailService.renderAndSend` compiles [`email-verification-otp.hbs`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/notifications/templates/email-verification-otp.hbs), auto-merges layout defaults (`appUrl`, `currentYear`), and delivers the message via `FailoverEmailAdapter` (`Resend -> Brevo -> Mailgun`).
 
 ---
 

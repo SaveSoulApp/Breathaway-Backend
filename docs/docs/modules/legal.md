@@ -116,7 +116,7 @@ sequenceDiagram
 
     opt requiresReacceptance === true
         Legal->>Bus: emit(LEGAL_POLICY_UPDATED_EVENT, LegalPolicyUpdatedEvent)
-        Bus->>Listener: Dispatch Push notification to active users
+        Bus->>Listener: handleLegalPolicyUpdated() logs & queues broadcast metadata
     end
 
     Note over Client,Legal: On next app bootstrap / login
