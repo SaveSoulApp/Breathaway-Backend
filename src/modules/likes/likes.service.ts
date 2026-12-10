@@ -174,22 +174,26 @@ export class LikesService extends BaseService {
    *
    * When only raw identity data is supplied (`dto.targetIdentity`), the service either
    * resolves an existing identity by its hashed public value or creates a new unresolved
-   * one. Duplicate likes (same sender → same target, non-deleted) are rejected.
-   * Match resolution is triggered asynchronously after the like is persisted — a failure
-   * there is logged but does NOT roll back the like.
+   * one. Only a live, non-expired `PENDING` like blocks creation; prior `WITHDRAWN`,
+   * `VOIDED`, `DELETED`, or expired `PENDING` rows are resurrected in place due to the
+   * `[senderUserId, targetIdentityId]` unique constraint. Match resolution runs synchronously
+   * by default (failures are logged without rolling back the like or credit deduction),
+   * or asynchronously when `isAsync` is `true`.
    *
-   * Created likes have no expiry (`expiresAt = null`) and remain valid indefinitely
-   * until explicitly withdrawn or deleted by the sender.
+   * Likes default to no expiry (`expiresAt = null`) unless `dto.expiryDays` is set, in
+   * which case `timezone` computes end-of-day in the caller's local calendar.
    *
-   * @param userId   - UUID of the authenticated user sending the like.
-   * @param dto      - Payload containing the target identity reference, intent, and optional label.
-   * @param timezone - Optional IANA timezone string. Reserved for future use (e.g. time-limited likes).
-   * @param isAsync  - When true, match resolution runs in the background. Defaults to false (synchronous).
-   * @returns The created like with the decrypted target identity `publicValue` attached.
-   * @throws {BadRequestException} When neither `targetIdentityId` nor `targetIdentity` is supplied,
-   *   or when the user attempts to like an identity that maps to themselves.
-   * @throws {NotFoundException} When the resolved `targetIdentityId` does not exist in the database.
-   * @throws {ConflictException} When a non-deleted like from this user to the same identity already exists.
+   * @param userId - ULID of the authenticated user sending the like.
+   * @param dto - Payload containing target identity reference, intent, and optional label/expiry.
+   * @param timezone - Optional IANA timezone used with `dto.expiryDays` to anchor end-of-day expiry.
+   * @param isAsync - When `true`, match resolution runs in the background; defaults to `false` (synchronous).
+   * @returns The created or resurrected like with decrypted `publicValue` and match resolution info.
+   * @throws {InsufficientCreditsException} When the sender lacks credits to create a like.
+   * @throws {MissingTargetIdentityException} When neither `targetIdentityId` nor `targetIdentity` is supplied.
+   * @throws {IdentityNotFoundException} When the resolved `targetIdentityId` does not exist.
+   * @throws {SelfLikeException} When the target identity belongs to the sender.
+   * @throws {AlreadyLikedException} When a live, non-expired `PENDING` like already exists.
+   * @throws {AlreadyMatchedException} When an `ACTIVE` match already exists with the target user.
    */
   async create(
     userId: string,
@@ -743,10 +747,10 @@ export class LikesService extends BaseService {
    * Only non-soft-deleted likes are returned; a deleted like is treated the same
    * as non-existent from the caller's perspective.
    *
-   * @param id     - UUID of the like to retrieve.
-   * @param userId - UUID of the user who must own the like.
+   * @param id - ULID of the like to retrieve.
+   * @param userId - ULID of the user who must own the like.
    * @returns The like with decrypted target identity data.
-   * @throws {NotFoundException} When no non-deleted like with the given ID exists for this user.
+   * @throws {LikeNotFoundException} When no non-deleted like with the given ID exists for this user.
    */
   async findOneForUser(id: string, userId: string) {
     const ctx = { likeId: id, userId };
@@ -777,11 +781,11 @@ export class LikesService extends BaseService {
    * likes may be deleted; MATCHED or VOIDED likes must be managed via their own lifecycle
    * endpoints. Emits a LIKE_DELETED audit event on success.
    *
-   * @param id     - UUID of the like to delete.
-   * @param userId - UUID of the user who must own the like.
+   * @param id - ULID of the like to delete.
+   * @param userId - ULID of the user who must own the like.
    * @returns `{ success: true }` on successful deletion.
-   * @throws {NotFoundException} When no non-deleted like with the given ID exists for this user.
-   * @throws {BadRequestException} When the like is not in PENDING status.
+   * @throws {LikeNotFoundException} When no non-deleted like with the given ID exists for this user.
+   * @throws {InvalidLikeStateException} When the like is not in PENDING status.
    */
   async delete(id: string, userId: string) {
     const ctx = { likeId: id, userId };
@@ -878,11 +882,11 @@ export class LikesService extends BaseService {
    * updateable even after a like has been MATCHED or VOIDED, so users can always personalise
    * their history. Passing `null` in the DTO clears any existing label.
    *
-   * @param id     - UUID of the like to update.
-   * @param userId - UUID of the user who must own the like.
-   * @param dto    - New label value; `null` clears the field.
+   * @param id - ULID of the like to update.
+   * @param userId - ULID of the user who must own the like.
+   * @param dto - New label value; `null` clears the field.
    * @returns The updated like with decrypted target identity data.
-   * @throws {NotFoundException} When no non-deleted like with the given ID exists for this user.
+   * @throws {LikeNotFoundException} When no non-deleted like with the given ID exists for this user.
    */
   async updateLabel(
     id: string,

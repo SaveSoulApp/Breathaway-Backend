@@ -16,8 +16,11 @@ The `AuthModule` is the gateway for user onboarding, logins, session handling, a
 - **Targeted Signout (`/signout`)**: Securely terminates active sessions—either targeted to a specific device family or globally across all devices.
 - **Sub-Millisecond Active Session Caching**: Validates active access tokens against an in-memory Redis Set (`user:active:<userId>`), reducing warm authorization latency to ~1.16 ms and eliminating 96.7% of repetitive PostgreSQL queries.
 - **Multi-Device Session Granularity**: Isolates device access token JTIs within the Redis Set, enabling targeted single-device signout (via `@CurrentJti()`) without invalidating concurrent active sessions on other devices.
-- **Social Integration (`/social-signin`)**: Authenticates users using external credentials (e.g. Instagram OAuth).
-- **Developer Login (`/api/v1/admin/dev-login`)**: Simplifies local manual testing by bypassing full Firebase integrations if configured (managed by `AdminController` via `AuthService.devLogin`).
+- **Mandatory Legal Consent Capture**: Enforces cumulative (`acceptedTermsAndPolicies`) or explicit (`acceptedLegalDocs`) legal agreement acceptance atomically during user provisioning (`Terms of Service`, `Privacy Policy`, `Cancellation Policy`).
+- **Developer Login (`/api/v1/admin/dev-login`)**: Simplifies local/staging testing by bypassing Firebase verification when protected by both `AdminOidcAuthGuard` and `@NonProductionOnly()` (returns `404` in production).
+
+> [!NOTE]
+> The legacy `POST /api/v1/auth/social` endpoint is permanently disabled (`410 GoneException`) to prevent unverified account takeover. Social identities are linked after primary authentication via verified flows (e.g. Instagram DM OTP).
 
 ---
 
@@ -50,18 +53,18 @@ BreathAway implements a dual-token architecture designed to balance low API late
 
 Every issued refresh token is persisted in PostgreSQL as a `UserSession` record:
 
-| Field           | Type                            | Description                                                                                                                    |
-| :-------------- | :------------------------------ | :----------------------------------------------------------------------------------------------------------------------------- |
-| **`id`**        | String (ULID)                   | Primary key identifier for the session record.                                                                                 |
-| **`userId`**    | String                          | Foreign key referencing the authenticating user (`User`). Cascades on account deletion.                                        |
-| **`jti`**       | String (`@unique`)              | Unique JWT ID (32-character nanoid) embedded in the refresh token claims. Acts as an O(1) indexed lookup key.                  |
-| **`tokenHash`** | String (`@unique @db.Char(64)`) | SHA-256 hash of the issued refresh token string. Protects against offline database compromise.                                 |
-| **`familyId`**  | String (`@@index`)              | Lineage identifier (24-character nanoid) shared across all tokens generated in a continuous rotation chain on a single device. |
-| **`deviceId`**  | String?                         | Hardware or installation identifier passed via client headers (`x-device-id`).                                                 |
-| **`userAgent`** | String?                         | Client application and OS string recorded from `x-user-agent` or standard `user-agent`.                                        |
-| **`ipAddress`** | String?                         | Client IP address recorded from proxy forwarding headers (`x-forwarded-for`, `x-real-ip`).                                     |
-| **`expiresAt`** | DateTime (`@@index`)            | Expiration timestamp matching the token's JWT `exp` claim.                                                                     |
-| **`revokedAt`** | DateTime?                       | Timestamp marking when this session was rotated, signed out, or invalidated.                                                   |
+| Field           | Type                        | Description                                                                                                                               |
+| :-------------- | :-------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| **`id`**        | String (ULID)               | Primary key identifier for the session record.                                                                                            |
+| **`userId`**    | String                      | Foreign key referencing the authenticating user (`User`). Cascades on account deletion.                                                   |
+| **`jti`**       | String (`@unique`)          | Unique JWT ID (32-character nanoid) embedded in the refresh token claims. Acts as an O(1) indexed lookup key.                             |
+| **`tokenHash`** | Bytes (`@unique @db.ByteA`) | 32-byte raw SHA-256 digest of the issued refresh token string. Protects against offline database compromise with compact binary indexing. |
+| **`familyId`**  | String (`@@index`)          | Lineage identifier (24-character nanoid) shared across all tokens generated in a continuous rotation chain on a single device.            |
+| **`deviceId`**  | String?                     | Hardware or installation identifier passed via client headers (`x-device-id`).                                                            |
+| **`userAgent`** | String?                     | Client application and OS string recorded from `x-user-agent` or standard `user-agent`.                                                   |
+| **`ipAddress`** | String?                     | Client IP address recorded from proxy forwarding headers (`x-forwarded-for`, `x-real-ip`).                                                |
+| **`expiresAt`** | DateTime (`@@index`)        | Expiration timestamp matching the token's JWT `exp` claim.                                                                                |
+| **`revokedAt`** | DateTime?                   | Timestamp marking when this session was rotated, signed out, or invalidated.                                                              |
 
 ### 4. Token Families (`familyId`) & Breach Containment (RFC 6819)
 
@@ -95,7 +98,7 @@ The `POST /api/v1/auth/signout` endpoint enables granular session termination ac
 
 ### 6. Standardized Response Contract (`UserAuthResponseDto`)
 
-All authentication endpoints (`/signup`, `/signin`, `/social-signin`, `/refresh`, as well as `/admin/dev-login`) return a strictly standardized, pure `camelCase` response model:
+All authentication endpoints (`/signup`, `/signin`, `/signin-or-signup`, `/refresh`, as well as `/admin/dev-login`) return a strictly standardized, pure `camelCase` response model:
 
 ```json
 {
@@ -217,6 +220,16 @@ Testing with 30 authenticated API requests within a 3-minute window confirms the
 
 ---
 
+### 9. Mandatory Legal Consent Capture at Registration
+
+During user registration (`POST /api/v1/auth/signup` or new-account creation in `POST /api/v1/auth/signin` / `signin-or-signup`), `AuthSignupRequestDto` and `AuthSigninRequestDto` enforce acceptance of all mandatory legal policies (`TERMS_OF_SERVICE`, `PRIVACY_POLICY`, `CANCELLATION_POLICY`):
+
+- **Cumulative Consent (`acceptedTermsAndPolicies: true`)**: Automatically resolves the latest active and effective version of each mandatory document in `LegalDocumentVersion` and writes `UserLegalConsent` rows with `context: SIGNUP`.
+- **Explicit Version Breakdown (`acceptedLegalDocs[]`)**: Allows clients to submit exact `{ documentType, version }` pairs verified against all `MANDATORY_SIGNUP_DOCUMENTS`.
+- **Transactional Atomicity**: `AuthCredentialService.createUserWithCredential()` delegates to `LegalService.resolveAndRecordSignupConsents(tx, ...)` inside the same Prisma `$transaction` that creates the `User` and `Identity` records, ensuring no account can be provisioned without an auditable consent trail (see [Legal Module](./legal.md)).
+
+---
+
 ## 🔒 Secondary Credential Linking & Conflict Resolution
 
 When an authenticated user wants to add a secondary authentication method (such as attaching a backup phone number or email to their profile via `/add-secondary`), the backend executes strict identity verification routines to prevent account hijacking or profile overlap.
@@ -248,24 +261,24 @@ flowchart TD
 
 ### Module Entry Point
 
-- **[AuthModule](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/auth.module.ts)**: Configures Passport strategies, JWT modules, and registers the Auth controller and service.
+- **`AuthModule` (`src/modules/auth/auth.module.ts`)**: Configures Passport strategies, JWT modules, and registers the Auth controller and service.
 
 ### Controller
 
-- **[AuthController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/auth.controller.ts)**: Exposes endpoints for user registration, authentication, social sign-ins, and logout actions.
+- **`AuthController` (`src/modules/auth/auth.controller.ts`)**: Exposes endpoints for user registration, authentication, social sign-ins, and logout actions.
   - Route Prefix: `/api/v1/auth`
 
 ### Services
 
-- **[AuthService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/auth.service.ts)**: Orchestrates user authentication flows, Firebase ID token verification, social profile claiming, account deletion teardown, and delegates token lifecycle operations.
-- **[AuthTokenService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/services/auth-token.service.ts)**: Handles access token signing, refresh token rotation (RTR), SHA-256 token hashing, `familyId` lineage tracking, atomic CAS session transitions, and targeted/global signouts.
-- **[JwtAuthCacheService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/services/jwt-auth-cache.service.ts)**: Manages in-memory active session Sets (`user:active:<userId>`), multi-device token JTIs, single-device signout removal (`SREM`), 15-minute revocation blacklists (`auth:revoked:<jti>`), and atomic pipelined TTL refreshes in Redis.
-- **[AuthCredentialService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/services/auth-credential.service.ts)**: Encapsulates user credential creation, primary/secondary credential associations, OTP-based verification workflows, and anti-evasion block re-linking.
-- **[JwtModule](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/auth/jwt.module.ts)**: Dedicated JWT configuration provider.
+- **`AuthService` (`src/modules/auth/auth.service.ts`)**: Orchestrates user authentication flows, Firebase ID token verification, social profile claiming, account deletion teardown, and delegates token lifecycle operations.
+- **`AuthTokenService` (`src/modules/auth/services/auth-token.service.ts`)**: Handles access token signing, refresh token rotation (RTR), SHA-256 token hashing, `familyId` lineage tracking, atomic CAS session transitions, and targeted/global signouts.
+- **`JwtAuthCacheService` (`src/modules/auth/services/jwt-auth-cache.service.ts`)**: Manages in-memory active session Sets (`user:active:<userId>`), multi-device token JTIs, single-device signout removal (`SREM`), 15-minute revocation blacklists (`auth:revoked:<jti>`), and atomic pipelined TTL refreshes in Redis.
+- **`AuthCredentialService` (`src/modules/auth/services/auth-credential.service.ts`)**: Encapsulates user credential creation, primary/secondary credential associations, OTP-based verification workflows, and anti-evasion block re-linking.
+- **`JwtModule` (`src/modules/auth/jwt.module.ts`)**: Dedicated JWT configuration provider.
 
 ### Decorators
 
-- **[@CurrentJti()](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/decorators/current-user-id.decorator.ts)**: Route parameter decorator that extracts the active access token's `jti` from `req.user.jti` populated by `JwtStrategy`, enabling targeted single-device signout.
+- **`@CurrentJti()` (`src/common/decorators/current-user-id.decorator.ts`)**: Route parameter decorator that extracts the active access token's `jti` from `req.user.jti` populated by `JwtStrategy`, enabling targeted single-device signout.
 
 ---
 

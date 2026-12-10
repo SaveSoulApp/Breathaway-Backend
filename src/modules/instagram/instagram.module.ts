@@ -6,13 +6,15 @@ import { InstagramController } from './instagram.controller';
 import { InstagramService } from './instagram.service';
 
 /**
- * Encapsulates Instagram Graph API integration — refreshing user and system
- * access tokens to keep long-lived credentials valid before they expire.
+ * Encapsulates Meta/Instagram Graph API integration — refreshing user access tokens
+ * and sending direct messages (e.g., Instagram DM OTP verification confirmations).
  *
- * Providers:
- *   - InstagramController: exposes admin-only HTTP endpoints for token refresh operations.
- *   - InstagramService: orchestrates Graph API calls and persists refreshed tokens
- *     to GCP Secret Manager.
+ * Imports:
+ *   - GcpSecretManagerModule: reads `access-token-instagram` (and persists manual refreshes).
+ *
+ * Exports:
+ *   - InstagramService: exposes `sendDirectMessage`, `refreshAccessToken`, and deprecated
+ *     `refreshSystemAccessToken` to IdentityWorkflowsModule and MaintenanceModule.
  */
 @Module({
   imports: [GcpSecretManagerModule],

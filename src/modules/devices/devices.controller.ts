@@ -82,7 +82,7 @@ export class DevicesController extends BaseController {
    * or overridden by custom client identity headers extracted by the `@ClientIdentity`
    * decorator — headers take precedence over body values when present.
    *
-   * @param userId - UUID of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @param deviceId - Physical device identifier extracted from the request header, if provided.
    * @param userAgentData - Parsed x-user-agent metadata (version, platform) from the request header.
    * @param createDeviceDto - Push token and optional device metadata.
@@ -127,7 +127,7 @@ export class DevicesController extends BaseController {
   /**
    * Returns all devices registered by the authenticated user, ordered by registration date descending.
    *
-   * @param userId - UUID of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @returns An array of device records belonging to the user; empty array if none are registered.
    */
   async getUserDevices(@CurrentUserId() userId: string) {
@@ -150,7 +150,7 @@ export class DevicesController extends BaseController {
   /**
    * Retrieves a single device record, scoped to the authenticated user.
    *
-   * @param userId - UUID of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @param deviceId - ULID of the device record to retrieve.
    * @returns The matching device record.
    * @throws {NotFoundException} When no device with the given ID exists for this user.
@@ -181,7 +181,7 @@ export class DevicesController extends BaseController {
    * Use this when the push token has been rotated and all device metadata
    * should be re-submitted. For partial changes, prefer PATCH.
    *
-   * @param userId - UUID of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @param deviceId - ULID of the device record to update.
    * @param updateDeviceDto - Complete replacement payload for the device.
    * @returns The updated device record.
@@ -215,7 +215,7 @@ export class DevicesController extends BaseController {
    * Unspecified fields retain their existing values. Commonly used to update
    * the push token or toggle the `isActive` flag without re-submitting all device metadata.
    *
-   * @param userId - UUID of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @param deviceId - ULID of the device record to patch.
    * @param patchDeviceDto - Subset of device fields to update.
    * @returns The patched device record.
@@ -245,7 +245,7 @@ export class DevicesController extends BaseController {
   /**
    * Permanently removes a device record, stopping push notifications to that token.
    *
-   * @param userId - UUID of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @param deviceId - ULID of the device record to delete.
    * @throws {NotFoundException} When no device with the given ID exists for this user.
    */

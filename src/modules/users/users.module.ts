@@ -12,7 +12,15 @@ import { DsarExportWorkerService } from './services/dsar-export-worker.service';
 import { UsersController } from './users.controller';
 
 /**
- * Users module encapsulating account-level operations, compliance, and DSAR data portability.
+ * Users module encapsulating account-level operations, GDPR compliance, and DSAR data portability.
+ *
+ * Imports:
+ *   - PrismaModule: persists and queries `DsarExport` and user compliance records.
+ *   - PubSubModule: enqueues and ingests asynchronous DSAR ZIP generation jobs.
+ *   - ChatsModule: exports E2EE chat room metadata/history for user data portability.
+ *   - IdentityCryptoModule: decrypts user profile and identity PII inside DSAR exports.
+ *   - GcpStorageModule: uploads encrypted ZIP archives and mints V4 signed download URLs.
+ *   - BigQueryModule: exports analytics/audit records scoped to the requesting user.
  */
 @Module({
   imports: [

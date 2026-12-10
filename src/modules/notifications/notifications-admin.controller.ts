@@ -25,7 +25,7 @@ import { NotificationsService } from './notifications.service';
 /**
  * Administrative HTTP controller for notification operations.
  *
- * Dedicated to administrative multi-channel dispatch (Push, Email, SMS).
+ * Dedicated to administrative multi-channel dispatch (Push, Email, In-App, WhatsApp).
  * Protected at class level with Google OIDC Bearer Authentication (`AdminOidcAuthGuard`).
  */
 @ApiTags('Admin - Notifications')
@@ -46,7 +46,7 @@ export class NotificationsAdminController extends BaseController {
   }
 
   /**
-   * Dispatches a multi-channel notification (Push, Email, SMS) to target users.
+   * Dispatches a multi-channel notification (Push, Email, In-App, WhatsApp) to target users.
    *
    * Queues the request via Google Cloud Pub/Sub for asynchronous processing and delivery.
    */
@@ -55,7 +55,7 @@ export class NotificationsAdminController extends BaseController {
   @ApiOperation({
     summary: 'Dispatch multi-channel notifications (Admin)',
     description:
-      'Queues multi-channel notifications (Push, Email, SMS) for specified users via Pub/Sub. Requires HTTP Basic Auth with admin credentials.',
+      'Queues multi-channel notifications (Push, Email, In-App, WhatsApp) for specified users via Pub/Sub. Requires Google OIDC Bearer authentication (`AdminOidcAuthGuard`).',
   })
   @ApiResponse({
     status: HttpStatus.ACCEPTED,
@@ -64,7 +64,7 @@ export class NotificationsAdminController extends BaseController {
   })
   @ApiResponse({
     status: HttpStatus.UNAUTHORIZED,
-    description: 'Invalid or missing admin Basic Auth credentials.',
+    description: 'Invalid or missing admin Google OIDC Bearer credentials.',
   })
   async send(
     @Body() dto: SendNotificationRequestDto,

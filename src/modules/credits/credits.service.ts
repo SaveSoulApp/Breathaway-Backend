@@ -84,7 +84,7 @@ export class CreditsService extends BaseService {
    * This produces the correct result both before and after the cron runs,
    * making the balance cron-independent.
    *
-   * @param userId - UUID of the user whose balance to compute.
+   * @param userId - ULID of the user whose balance to compute.
    * @param tx     - Optional Prisma transaction client; falls back to the shared
    *                 PrismaService instance when omitted.
    * @returns The net spendable credit balance; returns `0` when no entries exist.
@@ -169,7 +169,7 @@ export class CreditsService extends BaseService {
    * so that prior spends (debits) are properly deducted from the earliest expiring
    * bundles, and only the unconsumed remainder of unexpired bundles is returned.
    *
-   * @param userId - UUID of the user whose expiring credits to compute.
+   * @param userId - ULID of the user whose expiring credits to compute.
    * @param tx     - Optional Prisma transaction client.
    * @param asOf   - Optional reference date for expiry evaluation (defaults to now).
    * @returns An array of active credit bundles and their remaining balances.
@@ -255,7 +255,7 @@ export class CreditsService extends BaseService {
    * (without a `T` component) are automatically expanded to end-of-day UTC
    * so the filter is inclusive of all records on that calendar day.
    *
-   * @param userId - UUID of the user whose ledger to query.
+   * @param userId - ULID of the user whose ledger to query.
    * @param query  - Pagination, sorting, and filter parameters from the request.
    * @returns A paginated result set with entries and metadata (totals, page info).
    */
@@ -376,10 +376,10 @@ export class CreditsService extends BaseService {
    * Fetches a single credit ledger entry by ID, scoped to the requesting user.
    *
    * The `userId` scope prevents users from reading other users' transaction
-   * records even if they know a valid entry UUID.
+   * records even if they know a valid entry ULID.
    *
-   * @param userId - UUID of the authenticated user; used to enforce row-level ownership.
-   * @param id     - UUID of the ledger entry to retrieve.
+   * @param userId - ULID of the authenticated user; used to enforce row-level ownership.
+   * @param id     - ULID of the ledger entry to retrieve.
    * @returns The matching ledger entry with its transaction details.
    * @throws {NotFoundException} When no entry exists for the given `id` owned by `userId`.
    */
@@ -414,10 +414,11 @@ export class CreditsService extends BaseService {
    * emitting an audit event for traceability.
    *
    * **Expiry policy:**
-   * Credits are permanent by default (`expiresAt = null`). Only grants with a
-   * `CreditSource` of `BONUS`, `REFERRAL`, or `ADMIN` may carry an optional
-   * expiry window via `dto.expiryDays`. `PURCHASE` and `SUBSCRIPTION` credits
-   * are always permanent — customers paid for them and should not lose them.
+   * Credits are permanent by default (`expiresAt = null`). When `dto.expiryDays`
+   * is supplied (intended for `BONUS`, `REFERRAL`, or `ADMIN` grants; `PURCHASE`
+   * and `SUBSCRIPTION` callers omit `expiryDays` so paid credits never expire),
+   * `expiresAt` is computed as `now + expiryDays` aligned to end-of-day in
+   * `timezone` when provided, or UTC days otherwise.
    *
    * `LIKE_USAGE` is a system-only source reserved for automated debit
    * processing; manually granting credits under this source is blocked to
@@ -425,10 +426,11 @@ export class CreditsService extends BaseService {
    * grant can be committed atomically alongside related operations (e.g.,
    * a purchase confirmation).
    *
-   * @param dto - Recipient, amount, source, optional reference ID, and optional expiry window in days.
-   * @param tx  - Optional Prisma transaction client for atomic multi-step operations.
+   * @param dto      - Recipient, amount, source, optional reference ID, and optional expiry window in days.
+   * @param tx       - Optional Prisma transaction client for atomic multi-step operations.
+   * @param timezone - Optional IANA timezone string used to align `expiresAt` to the user's local end-of-day.
    * @returns The newly created `CreditLedger` record.
-   * @throws {BadRequestException} When `dto.source` is `LIKE_USAGE`.
+   * @throws {InvalidCreditSourceException} When `dto.source` is `LIKE_USAGE`.
    */
   async grantCredits(
     dto: GrantCreditsRequestDto,
@@ -617,7 +619,7 @@ export class CreditsService extends BaseService {
    * Delegates the balance computation to `getBalance`, accepting the same
    * optional transaction client to allow atomic read-then-write patterns.
    *
-   * @param userId         - UUID of the user to check.
+   * @param userId         - ULID of the user to check.
    * @param requiredAmount - Minimum credit balance required; defaults to `1`.
    * @param tx             - Optional Prisma transaction client for consistency
    *                         within an ongoing transaction.
@@ -767,9 +769,13 @@ export class CreditsService extends BaseService {
 
   /**
    * Pub/Sub listener that receives a batch of user IDs from the warning fan-out
-   * coordinator and dispatches exactly-once warnings for bundles expiring in 7 days.
+   * coordinator and emits `CREDIT_BUNDLE_EXPIRING_EVENT` warnings for bundles
+   * expiring within `(asOf, asOf + 7 days]`.
    *
-   * @param payload - Decoded Pub/Sub message body containing `userIds`.
+   * Once-per-window delivery relies on the daily scheduler targeting discrete
+   * rolling horizons rather than stateful deduplication inside this handler.
+   *
+   * @param payload - Decoded Pub/Sub message body containing `userIds` and `asOf`.
    */
   @PubSubListener(PubSubEvent.CREDIT_EXPIRY_WARNING_BATCH)
   async handleExpiryWarningBatch(

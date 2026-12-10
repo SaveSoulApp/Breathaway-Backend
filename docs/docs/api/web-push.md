@@ -310,6 +310,9 @@ The backend automatically enriches every push notification with navigation links
 | **`LIKE_SENT`**                  | `/likes`                      | `https://www.breathaway.app/app/likes`               | `targetMaskedValue`, `targetLabel`                  |
 | **`LIKE_WITHDRAWN`**             | `/likes`                      | `https://www.breathaway.app/app/likes`               | `targetMaskedValue`                                 |
 | **`LIKES_EXPIRED`**              | `/likes`                      | `https://www.breathaway.app/app/likes`               | `count`, `expiryDate`                               |
+| **`LIKE_RECEIVED`**              | `/likes`                      | `https://www.breathaway.app/app/likes`               | `—` (anonymous alert)                               |
+| **`LIKE_RECEIVED_WITH_HINT`**    | `/likes`                      | `https://www.breathaway.app/app/likes`               | `maskedHint`, `hintIdentityType`                    |
+| **`LEGAL_POLICY_UPDATED`**       | `/legal/consents`             | `https://www.breathaway.app/app/legal/consents`      | `documentType`, `version`, `effectiveAt`            |
 | **`WELCOME`**                    | `/explore`                    | `https://www.breathaway.app/app/explore`             | `name`                                              |
 | **`DEVICE_ADDED`**               | `/settings/devices`           | `https://www.breathaway.app/app/settings/devices`    | `platform`, `deviceId`                              |
 | **`IDENTITY_ADDED` / `REMOVED`** | `/settings/identities`        | `https://www.breathaway.app/app/settings/identities` | `identityType`, `maskedValue`                       |

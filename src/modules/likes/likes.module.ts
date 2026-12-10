@@ -19,6 +19,7 @@ import { LikesService } from './likes.service';
  *     response can include the plaintext publicValue for display.
  *   - MatchResolverModule: checks after every new like whether a mutual match has
  *     formed and transitions both likes to MATCHED status accordingly.
+ *   - CreditsModule: checks credit availability and deducts credits atomically with like persistence.
  */
 @Module({
   imports: [

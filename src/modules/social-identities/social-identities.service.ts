@@ -42,12 +42,12 @@ export class SocialidentitiesService extends BaseService {
    * @param instagramId - The Instagram user ID (numeric string) to verify.
    * @returns A normalised profile DTO including follower count, verification
    *   badge, and mutual follow status relative to the business account.
-   * @throws {InternalServerErrorException} When `INSTAGRAM_ACCESS_TOKEN` is
+   * @throws {MissingSocialIdentityConfigException} When `INSTAGRAM_ACCESS_TOKEN` is
    *   absent from the environment configuration.
-   * @throws {BadRequestException} When the Instagram API responds with a
+   * @throws {SocialIdentityApiException} When the Graph API responds with a
    *   client-level error (e.g., invalid ID, insufficient permissions).
-   * @throws {BadGatewayException} When a network or unexpected error occurs
-   *   while communicating with the Instagram Graph API.
+   * @throws {SocialIdentityNetworkException} When a network or unexpected error occurs
+   *   while communicating with the Graph API.
    */
   async verifyInstagramIdentity(
     userId: string | null,

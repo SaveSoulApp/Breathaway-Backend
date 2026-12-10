@@ -17,7 +17,7 @@ In a high-scale microservice or modular monolith environment running on **Google
 3. **Log Inconsistency & PII Leaks**: Unhandled HTTP exceptions often dump raw Axios error payloads (containing authorization bearer tokens, customer emails, or private phone numbers) directly to standard output.
 4. **Brittle Unit Testing**: Calling `import axios from 'axios'` directly in domain services forces test suites to rely on monkey-patching `jest.mock('axios')`, polluting global test state and breaking type safety.
 
-To solve these challenges, all outbound HTTP communication is centralized in the global [`HttpClientModule`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/infrastructure/http/http-client.module.ts) and [`HttpClientService`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/infrastructure/http/http-client.service.ts).
+To solve these challenges, all outbound HTTP communication is centralized in the global `HttpClientModule` (`src/infrastructure/http/http-client.module.ts`) and `HttpClientService` (`src/infrastructure/http/http-client.service.ts`).
 
 ---
 
@@ -83,7 +83,7 @@ The client intercepts all completions and failures:
 
 ## 3. The `IHttpClient` Contract
 
-The service implements the strongly-typed [`IHttpClient`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/infrastructure/http/http-client.interface.ts) interface:
+The service implements the strongly-typed `IHttpClient` (`src/infrastructure/http/http-client.interface.ts`) interface:
 
 ```typescript
 export interface IHttpClient {

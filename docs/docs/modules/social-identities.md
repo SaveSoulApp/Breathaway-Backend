@@ -19,7 +19,7 @@ The `SocialIdentitiesModule` handles linking secondary social network identities
 
 ### 1. Stateless Verification
 
-The `verifyInstagramIdentity` method interacts with the Graph API purely to read data (followers, business status, verification badge). It is completely stateless—it does not persist anything in the database. It expects the caller (e.g., `IdentityWorkflows`) to handle state mutations after a successful read.
+The `verifyInstagramIdentity` method interacts with the Meta Graph API (`https://graph.facebook.com/{instagramId}`) purely to read data (followers, business status, verification badge). It is completely stateless—it does not persist anything in the database. It expects the caller (e.g., `IdentityWorkflows`) to handle state mutations after a successful read.
 
 ### 2. PII-Safe API Error Handling
 
@@ -35,9 +35,9 @@ To protect against SSRF and Graph API path/query parameter injection, `instagram
 
 ### Controller
 
-- **[SocialIdentitiesController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/social-identities/social-identities.controller.ts)**: Handles social identity verification workflows for internal administrators, protected by `AdminBasicAuthGuard`.
+- **`SocialIdentitiesController` (`src/modules/social-identities/social-identities.controller.ts`)**: Handles social identity verification workflows for internal administrators, protected by `AdminOidcAuthGuard` (`@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
   - Route Prefix: `/api/v1/social-identities`
 
 ### Service
 
-- **[SocialIdentitiesService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/social-identities/social-identities.service.ts)**: Saves and manages social profiles inside the `Identity` model database layer.
+- **`SocialIdentitiesService` (`src/modules/social-identities/social-identities.service.ts`)**: Saves and manages social profiles inside the `Identity` model database layer.

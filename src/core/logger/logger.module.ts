@@ -3,10 +3,11 @@ import { LoggerService } from './logger.service';
 import { LoggingInterceptor } from './logging.interceptor';
 
 /**
- * Encapsulates application-wide logging configuration and related interceptors.
+ * Encapsulates application-wide structured logging configuration and HTTP lifecycle tracing.
  *
- * Registers the Pino-based LoggerService globally, sets up the HTTP request/response
- * logging interceptor, and provides the global exception filter for standardized error formatting.
+ * Registers the Pino-based `LoggerService` and `LoggingInterceptor` globally. Global
+ * HTTP exception serialization is handled separately by `GlobalExceptionFilter` and
+ * `PrismaExceptionFilter`, registered in `main.ts`.
  *
  * Exports:
  *   - LoggerService: Exposed globally so feature modules can create contextual loggers.

@@ -150,13 +150,10 @@ export class AppleSubscriptionService extends BaseService {
    *
    * 1. Validates JWS format (header.payload.signature).
    * 2. Decodes header and validates algorithm (ES256) and x5c certificate chain presence.
-   * 3. Parses X.509 certificates and checks validity dates against current time.
-   * 4. Validates certificate chain signatures:
-   *    - Leaf certificate is signed by intermediate certificate.
-   *    - Intermediate certificate is signed by Apple Root CA - G3.
-   *    - Root certificate matches trusted Apple Root CA - G3 (fingerprint verification).
-   * 5. Validates ES256 cryptographic signature using the leaf certificate's public key.
-   * 6. Parses and returns the verified JSON payload.
+   * 3. Parses X.509 certificates from the `x5c` header (`>= 2` certificates; supports leaf+intermediate
+   *    against trusted Apple Root CA - G3, or leaf+intermediate+embedded root), verifying dates and chain signatures.
+   * 4. Validates ES256 cryptographic signature using the leaf certificate's public key.
+   * 5. Parses and returns the verified JSON payload.
    *
    * @param jws - Compact JWS string received from Apple.
    * @returns Cryptographically verified and decoded payload object.
@@ -422,6 +419,10 @@ export class AppleSubscriptionService extends BaseService {
   // Private validation helpers
   // ──────────────────────────────────────────────
 
+  /**
+   * Validates decoded Apple S2S notification claims (`notificationType`, `APPLE_BUNDLE_ID`,
+   * and `environment`, rejecting Sandbox payloads when `NODE_ENV === 'production'`).
+   */
   private validateNotificationClaims(payload: AppleJwsPayload): void {
     if (
       !payload.notificationType ||
@@ -470,6 +471,10 @@ export class AppleSubscriptionService extends BaseService {
     }
   }
 
+  /**
+   * Validates decoded Apple StoreKit transaction claims (`APPLE_BUNDLE_ID` and `environment`,
+   * rejecting Sandbox transactions when `NODE_ENV === 'production'`).
+   */
   private validateTransactionClaims(tx: AppleTransactionInfo): void {
     const expectedBundleId = this.configService.get<string>('APPLE_BUNDLE_ID');
     if (expectedBundleId && tx.bundleId && tx.bundleId !== expectedBundleId) {

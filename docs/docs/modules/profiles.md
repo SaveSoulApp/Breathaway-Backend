@@ -112,7 +112,7 @@ Multiple backend modules consume user profile names for push notifications, mess
 
 | Consuming Module          | Service / Handler                      | Usage & Decryption Context                                                                                                               |
 | :------------------------ | :------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
-| **`ProfilesModule`**      | `ProfilesService`                      | Decrypts profile records upon retrieval (`getProfileByUserId`, `getProfileById`). Encrypts on writes (`create`, `update`, `patch`).      |
+| **`ProfilesModule`**      | `ProfilesService`                      | Decrypts profile records upon retrieval (`getProfileByUserId`). Encrypts on writes (`createProfile`, `updateProfile`, `patchProfile`).   |
 | **`NotificationsModule`** | `NotificationEventsListener`           | Decrypts recipient first name across 9 domain event listeners (device registered, like sent, auth codes, credit top-ups, chat messages). |
 | **`NotificationsModule`** | `NotificationsService`                 | Decrypts profile name during single-recipient dispatch (`enrichRecipientProfile`).                                                       |
 | **`NotificationsModule`** | `NotificationRecipientResolverService` | Decrypts profile recipient names when looking up email and SMS contact endpoints.                                                        |
@@ -162,14 +162,6 @@ Because profiles are highly related to matching, many guards and services need t
 
 During user onboarding (orchestrated by the workflows module), a profile record is created and linked to the new user ID. The module ensures that a user cannot progress in the app without completing their basic profile attributes.
 
-### 2. Privacy-Scoped Visibility Gatekeeper
+### 2. Strict Self-Scoped Access
 
-To prevent scraping and ensure privacy, profile details are not publicly accessible. The module enforces a strict access boundary:
-
-- A user can always view their own profile.
-- A user can only view another user's profile if they are an Administrator OR if there is an **`ACTIVE` Match relationship** between them.
-- Attempting to load the profile of a non-matched user results in access denial, preventing data exposure.
-
-### 3. De-normalization & Search Synchronization
-
-To optimize search queries and recommendations, the module coordinates with caching layers and indexes, ensuring profile details are available for match-matching lookups while maintaining PostgreSQL database normalization.
+All profile endpoints (`POST`, `GET`, `PUT`, `PATCH`, and deprecated `DELETE` under `/api/v1/profiles`) are strictly scoped to the authenticated caller via `@CurrentUserId()`. Direct ID-based lookups (`GET /api/v1/profiles/:id`) were removed to prevent unauthorized profile enumeration; matched partner details are returned only through perspective-normalized [Matches Module](./matches.md) responses.

@@ -159,7 +159,7 @@ export class IdentitiesController extends BaseController {
   /**
    * Retrieves a single identity by ID in masked form, enforcing ownership.
    *
-   * @param id - UUID of the identity to retrieve.
+   * @param id - ULID of the identity to retrieve.
    * @returns The masked identity record.
    * @throws {NotFoundException} When no non-deleted identity with the given ID exists for this user.
    */
@@ -176,7 +176,7 @@ export class IdentitiesController extends BaseController {
    *
    * Performs live decryption via the crypto service on each call — values are not cached.
    *
-   * @param id - UUID of the identity to retrieve.
+   * @param id - ULID of the identity to retrieve.
    * @returns The complete identity record with plaintext values.
    * @throws {NotFoundException} When no non-deleted identity with the given ID exists for this user.
    */
@@ -199,15 +199,15 @@ export class IdentitiesController extends BaseController {
    *
    * If neither field is provided the existing record is returned unchanged. Duplicate
    * detection runs against all other active identities of the same type before persisting.
-   * Updating `publicValue` resets the verification state — `isVerified` becomes `false`
-   * and `verifiedAt` is cleared by the service layer.
+   * Updating `publicValue` or `platformId` preserves the current verification flags
+   * (`isVerified` and `verifiedAt`) unless separately changed by a verification flow.
    *
-   * @param id  - UUID of the identity to update.
+   * @param id  - ULID of the identity to update.
    * @param dto - New `publicValue` and/or `platformId`; both are optional.
    * @returns The updated identity in masked form.
-   * @throws {NotFoundException} When no non-deleted identity with the given ID exists for this user.
-   * @throws {ConflictException} When another active identity of the same type already holds
-   *   the supplied value or platform ID.
+   * @throws {IdentityNotFoundException} When no non-deleted identity with the given ID exists for this user.
+   * @throws {IdentityAlreadyExistsException} When another actively owned identity of the same type
+   *   already holds the supplied value or platform ID.
    */
   @Patch(':id')
   @ApiOperation({ summary: 'Update a specific identity' })
@@ -226,7 +226,7 @@ export class IdentitiesController extends BaseController {
    * (`isVerified = false`, `verifiedAt = null`), and disassociating it from the user
    * (`userId` set to null), making it reclaimable by another account in the future.
    *
-   * @param id - UUID of the identity to delete.
+   * @param id - ULID of the identity to delete.
    * @throws {NotFoundException} When no non-deleted identity with the given ID exists for this user.
    */
   @Delete(':id')

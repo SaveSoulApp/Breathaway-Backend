@@ -235,7 +235,7 @@ export class SessionsService extends BaseService {
       await this.jwtAuthCacheService.revokeUser(userId, session.jti);
     }
 
-    // 5. Emit security audit event
+    // 4. Emit security audit event
     this.emitAuditLog({
       actionType: AuditActionType.USER_LOGOUT,
       userId,

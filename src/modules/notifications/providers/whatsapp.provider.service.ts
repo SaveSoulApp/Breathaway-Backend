@@ -383,9 +383,12 @@ export class WhatsAppProviderService
    * Checks if an idempotency key was already marked sent.
    * If not, marks it as sent with TTL and returns false.
    *
+   * Deduplicates idempotency / cooldown keys atomically in Redis (`SET ... EX ... NX`),
+   * falling back to a bounded in-memory `Map` (with expired/FIFO pruning) when Redis is unavailable.
+   *
    * @param key - Idempotency or cooldown key.
    * @param ttlSeconds - Optional TTL in seconds (defaults to DEDUP_TTL_SECONDS).
-   * @returns true if already sent (duplicate/suppressed), false if new.
+   * @returns `true` if already sent (duplicate/suppressed), `false` if new.
    */
   async isDuplicateAndMark(
     key: string,

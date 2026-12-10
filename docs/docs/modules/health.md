@@ -61,15 +61,15 @@ flowchart TD
 
 ### Controller
 
-- **[HealthController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/health/health.controller.ts)**:
+- **`HealthController` (`src/modules/health/health.controller.ts`)**:
   - `@SkipClientIdentity()`: Bypasses mobile device and app-version verification headers.
   - `@Get('health')`: Liveness probe.
   - `@Get('ready')`: Readiness probe.
 
 ### Indicators
 
-- **[DatabaseHealthIndicator](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/health/indicators/database.health.ts)**: Verifies PostgreSQL responsiveness via Prisma.
-- **[RedisHealthIndicator](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/health/indicators/redis.health.ts)**: Verifies Redis responsiveness with null-safe handling.
+- **`DatabaseHealthIndicator` (`src/modules/health/indicators/database.health.ts`)**: Verifies PostgreSQL responsiveness via Prisma.
+- **`RedisHealthIndicator` (`src/modules/health/indicators/redis.health.ts`)**: Verifies Redis responsiveness with null-safe handling.
 
 ---
 

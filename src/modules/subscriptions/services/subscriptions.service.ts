@@ -116,7 +116,7 @@ export class SubscriptionsService extends BaseService {
    *
    * Reconciles multiple active plans by returning the newest one if multiple exist.
    *
-   * @param userId - UUID of the user.
+   * @param userId - ULID of the user.
    * @returns The active subscription along with its plan details, or null if none exists.
    */
   async getActiveSubscription(userId: string) {
@@ -143,10 +143,10 @@ export class SubscriptionsService extends BaseService {
   /**
    * Fetches the subscription history for a user, ordered newest first.
    *
-   * @param userId - UUID of the user.
-   * @param page   - 1-based page number (defaults to 1).
-   * @param limit  - Number of records per page; capped at 20 (defaults to 20).
-   * @returns Paginated list of subscriptions with plan details and event summaries.
+   * @param userId - ULID of the user.
+   * @param page - 1-based page number (defaults to 1).
+   * @param limit - Number of records per page; clamped to `1..50` (defaults to 20).
+   * @returns Array of subscription history records with plan details and latest event summaries.
    */
   async getSubscriptionHistory(userId: string, page = 1, limit = 20) {
     const safeLimit = Math.min(50, Math.max(1, limit));
@@ -1015,6 +1015,13 @@ export class SubscriptionsService extends BaseService {
     return false;
   }
 
+  /**
+   * Appends an immutable `SubscriptionEvent` audit entry inside an optional transaction,
+   * recording `storeEventId` for webhook idempotency deduplication.
+   *
+   * @param params - Subscription ID, lifecycle event type, store platform, and payload metadata.
+   * @param tx - Optional Prisma transaction client when invoked atomically with state updates.
+   */
   private async logSubscriptionEvent(
     params: LogEventParams,
     tx?: Prisma.TransactionClient,

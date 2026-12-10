@@ -10,6 +10,16 @@ import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
 import { SubscriptionsAdminController } from './subscriptions/subscriptions-admin.controller';
 
+/**
+ * Encapsulates privileged internal administrative operations across users, credits,
+ * subscription plan catalog management, and payment gateway routing.
+ *
+ * Imports:
+ *   - AuthModule: provides AuthService for non-production developer login (`dev-login`).
+ *   - CreditsModule: provides CreditsService for manual credit grants and debits.
+ *   - PaymentsModule: provides payment routing services consumed by `PaymentRoutesAdminController`.
+ *   - SubscriptionsModule: provides plan/pricing services consumed by `SubscriptionsAdminController`.
+ */
 @Module({
   imports: [AuthModule, CreditsModule, PaymentsModule, SubscriptionsModule],
   controllers: [

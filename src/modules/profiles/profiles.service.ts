@@ -172,13 +172,13 @@ export class ProfilesService extends BaseService {
    * an optional field sets it to its default, not its current value.
    * An ISO 8601 `dateOfBirth` string is converted to a `Date` before the
    * update; omitting it explicitly sets the column to `null`.
-   * Encrypts firstName and lastName using AES-256-GCM envelope encryption.
+   * Encrypts `firstName` and `lastName` using AES-256-GCM envelope encryption.
    * Emits a `PROFILE_UPDATED` audit event on success.
    *
    * @param userId - ULID of the authenticated user whose profile to replace.
    * @param updateProfileDto - Complete new field values for the profile.
-   * @returns The updated `UserProfile` record with decrypted fields.
-   * @throws {NotFoundException} When no profile exists for the given user.
+   * @returns The persisted `UserProfile` record (`DecryptionInterceptor` decrypts sensitive fields downstream).
+   * @throws {ProfileNotFoundException} When no profile exists for the given user.
    */
   async updateProfile(
     userId: string,
@@ -275,8 +275,8 @@ export class ProfilesService extends BaseService {
    *
    * @param userId - ULID of the authenticated user whose profile to patch.
    * @param patchProfileDto - Subset of profile fields to overwrite.
-   * @returns The patched `UserProfile` record with decrypted fields.
-   * @throws {NotFoundException} When no profile exists for the given user.
+   * @returns The persisted `UserProfile` record (`DecryptionInterceptor` decrypts sensitive fields downstream).
+   * @throws {ProfileNotFoundException} When no profile exists for the given user.
    */
   async patchProfile(
     userId: string,
@@ -368,10 +368,10 @@ export class ProfilesService extends BaseService {
    * `AuthCredential` rows, and flips `isActive` to `false` on all linked
    * `Device` records. The profile row itself is not deleted — it remains
    * associated with the (now-deleted) user for audit and recovery purposes.
-   * Emits an `ACCOUNT_DELETED` audit event after the transaction commits.
+   * Emits an `ACCOUNT_DELETED` audit event and `USER_DELETED_EVENT` domain event after the transaction commits.
    *
    * @param userId - ULID of the authenticated user to soft-delete.
-   * @throws {NotFoundException} When no active user exists with the given ID
+   * @throws {ProfileNotFoundException} When no active user exists with the given ID
    *   (either not found or already soft-deleted).
    */
   async deleteProfile(userId: string): Promise<void> {

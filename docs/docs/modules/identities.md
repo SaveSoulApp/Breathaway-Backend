@@ -39,13 +39,16 @@ The database records for `Identity` utilize the following secure columns:
 Identity
 ├── id (ULID)
 ├── type (IdentityType enum)
-├── publicValueHash (SHA-256 hash of the value, indexed)
-├── publicValueCiphertext (AES-256-GCM encrypted data)
-├── publicValueIv (Initialization vector, 24 chars)
-├── publicValueTag (Auth tag, 24 chars)
-├── publicValueWrappedKey (Key encrypted via GCP KMS)
-├── publicValueKeyId (Reference to the KMS key version)
-├── userId (String, Foreign Key mapping user)
+├── publicValueHash (Bytes @db.ByteA — 32-byte deterministic HMAC-SHA-256 digest, indexed)
+├── publicValueCiphertext (Bytes @db.ByteA — AES-256-GCM encrypted payload)
+├── publicValueIv (Bytes @db.ByteA — 12-byte random IV)
+├── publicValueTag (Bytes @db.ByteA — 16-byte GCM authentication tag)
+├── publicValueWrappedKey (Bytes @db.ByteA — ephemeral DEK wrapped via GCP KMS)
+├── publicValueKeyId (String — reference to the KMS key version)
+├── platformIdHash (Bytes? @db.ByteA — optional 32-byte HMAC of immutable social platform ID)
+├── platformIdCiphertext / Iv / Tag / WrappedKey (Bytes? @db.ByteA)
+├── platformIdKeyId (String?)
+├── userId (String?, Foreign Key mapping user)
 ├── isVerified (Boolean)
 └── verifiedAt (DateTime, Optional)
 ```
@@ -54,12 +57,12 @@ Identity
 
 1. **Write Flow**:
    - The user inputs their phone number (`+123456789`).
-   - The service calculates a SHA-256 hash: `hash("+123456789")` -> saved in `publicValueHash`.
-   - The service requests an ephemeral AES key, encrypts the value using GCM mode, and wraps the AES key using GCP KMS -> saved in the respective cipher columns.
+   - `IdentityCryptoService` computes a 32-byte binary HMAC-SHA-256 digest (`publicValueHash` as `Uint8Array` / `Bytes`) using the server HMAC key.
+   - An ephemeral 256-bit AES-GCM Data Encryption Key (DEK) encrypts the value and is wrapped by GCP KMS; ciphertext, 12-byte IV, 16-byte auth tag, and wrapped DEK are persisted directly as raw `BYTEA` binary columns.
 2. **Search Flow**:
-   - To find if a phone number already exists, the service hashes the target input: `hash("+123456789")`.
-   - Query: `SELECT * FROM Identity WHERE publicValueHash = 'target_hash'`.
-   - If found, it fetches the record. If it needs the readable value, it decrypts it using the wrapped key and KMS.
+   - To look up an identity without decrypting rows, the service computes `computeHash("+123456789")` as a 32-byte `Uint8Array`.
+   - Query: `prisma.identity.findUnique({ where: { type_publicValueHash: { type, publicValueHash } } })`.
+   - If found, the raw `BYTEA` envelope columns are unwrapped via KMS and decrypted in-memory.
 
 ### 🔐 Compact Field-Level Envelope Encryption
 
@@ -101,7 +104,7 @@ To ensure that the user claiming an Instagram handle is the exact person messagi
 
 ### 5. Identity Deletion & Ghost Lifecycle (Why We Never Hard-Delete)
 
-When an authenticated user deletes or unlinks an identity (`DELETE /api/v1/identities/:id`), the backend does **not** execute a physical database row deletion. Instead, [`IdentitiesService.delete()`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/identities/identities.service.ts) performs a soft-deletion and customer detachment:
+When an authenticated user deletes or unlinks an identity (`DELETE /api/v1/identities/:id`), the backend does **not** execute a physical database row deletion. Instead, `IdentitiesService.delete()` (`src/modules/identities/identities.service.ts`) performs a soft-deletion and customer detachment:
 
 ```typescript
 await this.prisma.identity.update({
@@ -185,10 +188,17 @@ When a user adds or links an identity that already exists in the unowned ghost s
 
 ---
 
-## 📧 Email Verification Sub-Module (`EmailIdentitiesModule`)
+## 📧 Verification Policies & Sub-Modules
 
-To prevent controller and service bloat on the root `Identities` domain, email-specific verification logic (in-house OTP generation, Redis caching, Brevo dispatch, multi-tier abuse defense, and verification) is encapsulated within a dedicated sub-module: [`src/modules/identities/email/`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/identities/email/).
+### Deferred Instagram Ownership Validation & `IDENTITY_ALREADY_VERIFIED`
+
+- **Single Verified Identity Guard**: When a user already has a verified identity of a given type (e.g. a verified Instagram handle) or attempts to verify an already-verified record, `IdentitiesService` throws `IdentityAlreadyVerifiedException` (`IDENTITY_ALREADY_VERIFIED`).
+- **Deferred Instagram Ownership Check**: For Instagram handle onboarding, cross-account ownership conflicts are deferred until the user completes the out-of-band Instagram DM OTP verification flow in `IdentityWorkflowsService`, preventing handle-existence enumeration during unverified input.
+
+### Email Verification Sub-Module (`EmailIdentitiesModule`)
+
+To prevent controller and service bloat on the root `Identities` domain, email-specific verification logic (in-house OTP generation, atomic Redis Lua rate limiting, cascading email failover via `FailoverEmailAdapter`, and verification) is encapsulated within a dedicated sub-module: `src/modules/identities/email/`.
 
 - **Route Prefix**: `/api/v1/identities/email`
-- **Key Capabilities**: Multi-email management without duplicate Firebase Auth records, multi-tier rate limiting (user + email cooldowns & hourly caps), brute-force burning, constant-time hash comparison, and decoupled notification dispatch via `EMAIL_VERIFICATION_REQUESTED_EVENT`.
+- **Key Capabilities**: Multi-email management without duplicate Firebase Auth records, atomic multi-tier rate limiting via Redis Lua scripting (user + email cooldowns & hourly caps), brute-force burning, constant-time hash comparison, and decoupled notification dispatch via `EMAIL_VERIFICATION_REQUESTED_EVENT`.
 - **Dedicated Documentation**: See [Email Identities Module](./email-identities.md) for the complete architecture overview, threat model, endpoint specifications, and interactive Mermaid sequence diagrams.

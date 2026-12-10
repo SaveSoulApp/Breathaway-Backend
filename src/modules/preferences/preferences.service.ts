@@ -43,7 +43,7 @@ export class PreferencesService extends BaseService {
    * Retrieves the user's notification preferences, falling back to all-channels-enabled defaults
    * if no preference record exists rather than surfacing an error.
    *
-   * @param userId - UUID of the user whose preferences to retrieve.
+   * @param userId - ULID of the user whose preferences to retrieve.
    * @returns The persisted notification preference state, or system defaults if no record exists.
    */
   async getPreferences(userId: string): Promise<PreferencesResponseDto> {
@@ -79,7 +79,7 @@ export class PreferencesService extends BaseService {
    * Retrieves notification preferences for multiple users in bulk.
    * Users without a persisted preference record will default to having all channels enabled.
    *
-   * @param userIds - Array of user UUIDs whose preferences to retrieve.
+   * @param userIds - Array of user ULIDs whose preferences to retrieve.
    * @returns A Map where the key is the userId and the value is their PreferencesResponseDto.
    */
   async getPreferencesMany(
@@ -128,7 +128,7 @@ export class PreferencesService extends BaseService {
    * Only fields explicitly included in `dto` are applied; unspecified fields default to `true`
    * on first creation and are left unchanged on subsequent updates.
    *
-   * @param userId - UUID of the user whose preferences to update.
+   * @param userId - ULID of the user whose preferences to update.
    * @param dto - Subset of notification channel toggles to apply.
    * @returns The fully updated notification preference state after the upsert.
    */
@@ -269,7 +269,7 @@ export class PreferencesService extends BaseService {
   /**
    * Retrieves paginated consent ledger history for a user, ordered from newest to oldest.
    *
-   * @param userId - UUID of the user whose consent history to retrieve.
+   * @param userId - ULID of the user whose consent history to retrieve.
    * @param query - Pagination options (page, limit) and optional channel filter.
    * @returns Paginated list of consent grant and revocation events with metadata.
    */

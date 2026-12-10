@@ -55,6 +55,16 @@ export class ProfilesController extends BaseController {
     super(logger);
   }
 
+  /**
+   * Creates a profile for the authenticated user.
+   *
+   * Each user may have at most one profile — submitting a second creation
+   * request while a profile already exists returns a 409 Conflict.
+   *
+   * @returns The newly created `ProfileResponseDto`.
+   * @throws {ConflictException} When a profile already exists for the authenticated user.
+   * @throws {BadRequestException} When the request body fails validation.
+   */
   @Post()
   @ApiOperation({ summary: 'Create user profile' })
   @ApiResponse({
@@ -71,16 +81,6 @@ export class ProfilesController extends BaseController {
     description: 'Invalid input data',
   })
   @SerializeExpose(ProfileResponseDto)
-  /**
-   * Creates a profile for the authenticated user.
-   *
-   * Each user may have at most one profile — submitting a second creation
-   * request while a profile already exists returns a 409 Conflict.
-   *
-   * @returns The newly created `ProfileResponseDto`.
-   * @throws {ConflictException} When a profile already exists for the authenticated user.
-   * @throws {BadRequestException} When the request body fails validation.
-   */
   async createProfile(
     @CurrentUserId() userId: string,
     @Body() createProfileDto: CreateProfileRequestDto,
@@ -88,6 +88,12 @@ export class ProfilesController extends BaseController {
     return this.profilesService.createProfile(userId, createProfileDto);
   }
 
+  /**
+   * Returns the profile belonging to the authenticated user.
+   *
+   * @returns The authenticated user's `ProfileResponseDto`.
+   * @throws {NotFoundException} When the authenticated user has no profile yet.
+   */
   @Get()
   @ApiOperation({ summary: 'Get current user profile' })
   @ApiResponse({
@@ -100,16 +106,19 @@ export class ProfilesController extends BaseController {
     description: 'Profile not found',
   })
   @SerializeExpose(ProfileResponseDto)
-  /**
-   * Returns the profile belonging to the authenticated user.
-   *
-   * @returns The authenticated user's `ProfileResponseDto`.
-   * @throws {NotFoundException} When the authenticated user has no profile yet.
-   */
   async getMyProfile(@CurrentUserId() userId: string) {
     return this.profilesService.getProfileByUserId(userId);
   }
 
+  /**
+   * Fully replaces the authenticated user's profile (PUT semantics).
+   *
+   * All fields in the request body overwrite existing values — omitting an
+   * optional field resets it to its default, not its current persisted value.
+   *
+   * @returns The fully updated `ProfileResponseDto`.
+   * @throws {NotFoundException} When the authenticated user has no profile yet.
+   */
   @Put()
   @ApiOperation({ summary: 'Update profile (full replacement)' })
   @ApiResponse({
@@ -122,15 +131,6 @@ export class ProfilesController extends BaseController {
     description: 'Profile not found',
   })
   @SerializeExpose(ProfileResponseDto)
-  /**
-   * Fully replaces the authenticated user's profile (PUT semantics).
-   *
-   * All fields in the request body overwrite existing values — omitting an
-   * optional field resets it to its default, not its current persisted value.
-   *
-   * @returns The fully updated `ProfileResponseDto`.
-   * @throws {NotFoundException} When the authenticated user has no profile yet.
-   */
   async updateProfile(
     @CurrentUserId() userId: string,
     @Body() updateProfileDto: UpdateProfileRequestDto,
@@ -138,6 +138,15 @@ export class ProfilesController extends BaseController {
     return this.profilesService.updateProfile(userId, updateProfileDto);
   }
 
+  /**
+   * Partially updates the authenticated user's profile (PATCH semantics).
+   *
+   * Only the supplied fields are overwritten; absent fields retain their
+   * current persisted values.
+   *
+   * @returns The patched `ProfileResponseDto`.
+   * @throws {NotFoundException} When the authenticated user has no profile yet.
+   */
   @Patch()
   @ApiOperation({ summary: 'Patch profile (partial update)' })
   @ApiResponse({
@@ -150,15 +159,6 @@ export class ProfilesController extends BaseController {
     description: 'Profile not found',
   })
   @SerializeExpose(ProfileResponseDto)
-  /**
-   * Partially updates the authenticated user's profile (PATCH semantics).
-   *
-   * Only the supplied fields are overwritten; absent fields retain their
-   * current persisted values.
-   *
-   * @returns The patched `ProfileResponseDto`.
-   * @throws {NotFoundException} When the authenticated user has no profile yet.
-   */
   async patchProfile(
     @CurrentUserId() userId: string,
     @Body() patchProfileDto: PatchProfileRequestDto,
@@ -166,6 +166,17 @@ export class ProfilesController extends BaseController {
     return this.profilesService.patchProfile(userId, patchProfileDto);
   }
 
+  /**
+   * Soft-deletes the authenticated user's account and all associated data.
+   *
+   * @deprecated Use DELETE /api/v1/auth/me instead for full account deletion.
+   * This is a non-reversible, cascading operation — identities, auth
+   * credentials, and devices are also deactivated in the same transaction.
+   * Returns 204 No Content on success.
+   *
+   * @throws {NotFoundException} When the authenticated user does not exist or
+   *   has already been deleted.
+   */
   @Delete()
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
@@ -182,17 +193,6 @@ export class ProfilesController extends BaseController {
     status: HttpStatus.NOT_FOUND,
     description: 'Profile not found',
   })
-  /**
-   * Soft-deletes the authenticated user's account and all associated data.
-   *
-   * @deprecated Use DELETE /api/v1/auth/me instead for full account deletion.
-   * This is a non-reversible, cascading operation — identities, auth
-   * credentials, and devices are also deactivated in the same transaction.
-   * Returns 204 No Content on success.
-   *
-   * @throws {NotFoundException} When the authenticated user does not exist or
-   *   has already been deleted.
-   */
   async deleteProfile(@CurrentUserId() userId: string) {
     await this.profilesService.deleteProfile(userId);
   }

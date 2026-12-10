@@ -60,6 +60,12 @@ function configureVersioning(app: INestApplication): void {
   });
 }
 
+/**
+ * Application entrypoint: initializes the NestJS Express server with buffered logs
+ * and raw request body capture (needed for HMAC webhook guards), configures CORS/Helmet,
+ * attaches global interceptors and ordered exception filters, enables `/api/v1` URI
+ * versioning, mounts Swagger/ReDoc/Docusaurus when enabled, and listens on `PORT`.
+ */
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,

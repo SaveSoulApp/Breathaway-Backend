@@ -32,5 +32,5 @@ If publishing the audit log to Pub/Sub fails, the service intentionally catches 
 
 ### Service
 
-- **[AuditService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/audit/audit.service.ts)**: Contains the subscriber logic mapping internal events to Pub/Sub messages.
+- **`AuditService` (`src/modules/audit/audit.service.ts`)**: Contains the subscriber logic mapping internal events to Pub/Sub messages.
 - Does not expose HTTP controllers.

@@ -180,7 +180,7 @@ export class AuthService extends BaseService {
       isVerified: authMethod.isVerified,
     });
 
-    // Send OTP / magic link if verification is still required
+    // Record registration audit trail (verification OTP/challenge is handled externally via Firebase when pending)
     this.emitAuditLog({
       actionType: AuditActionType.USER_REGISTERED,
       userId: user.id,
@@ -206,16 +206,17 @@ export class AuthService extends BaseService {
   }
 
   /**
-   * Authenticates an existing verified user and issues a JWT access token.
+   * Authenticates an existing user and issues JWT access and refresh tokens.
    *
-   * Looks up the credential by hashed identifier. Rejects unverified accounts with
-   * an UnauthorizedException to signal the frontend to show the verification screen.
+   * Looks up the credential by hashed identifier. If the stored identity is unverified
+   * and the Firebase token is verified, auto-verifies the identity and publishes
+   * `IDENTITY_CLAIMED` to Pub/Sub; otherwise rejects with `UnverifiedAccountException`.
    *
    * @param dto - Firebase UID and ID token representing the sign-in credential.
-   * @returns The user's ID and a signed JWT access token.
-   * @throws {NotFoundException} When no account is registered for the provided credential.
-   * @throws {UnauthorizedException} When the account exists but has not completed OTP verification.
-   * @throws {ConflictException} When the credential represents an unsupported auth method.
+   * @returns The user's ID, signed JWT access token, refresh token, and refresh expiration.
+   * @throws {AccountNotFoundException} When no account is registered for the provided credential.
+   * @throws {UnverifiedAccountException} When neither the stored identity nor the Firebase token is verified.
+   * @throws {UnsupportedAuthMethodException} When the credential represents an unsupported auth method.
    */
   async signin(dto: AuthSigninRequestDto, metadata?: Record<string, unknown>) {
     const ctx: Record<string, unknown> = { uid: dto.uid };
@@ -338,14 +339,16 @@ export class AuthService extends BaseService {
   /**
    * Performs a combined sign-in or sign-up flow for phone/email credentials.
    *
-   * If the credential is new, creates a verified account and emits a USER_REGISTERED audit event.
-   * If the credential belongs to an unverified existing account, throws UnauthorizedException.
-   * Returns an `isNewUser` flag so clients can route to onboarding or home.
+   * If the credential is new, creates an account (requiring mandatory legal consent),
+   * emits `USER_REGISTERED`, and emits `USER_WELCOME_EVENT` when verified. If the
+   * credential belongs to an existing unverified identity and the Firebase token is
+   * verified, auto-verifies the identity and publishes `IDENTITY_CLAIMED`; otherwise
+   * rejects with `UnverifiedAccountException`.
    *
    * @param dto - Firebase UID and ID token for the authenticating credential.
-   * @returns The user's ID, signed JWT access token, and an `isNewUser` boolean.
-   * @throws {UnauthorizedException} When the credential belongs to an existing unverified account.
-   * @throws {ConflictException} When the credential represents an unsupported auth method.
+   * @returns Auth payload containing userId, access token, refresh token, refresh expiry, and `isNewUser`.
+   * @throws {UnverifiedAccountException} When the existing account and Firebase token are both unverified.
+   * @throws {UnsupportedAuthMethodException} When the credential represents an unsupported auth method.
    */
   async signInOrSignUp(
     dto: AuthSigninRequestDto,
@@ -732,18 +735,19 @@ export class AuthService extends BaseService {
   /**
    * Links a verified secondary phone or email credential to an existing user account.
    *
-   * Validates that the Firebase token matches the expected `authType`, enforces global
-   * uniqueness of the credential, and creates an Identity + AuthCredential within a
-   * transaction. The credential is set as primary if the user has no existing primary.
-   * The linked credential will be unverified until OTP confirmation.
+   * Validates that the Firebase token matches `authType` and is already verified, enforces
+   * global uniqueness of the credential, and persists a verified Identity (`isVerified: true`)
+   * plus AuthCredential within a transaction (claiming any matching ghost identity).
    *
-   * @param userId - UUID of the currently authenticated user.
-   * @param dto - Firebase UID and ID token representing the new secondary credential.
+   * @param userId   - ULID of the currently authenticated user.
+   * @param dto      - Firebase UID and ID token representing the new secondary credential.
    * @param authType - Expected authentication method: must be PHONE or EMAIL.
-   * @returns The user's ID and a refreshed JWT access token.
-   * @throws {ConflictException} When the Firebase token's method does not match `authType`.
-   * @throws {ConflictException} When the credential is already linked to another account.
-   * @throws {NotFoundException} When the authenticated user record cannot be found.
+   * @returns Auth payload with `userId`, access token, refresh token, and refresh expiration.
+   * @throws {AuthTypeMismatchException} When the Firebase token's method does not match `authType`.
+   * @throws {UnverifiedAccountException} When the Firebase token is not yet verified.
+   * @throws {CredentialAlreadyLinkedException} When the user already has a verified credential of `authType`.
+   * @throws {SocialAccountAlreadyLinkedException} When the credential is already linked to another user.
+   * @throws {UserNotFoundException} When the authenticated user record cannot be found.
    */
   async addSecondaryAuth(
     userId: string,
@@ -1043,8 +1047,8 @@ export class AuthService extends BaseService {
    * protected by AdminOidcAuthGuard at the controller layer.
    *
    * @param dto - A pre-seeded email or phone number from the test database.
-   * @returns The user's ID and a signed JWT access token.
-   * @throws {NotFoundException} When no credential matches the provided identifier.
+   * @returns Auth payload with `userId`, JWT access token, refresh token, and refresh expiration.
+   * @throws {UserNotFoundException} When no credential matches the provided identifier.
    */
   async devLogin(dto: DevLoginRequestDto, metadata?: Record<string, unknown>) {
     const rawValue = dto.identifier.trim();
@@ -1118,7 +1122,7 @@ export class AuthService extends BaseService {
   /**
    * Records a user logout event, terminates active refresh token sessions, revokes active cache status, and emits a USER_LOGOUT audit log.
    *
-   * @param userId - UUID of the user signing out, extracted from the JWT by the controller.
+   * @param userId - ULID of the user signing out, extracted from the JWT by the controller.
    * @param refreshToken - Optional refresh token string to target specific session revocation.
    * @param accessJti - Optional JWT ID of the active access token making the signout request for targeted single-device revocation.
    * @returns A confirmation message object.

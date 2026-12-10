@@ -86,6 +86,7 @@ export class PaymentsReconciliationService extends BaseService {
    * - Captured → fulfil (mark PAID, grant credits, emit PAYMENT_COMPLETED_EVENT).
    * - Failed / cancelled → mark FAILED.
    * - Still pending on gateway + older than 60 min → mark EXPIRED.
+   * - Past `HARD_EXPIRE_AFTER_MINUTES` (120 min) even if gateway polling fails → force EXPIRED.
    *
    * Called by `MaintenanceController` via `POST /api/v1/internal/jobs/reconcile-payments`,
    * which is itself triggered by GCP Cloud Scheduler every 2 minutes.
@@ -242,12 +243,9 @@ export class PaymentsReconciliationService extends BaseService {
   // ──────────────────────────────────────────────────────────────────────────
 
   /**
-   * Fetches the gateway payment ID (needed as `gatewayTransactionId`) from
-   * the Razorpay order and fulfils the order atomically.
-   *
-   * Using `gatewayOrderId` as the idempotency key would collide if a later
-   * verify call uses the real `paymentId`. We fetch the actual payment so
-   * the Transaction row uses the true Razorpay payment ID.
+   * Fetches the actual `gatewayTransactionId` via `adapter.fetchCapturedPaymentId` (when
+   * supported, falling back to a `rcn_<gatewayOrderId>` synthetic ID otherwise) and
+   * delegates to `PaymentsService.fulfil` so later webhooks or verify calls share the same key.
    */
   private async fulfilFromReconciliation(
     order: {

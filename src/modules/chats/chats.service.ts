@@ -39,6 +39,11 @@ import {
   sanitizeLimit,
 } from './utils/chats.utils';
 
+/**
+ * Manages hybrid Supabase + PostgreSQL E2EE direct messaging: room provisioning with
+ * KMS/envelope-wrapped AES-256-GCM DEKs, active-match and block enforcement, encrypted
+ * message persistence, read receipts, and unread count projections.
+ */
 @Injectable()
 export class ChatsService extends BaseService {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -532,7 +537,17 @@ export class ChatsService extends BaseService {
   }
 
   /**
-   * Idempotently resolves or creates the chat room, along with its unwrapped AES-256 room DEK.
+   * Idempotently resolves or creates the chat room along with its unwrapped AES-256 room DEK.
+   *
+   * Normalises participant order deterministically (`userOneId` / `userTwoId` via
+   * `generateRoomParticipants`) so either participant resolves to the same row, generates and
+   * wraps a fresh 32-byte DEK on insert, and recovers from concurrent room-creation races by
+   * re-querying Supabase before unwrapping the winner's key.
+   *
+   * @param senderId - ULID of the initiating user.
+   * @param targetUserId - ULID of the matched recipient.
+   * @returns The Supabase `ChatRoomRecord` and its unwrapped 32-byte AES-256 `roomKey` buffer.
+   * @throws {InternalServerErrorException} When Supabase room lookup/creation fails.
    */
   private async getOrCreateRoomWithKey(
     senderId: string,

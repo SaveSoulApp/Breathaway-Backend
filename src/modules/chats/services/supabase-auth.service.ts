@@ -5,6 +5,10 @@ import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 
+/**
+ * Mints short-lived ES256 JSON Web Tokens accepted by Supabase Realtime Row-Level Security
+ * policies so clients can subscribe directly to room channels without exposing the service-role key.
+ */
 @Injectable()
 export class SupabaseAuthService extends BaseService {
   constructor(

@@ -16,6 +16,12 @@ import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard'
 import { SocialIdentityResponseDto, VerifyInstagramRequestDto } from './dto';
 import { SocialidentitiesService } from './social-identities.service';
 
+/**
+ * Handles HTTP operations for the /social-identities resource.
+ *
+ * Endpoints are restricted to internal administrators via AdminOidcAuthGuard
+ * for identity verification workflows.
+ */
 @ApiTags('Admin - Social Identities')
 @SkipClientIdentity()
 @ApiStandardErrors()
@@ -25,12 +31,6 @@ import { SocialidentitiesService } from './social-identities.service';
   version: ['1'],
 })
 @UseGuards(AdminOidcAuthGuard)
-/**
- * Handles HTTP operations for the /social-identities resource.
- *
- * Endpoints are restricted to internal administrators via AdminOidcAuthGuard
- * for identity verification workflows.
- */
 export class SocialIdentitiesController extends BaseController {
   constructor(
     logger: LoggerService,

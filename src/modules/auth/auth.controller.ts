@@ -320,11 +320,13 @@ export class AuthController extends BaseController {
   }
 
   /**
-   * Logs out the authenticated user, revokes active refresh token sessions, and emits an audit log event.
+   * Logs out the authenticated user, revokes active refresh token sessions (targeted
+   * lineage when `refreshToken` is supplied, or all sessions globally), invalidates
+   * Redis active-session cache, and emits a `USER_LOGOUT` audit log event.
    *
-   * @param userId - Unique identifier of the authenticated user, extracted from the JWT.
+   * @param userId - ULID of the authenticated user, extracted from the JWT.
    * @param dto - Optional container specifying a single refresh token to revoke.
-   * @returns An object confirming successful sign-out.
+   * @param accessJti - Optional JWT ID of the active access token for targeted single-device blacklisting.
    */
   @Post('signout')
   @ApiBearerAuth()

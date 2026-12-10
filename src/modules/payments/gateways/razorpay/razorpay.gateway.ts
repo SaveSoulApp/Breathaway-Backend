@@ -50,8 +50,8 @@ export class RazorpayGateway implements PaymentGatewayAdapter {
    * Creates a Razorpay order.
    *
    * Razorpay uses `amount` in the **smallest currency unit** (paise for INR).
-   * The `receipt` field is our internal `PaymentOrder.id` — surfaced in the
-   * Razorpay dashboard for easy cross-reference.
+   * The `receipt` field carries the generated unique receipt identifier (`this.generateReceipt()`
+   * from `PaymentsService`) stored on `PaymentOrder.receipt` for Razorpay dashboard cross-reference.
    *
    * @throws {GatewayOrderCreationException} When the Razorpay API call fails.
    */

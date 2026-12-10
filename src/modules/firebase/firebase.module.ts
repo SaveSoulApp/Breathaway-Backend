@@ -4,6 +4,16 @@ import * as admin from 'firebase-admin';
 
 import { FirebaseService } from './firebase.service';
 
+/**
+ * Encapsulates Firebase Admin SDK initialization and messaging/auth wrappers.
+ *
+ * Imports:
+ *   - ConfigModule: supplies `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`
+ *     (normalizing escaped `\n` sequences for the `FIREBASE_ADMIN_APP` provider).
+ * Exports:
+ *   - FirebaseService: verifies Firebase ID tokens and dispatches FCM notifications.
+ *   - FIREBASE_ADMIN_APP: raw `admin.app.App` instance for injection and lifecycle cleanup.
+ */
 @Module({
   imports: [ConfigModule],
   providers: [

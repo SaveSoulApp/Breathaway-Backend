@@ -46,6 +46,7 @@ const sidebars: SidebarsConfig = {
         'modules/match-resolver',
         'modules/chats',
         'modules/reports',
+        'modules/legal',
       ],
     },
     {
@@ -57,6 +58,7 @@ const sidebars: SidebarsConfig = {
         'modules/subscriptions',
         'modules/subscription-plans-admin',
         'modules/payments',
+        'modules/transactions',
         'modules/webhooks',
         'modules/admin',
       ],
@@ -89,6 +91,8 @@ const sidebars: SidebarsConfig = {
         'architecture/cloud-run-optimization',
         'architecture/reverse-proxy-ip-resolution',
         'architecture/dsar-portability',
+        'architecture/security-hardening',
+        'architecture/redis-rate-limiting',
       ],
     },
     {

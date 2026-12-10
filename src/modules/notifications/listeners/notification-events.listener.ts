@@ -144,6 +144,13 @@ export class NotificationEventsListener extends BaseService {
     }
   }
 
+  /**
+   * Handles `like.sent` asynchronously: dispatches confirmation notifications (Email + Push)
+   * to the sender, and conditionally triggers an anonymous recipient WhatsApp notification
+   * subject to opt-in, regional `+91` gating, and anti-spam cooldown checks.
+   *
+   * @param event - `LikeSentEvent` emitted after like persistence.
+   */
   @OnEvent(LIKE_SENT_EVENT, { async: true })
   async handleLikeSent(event: LikeSentEvent): Promise<void> {
     // 1. Dispatch sender confirmation (EMAIL, PUSH)
@@ -573,6 +580,13 @@ export class NotificationEventsListener extends BaseService {
     }
   }
 
+  /**
+   * Handles `match.created` asynchronously: resolves participant first names and target
+   * identities in parallel, then dispatches mutual-match notifications across In-App, Push,
+   * Email, and WhatsApp for both users without letting identity lookup failures block delivery.
+   *
+   * @param event - `MatchCreatedEvent` containing both matched user IDs and match metadata.
+   */
   @OnEvent(MATCH_CREATED_EVENT, { async: true })
   async handleMatchCreated(event: MatchCreatedEvent): Promise<void> {
     try {
@@ -1095,8 +1109,9 @@ export class NotificationEventsListener extends BaseService {
         },
       );
 
-      // In stateless GCP Cloud Run environments, broadcast notifications to all registered users
-      // are orchestrated asynchronously via GCP Cloud Pub/Sub worker fanout to avoid request timeouts.
+      // In stateless Cloud Run deployments, a full-user broadcast should be fanned out asynchronously
+      // via Cloud Pub/Sub workers rather than an inline loop; currently logs readiness metadata
+      // for auditability when a material policy update requires user re-acceptance.
       if (event.requiresReacceptance) {
         this.logger.log(
           'Material legal policy update requiring user re-acceptance broadcast queued',

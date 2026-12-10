@@ -27,6 +27,14 @@ import { PubSubPushRequestDto } from './dto';
 import { PubSubRegistryService } from './pubsub-registry.service';
 
 @ApiTags('PubSub (Internal)')
+/**
+ * Internal HTTP endpoint that receives GCP Pub/Sub push-delivery messages, restores
+ * originating CLS correlation (`originRequestId` and `traceContext`), and dispatches
+ * payloads to registered `@PubSubListener` handlers.
+ *
+ * Excluded from public Swagger docs and protected by `GcpOidcAuthGuard` +
+ * `@SkipClientIdentity()`, since requests originate from Google Pub/Sub push subscriptions.
+ */
 @ApiExcludeController()
 @ApiStandardErrors()
 @Controller({
@@ -36,15 +44,6 @@ import { PubSubRegistryService } from './pubsub-registry.service';
 @SkipClientIdentity()
 @SkipAllThrottles()
 @UseGuards(GcpOidcAuthGuard)
-/**
- * Internal HTTP endpoint that receives GCP Pub/Sub push-delivery messages and
- * dispatches them to registered @PubSubListener handlers.
- *
- * Excluded from the public Swagger docs and protected by GcpOidcAuthGuard, which
- * validates Google-signed OIDC ID tokens passed in the Authorization header.
- * All routes skip the standard client-identity check because Pub/Sub push requests
- * originate from Google infrastructure, not app clients.
- */
 export class PubSubIngestionController extends BaseController {
   constructor(
     logger: LoggerService,
@@ -60,9 +59,9 @@ export class PubSubIngestionController extends BaseController {
    * matched @PubSubListener method.
    *
    * Invalid or unroutable messages (missing `message` object, missing
-   * `eventType`, no registered handler, or unparseable Base64 data) are
-   * silently swallowed with a warning log and a 200 OK response — returning
-   * a non-2xx would cause Pub/Sub to retry indefinitely for unroutable events.
+   * `eventType`, no registered handler) are acknowledged with 200 OK and a warning log;
+   * malformed Base64/JSON payloads are logged at error level and swallowed with 200 OK
+   * so unparseable messages do not trigger infinite Pub/Sub retries.
    * Errors thrown during handler execution propagate and trigger Pub/Sub's
    * retry policy according to the subscription configuration.
    *

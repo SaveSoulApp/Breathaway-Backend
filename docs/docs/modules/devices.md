@@ -21,7 +21,7 @@ The `DevicesModule` manages FCM (Firebase Cloud Messaging) device tokens, tying 
 
 ### 1. Multi-Platform Support (`DevicePlatform`)
 
-BreathAway supports target client platforms defined in the [`Platform`](file:///src/common/interfaces/client-identity.interface.ts) enum (`android`, `ios`, `web`, `postman`), which map cleanly to database-level Prisma `DevicePlatform` values:
+BreathAway supports target client platforms defined in the `Platform` (`src/common/interfaces/client-identity.interface.ts`) enum (`android`, `ios`, `web`, `postman`), which map cleanly to database-level Prisma `DevicePlatform` values:
 
 - `IOS`: Apple mobile devices (`DevicePlatform.IOS`, dispatched via APNs).
 - `ANDROID`: Android mobile devices (`DevicePlatform.ANDROID`, dispatched via FCM Android payload).
@@ -58,9 +58,9 @@ For complete frontend step-by-step instructions, service worker setup, VAPID key
 
 ### Controller
 
-- **[DevicesController](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/devices/devices.controller.ts)**: Handles registration and deletion endpoints.
+- **`DevicesController` (`src/modules/devices/devices.controller.ts`)**: Handles registration and deletion endpoints.
   - Route Prefix: `/api/v1/devices`
 
 ### Service
 
-- **[DevicesService](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/devices/devices.service.ts)**: Implements token database upserts, platform mapping, and cleanups.
+- **`DevicesService` (`src/modules/devices/devices.service.ts`)**: Implements token database upserts, platform mapping, and cleanups.

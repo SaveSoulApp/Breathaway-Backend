@@ -59,12 +59,14 @@ export class SubscriptionsWebhookController extends BaseController {
   }
 
   /**
-   * Receives and processes Apple App Store Server-to-Server notifications.
+   * Receives and processes Apple App Store Server-to-Server V2 notifications.
    *
-   * Accepts signed JWS payloads from StoreKit 2, decodes them, and processes the event.
+   * Verifies the ES256 JWS signature and x5c Apple certificate chain, normalises the
+   * notification payload, and routes lifecycle events to `routeSubscriptionEvent`.
+   * Always returns 200 `{ status }` when malformed or unrecognized to avoid endless store retries.
    *
-   * @param dto - Contains the cryptographically signed notification payload.
-   * @returns An object acknowledging receipt.
+   * @param dto - Signed StoreKit 2 JWS notification payload.
+   * @returns Acknowledgement object (`{ status }`).
    */
   @Post('apple')
   @HttpCode(HttpStatus.OK)
@@ -214,6 +216,13 @@ export class SubscriptionsWebhookController extends BaseController {
   // Private helpers
   // ──────────────────────────────────────────────
 
+  /**
+   * Routes normalized Apple/Google store subscription lifecycle events (`INITIAL_PURCHASE`,
+   * `RENEWAL`, `CANCEL`, `EXPIRE`, `GRACE_PERIOD`, `REFUND`) to idempotent `SubscriptionsService`
+   * handlers, short-circuiting if `storeEventId` was already recorded.
+   *
+   * @param params - Normalized store event metadata, timestamps, pricing, and raw payload.
+   */
   private async routeSubscriptionEvent(params: {
     eventType: SubscriptionEventType;
     storePlatform: StorePlatform;
@@ -240,15 +249,10 @@ export class SubscriptionsWebhookController extends BaseController {
 
     switch (eventType) {
       case SubscriptionEventType.INITIAL_PURCHASE:
-        // C1 fix: Initial subscriptions are created via the client-initiated
-        // POST /subscriptions/verify-purchase endpoint. When a webhook
-        // INITIAL_PURCHASE arrives, the subscription should already exist.
-        // handleInitialPurchase is idempotent — it returns the existing
-        // subscription if found, so this is safe as a reconciliation path.
-        //
-        // However, we need a userId which webhooks don't provide. If the
-        // subscription already exists (created via verify-purchase), great.
-        // If not, we can't create one without a userId — log and move on.
+        // Initial subscriptions are created via client-initiated
+        // POST /subscriptions/verify-purchase. When a webhook INITIAL_PURCHASE arrives
+        // afterwards, inspect findSubscriptionByStoreTransaction; since webhooks omit
+        // userId, skip creation if the verify-purchase call has not landed yet.
         try {
           const existing =
             await this.subscriptionsService.findSubscriptionByStoreTransaction(

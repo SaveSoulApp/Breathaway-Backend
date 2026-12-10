@@ -15,7 +15,7 @@ BreathAway APIs are secured using four distinct authentication layers depending 
 
 ## 📱 1. Client Identity Verification
 
-Enforced globally by [`ClientIdentityGuard`](file:///src/common/guards/client-identity.guard.ts) on all incoming client requests. It can be bypassed on specific routes (such as system webhooks or internal cloud tasks) by applying the `@SkipClientIdentity()` decorator.
+Enforced globally by `ClientIdentityGuard` (`src/common/guards/client-identity.guard.ts`) on all incoming client requests. It can be bypassed on specific routes (such as system webhooks or internal cloud tasks) by applying the `@SkipClientIdentity()` decorator.
 
 ### Required Ingress Request Headers
 
@@ -47,14 +47,14 @@ To prevent client impersonation and cross-platform key leakage, `API_KEYS` and `
 
 1. **Authoritative Platform Resolution**: The client's operational platform is resolved authoritatively from `x-client-id` (`keyPlatformMap.get(clientId)`).
 2. **Symmetrical Key-Platform Alignment**: The `x-api-key`'s registered platform is compared against the resolved `x-client-id` platform. If a mismatch is detected (e.g. an Android API key passed with a Web Client ID), the request is immediately rejected with HTTP `401 Unauthorized` (`API Key platform (android) does not match Client ID platform (web)`).
-3. **Whitelisted Platform Checking ($O(1)$)**: The resolved platform is validated against `REQUIRED_PLATFORMS` (configured in lowercase: `["ios", "android", "web", "postman"]`). Pre-normalized into an internal `Set<string>` at startup for instant $O(1)$ verification without per-request memory allocation.
+3. **Whitelisted Platform Checking ($O(1)$)**: The resolved platform is validated against `REQUIRED_PLATFORMS` (configured in lowercase via JSON array or bracketed/comma-separated list, e.g. `["ios", "android", "web", "postman"]`). Pre-normalized into an internal `Set<string>` at startup for instant $O(1)$ verification without per-request memory allocation. **Production Kill-Switch**: When `NODE_ENV === 'production'` or `DEPLOYMENT_ENV === 'production'`, `Platform.POSTMAN` is automatically stripped and rejected even if present in `REQUIRED_PLATFORMS`.
 4. **Configuration Collision Guardrail**: During startup parsing, if a key is accidentally duplicated across multiple platforms in Secret Manager, `ClientIdentityGuard` emits a structured warning to Cloud Logging with the masked key (`keyMasked: "d290..."`) and locks the key to its first-declared platform, preventing silent overwrites.
 
 ---
 
-### 🧭 Platform User-Agent Resolution Rules
+### 🧭 Platform User-Agent Resolution Rules {#platform-user-agent-resolution-rules}
 
-User-Agent headers are resolved via [`UserAgentUtils.resolveCanonicalUserAgent`](file:///src/common/utils/user-agent.utils.ts), prioritizing `x-user-agent` for native mobile apps and standard `user-agent` for web browsers:
+User-Agent headers are resolved via `UserAgentUtils.resolveCanonicalUserAgent` (`src/common/utils/user-agent.utils.ts`), prioritizing `x-user-agent` for native mobile apps and standard `user-agent` for web browsers:
 
 | Platform      | Permitted User-Agent Formats                                                                                                                            | Version Gate (`MIN_APP_VERSION`)                      | App Name Gate (`APP_NAME`)            | Resolved Device Model / OS Metadata                                              |
 | :------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------ | :---------------------------------------------------- | :------------------------------------ | :------------------------------------------------------------------------------- |
@@ -368,8 +368,8 @@ In serverless Google Cloud Run deployments fronted by Google Cloud Load Balancin
 
 To enforce per-client rate isolation:
 
-1. **Express Reverse Proxy Trust**: Configured via `app.set('trust proxy', true)` in [`src/config/security.config.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/config/security.config.ts#L78). This enables Express to accurately detect HTTPS protocol state (`req.secure`) and preserve header forwarding across Cloud Run and intermediate CDN/WAF layers (Cloudflare, Vercel, GCLB).
-2. **Deterministic IP Resolution (`extractClientIp`)**: Defined in [`src/common/utils/request.utils.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/utils/request.utils.ts#L105-L155) and wired into `ThrottlerModule.forRootAsync` via `getTracker`:
+1. **Express Reverse Proxy Trust**: Configured via `app.set('trust proxy', true)` in `src/config/security.config.ts#L78`. This enables Express to accurately detect HTTPS protocol state (`req.secure`) and preserve header forwarding across Cloud Run and intermediate CDN/WAF layers (Cloudflare, Vercel, GCLB).
+2. **Deterministic IP Resolution (`extractClientIp`)**: Defined in `src/common/utils/request.utils.ts#L105-L155` and wired into `ThrottlerModule.forRootAsync` via `getTracker`:
    - Prioritizes authoritative edge headers (`CF-Connecting-IP`, `X-Real-IP`).
    - Filters out internal Google Front End (GFE) link-local (`169.254.x.x`) and RFC 1918 private proxy hops from `X-Forwarded-For`.
    - Resolves the genuine originating client IP without succumbing to the single-hop proxy collapse flaw of `trust proxy: 1`.
@@ -379,21 +379,21 @@ To enforce per-client rate isolation:
 
 Rather than a single coarse window, BreathAway configures three concurrent time horizons (`short`, `medium`, `long`) globally in `ThrottlerModule` and overrides them with specialized profile constants for sensitive operations to simultaneously defeat high-frequency bursts and sustained distributed brute-force campaigns:
 
-| Policy Profile | Target Endpoints | Short Tier (1s) | Medium Tier (10s) | Long Tier (60s) | Rationale & Protection |
-| :--- | :--- | :---: | :---: | :---: | :--- |
-| **Global Application Default** | All un-decorated API endpoints | 5 req | 20 req | 50 req | General DDoS and API abuse baseline across all public and authenticated endpoints. |
-| **`AUTH_REFRESH_THROTTLE`** | `POST /api/v1/auth/refresh` | 2 req | 5 req | 10 req | Permits an immediate burst of 2 requests in 1 second (handling parallel 401 retries from mobile apps), but strictly clamps at 10 req/min. |
-| **`AUTH_STRICT_THROTTLE`** | `POST /api/v1/auth/signup`<br/>`POST /api/v1/auth/signin`<br/>`POST /api/v1/auth/signin-or-signup`<br/>`POST /api/v1/auth/signout`<br/>`DELETE /api/v1/auth/account`<br/>`POST /api/v1/identities/email/link`<br/>`POST /api/v1/identities/email/unlink` | 1 req | 3 req | 5 req | Stringent throttle preventing credential stuffing, brute-force password guessing, and automated account farming. |
-| **`AUTH_DEV_LOGIN_THROTTLE`** | `POST /api/v1/admin/dev-login` | 2 req | 5 req | 10 req | Protects local/staging developer bypass route from automation scripts. |
-| **`SESSIONS_REVOKE_THROTTLE`** | `DELETE /api/v1/sessions/:id`<br/>`DELETE /api/v1/sessions` | 2 req | 5 req | 10 req | Mitigates burst database writes and mass Redis session cache eviction spikes. |
-| **`OTP_GENERATE_THROTTLE`** | `POST /api/v1/one-time-passwords/generate` | 1 req | 2 req | 5 req | Prevents OTP flooding, SMS/DM spam toll fraud, and Redis generation locks. |
-| **`OTP_VERIFY_THROTTLE`** | `POST /api/v1/one-time-passwords/verify` | 2 req | 5 req | 10 req | Mitigates online dictionary attacks and token slug enumeration. |
-| **`PAYMENTS_ORDER_THROTTLE`** | `POST /api/v1/payments/orders` | 2 req | 5 req | 10 req | Prevents upstream payment gateway rate-limit exhaustion (Razorpay/Cashfree) and pending order table bloat. |
-| **`PAYMENTS_VERIFY_THROTTLE`** | `POST /api/v1/payments/orders/:orderId/verify` | 2 req | 5 req | 15 req | Defends against HMAC brute-forcing, replay flooding, and credit fulfilment race conditions. |
+| Policy Profile                 | Target Endpoints                                                                                                                                                                                                                                         | Short Tier (1s) | Medium Tier (10s) | Long Tier (60s) | Rationale & Protection                                                                                                                    |
+| :----------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------: | :---------------: | :-------------: | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| **Global Application Default** | All un-decorated API endpoints                                                                                                                                                                                                                           |      5 req      |      20 req       |     50 req      | General DDoS and API abuse baseline across all public and authenticated endpoints.                                                        |
+| **`AUTH_REFRESH_THROTTLE`**    | `POST /api/v1/auth/refresh`                                                                                                                                                                                                                              |      2 req      |       5 req       |     10 req      | Permits an immediate burst of 2 requests in 1 second (handling parallel 401 retries from mobile apps), but strictly clamps at 10 req/min. |
+| **`AUTH_STRICT_THROTTLE`**     | `POST /api/v1/auth/signup`<br/>`POST /api/v1/auth/signin`<br/>`POST /api/v1/auth/signin-or-signup`<br/>`POST /api/v1/auth/signout`<br/>`DELETE /api/v1/auth/account`<br/>`POST /api/v1/identities/email/link`<br/>`POST /api/v1/identities/email/unlink` |      1 req      |       3 req       |      5 req      | Stringent throttle preventing credential stuffing, brute-force password guessing, and automated account farming.                          |
+| **`AUTH_DEV_LOGIN_THROTTLE`**  | `POST /api/v1/admin/dev-login`                                                                                                                                                                                                                           |      2 req      |       5 req       |     10 req      | Protects local/staging developer bypass route from automation scripts.                                                                    |
+| **`SESSIONS_REVOKE_THROTTLE`** | `DELETE /api/v1/sessions/:id`<br/>`DELETE /api/v1/sessions`                                                                                                                                                                                              |      2 req      |       5 req       |     10 req      | Mitigates burst database writes and mass Redis session cache eviction spikes.                                                             |
+| **`OTP_GENERATE_THROTTLE`**    | `POST /api/v1/one-time-passwords/generate`                                                                                                                                                                                                               |      1 req      |       2 req       |      5 req      | Prevents OTP flooding, SMS/DM spam toll fraud, and Redis generation locks.                                                                |
+| **`OTP_VERIFY_THROTTLE`**      | `POST /api/v1/one-time-passwords/verify`                                                                                                                                                                                                                 |      2 req      |       5 req       |     10 req      | Mitigates online dictionary attacks and token slug enumeration.                                                                           |
+| **`PAYMENTS_ORDER_THROTTLE`**  | `POST /api/v1/payments/orders`                                                                                                                                                                                                                           |      2 req      |       5 req       |     10 req      | Prevents upstream payment gateway rate-limit exhaustion (Razorpay/Cashfree) and pending order table bloat.                                |
+| **`PAYMENTS_VERIFY_THROTTLE`** | `POST /api/v1/payments/orders/:orderId/verify`                                                                                                                                                                                                           |      2 req      |       5 req       |     15 req      | Defends against HMAC brute-forcing, replay flooding, and credit fulfilment race conditions.                                               |
 
 #### Rate Limiting Bypass (`@SkipAllThrottles`)
 
-Infrastructure endpoints, health checks, cron triggers, Pub/Sub push workers, and server-to-server webhook ingests must never be throttled by user IP buckets. In `@nestjs/throttler` v5+, `@SkipThrottle()` defaults only to skipping `'default'`; to prevent multi-tier throttlers (`short`, `medium`, `long`) from intercepting server operations, BreathAway provides [`@SkipAllThrottles()`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/decorators/skip-all-throttles.decorator.ts):
+Infrastructure endpoints, health checks, cron triggers, Pub/Sub push workers, and server-to-server webhook ingests must never be throttled by user IP buckets. In `@nestjs/throttler` v5+, `@SkipThrottle()` defaults only to skipping `'default'`; to prevent multi-tier throttlers (`short`, `medium`, `long`) from intercepting server operations, BreathAway provides `@SkipAllThrottles()` (`src/common/decorators/skip-all-throttles.decorator.ts`):
 
 - `GET /health`, `GET /ready` (`HealthController`)
 - `POST /api/v1/internal/jobs/*` (`MaintenanceController`)
@@ -423,7 +423,7 @@ BreathAway executes an automated, chunked retention cleanup job:
 - **Schedule**: Weekly (`0 3 * * 0 UTC`) via Cloud Scheduler invoking `POST /api/v1/internal/jobs/purge-expired-sessions`.
 - **Grace Period**: Purges sessions where `expiresAt < NOW() - INTERVAL '7 days'`, retaining a 7-day audit horizon for forensics.
 - **Batching**: Iteratively deletes in chunks of 5,000 rows to avoid PostgreSQL lock escalation and WAL buffer exhaustion.
-- **Documentation**: See [Maintenance Module](/modules/maintenance#5-scheduled-user-session-retention-cleanup) for execution details.
+- **Documentation**: See [Maintenance Module](/modules/maintenance#4-scheduled-user-session-retention-cleanup) for execution details.
 
 ---
 
@@ -439,7 +439,7 @@ To allow users to view, manage, and terminate their login sessions across web an
 
 #### Current User Parameter Decorators
 
-Controllers handle authenticated request contexts using the parameter decorators defined in [`src/common/decorators/current-user.decorator.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/decorators/current-user.decorator.ts):
+Controllers handle authenticated request contexts using the parameter decorators defined in `src/common/decorators/current-user.decorator.ts`:
 
 ```typescript
 import {
@@ -467,7 +467,7 @@ async revokeOtherSessions(
 
 ## ☁️ 3. Internal GCP Service Authentication (OIDC)
 
-Internal endpoints that are triggered exclusively by Google Cloud services—specifically **Cloud Scheduler cron jobs** (`/api/v1/internal/jobs/*`) and **Cloud Pub/Sub push subscriptions** (`/api/v1/pubsub/ingest`)—are secured by [`GcpOidcAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/common/guards/gcp-oidc-auth.guard.ts).
+Internal endpoints that are triggered exclusively by Google Cloud services—specifically **Cloud Scheduler cron jobs** (`/api/v1/internal/jobs/*`) and **Cloud Pub/Sub push subscriptions** (`/api/v1/pubsub/ingest`)—are secured by `GcpOidcAuthGuard` (`src/common/guards/gcp-oidc-auth.guard.ts`).
 
 These routes apply `@SkipClientIdentity()` (since requests originate from Google infrastructure rather than mobile devices) and `@UseGuards(GcpOidcAuthGuard)`.
 
@@ -542,7 +542,7 @@ sequenceDiagram
 
 ## 🛠️ 4. Administrative & Developer Authentication (Google OIDC + GCP IAM)
 
-Administrative APIs (`/api/v1/admin/*` including developer bypass `/api/v1/admin/dev-login`, `/api/v1/notifications/*`, `/api/v1/reports/*`, `/api/v1/payments/routes/*`, `/api/v1/social-identities/*`, `/api/v1/transactions/*`, `/api/v1/instagram/*`) are secured by [`AdminOidcAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/guards/admin-oidc-auth.guard.ts).
+Administrative APIs (`/api/v1/admin/*` including developer bypass `/api/v1/admin/dev-login`, `/api/v1/notifications/*`, `/api/v1/reports/*`, `/api/v1/payments/routes/*`, `/api/v1/social-identities/*`, `/api/v1/transactions/*`, `/api/v1/instagram/*`) are secured by `AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`).
 
 This replaces legacy HTTP Basic Auth and shared static passwords with **Zero-Trust Google OpenID Connect (OIDC)**, delegating identity verification to Google and authorization to Google Cloud IAM.
 
@@ -550,17 +550,17 @@ This replaces legacy HTTP Basic Auth and shared static passwords with **Zero-Tru
 
 ### ⚖️ Regular Customer Flow vs. Admin OIDC Flow
 
-| Architectural Aspect          | Regular Customer Flow (App Users)                         | Administrative OIDC Flow (Engineers / Admins)                        |
-| :---------------------------- | :-------------------------------------------------------- | :------------------------------------------------------------------- |
-| **Primary Identity Provider** | Firebase Auth (Phone OTP, Apple, Google Sign-In)          | Google Accounts (`@gmail.com` or `@mycompany.com`)                   |
-| **Token Type & Issuer**       | BreathAway Custom JWTs (HMAC/RSA issued by Backend)       | Google OIDC ID Token issued by `accounts.google.com`                 |
-| **Token Lifetime**            | 15 minutes (Access) / 14 days (Refresh Token Family)      | 1 hour (Google standard OIDC lifetime, no refresh flow)              |
-| **Client Headers Required**   | `x-api-key`, `x-client-id`, `x-user-agent`, `x-device-id` | `@SkipClientIdentity()` applied (No client app headers required)     |
-| **Authorization Source**      | PostgreSQL database tables (`User`, `UserRole`, status)   | Live GCP Project IAM Policy (`roles/owner`, `roles/editor`)          |
-| **Revocation Mechanism**      | Database session deletion / token blacklist               | Removing developer from GCP Project IAM in Google Cloud Console      |
-| **Audit Logging Actor**       | Internal User ULID (`sub: "01KY9DY8M1GARM..."`)           | Verified Google email (`adminEmail: "engineer@company.com"`)         |
-| **Audit Sink Destination**    | Application database & standard access logs               | GCP Cloud Logging & BigQuery Sink (`jsonPayload.adminEmail`)         |
-| **Interactive Tooling**       | Mobile App / Public Web Client                            | Terminal (`curl`), Postman, and Admin Swagger UI (`/api/docs/admin`) |
+| Architectural Aspect          | Regular Customer Flow (App Users)                         | Administrative OIDC Flow (Engineers / Admins)                    |
+| :---------------------------- | :-------------------------------------------------------- | :--------------------------------------------------------------- |
+| **Primary Identity Provider** | Firebase Auth (Phone OTP, Apple, Google Sign-In)          | Google Accounts (`@gmail.com` or `@mycompany.com`)               |
+| **Token Type & Issuer**       | BreathAway Custom JWTs (HMAC/RSA issued by Backend)       | Google OIDC ID Token issued by `accounts.google.com`             |
+| **Token Lifetime**            | 15 minutes (Access) / 14 days (Refresh Token Family)      | 1 hour (Google standard OIDC lifetime, no refresh flow)          |
+| **Client Headers Required**   | `x-api-key`, `x-client-id`, `x-user-agent`, `x-device-id` | `@SkipClientIdentity()` applied (No client app headers required) |
+| **Authorization Source**      | PostgreSQL database tables (`User`, `UserRole`, status)   | Live GCP Project IAM Policy (`roles/owner`, `roles/editor`)      |
+| **Revocation Mechanism**      | Database session deletion / token blacklist               | Removing developer from GCP Project IAM in Google Cloud Console  |
+| **Audit Logging Actor**       | Internal User ULID (`sub: "01KY9DY8M1GARM..."`)           | Verified Google email (`adminEmail: "engineer@company.com"`)     |
+| **Audit Sink Destination**    | Application database & standard access logs               | GCP Cloud Logging & BigQuery Sink (`jsonPayload.adminEmail`)     |
+| **Interactive Tooling**       | Mobile App / Public Web Client                            | Terminal (`curl`), Postman, and Admin Swagger UI (`/api/admin`)  |
 
 ---
 

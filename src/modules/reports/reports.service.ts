@@ -41,6 +41,10 @@ import {
   TrendPointDto,
 } from './dto';
 
+/**
+ * Aggregates administrative KPIs, demographic breakdowns, social funnel conversion,
+ * financial revenue/subscription metrics, and SQL time-series trends from PostgreSQL.
+ */
 @Injectable()
 export class ReportsService extends BaseService {
   constructor(
@@ -61,6 +65,13 @@ export class ReportsService extends BaseService {
   // 1. DASHBOARD SUMMARY (EXECUTIVE KPI BANNERS)
   // ─────────────────────────────────────────────────────────────
 
+  /**
+   * Builds the high-level executive dashboard KPI summary (users, revenue, social
+   * engagement, and chat activity) scoped by an optional date range.
+   *
+   * @param query - Optional `startDate` and `endDate` timeframe filter.
+   * @returns Summary KPI banner metrics for the admin dashboard.
+   */
   async getSummaryReport(
     query?: GetReportRequestDto,
   ): Promise<ReportSummaryResponseDto> {
@@ -211,6 +222,13 @@ export class ReportsService extends BaseService {
   // 2. USERS & DEMOGRAPHICS REPORT
   // ─────────────────────────────────────────────────────────────
 
+  /**
+   * Computes user acquisition, active sessions, profile completion, gender demographics,
+   * age brackets, and country distribution metrics.
+   *
+   * @param _query - Optional report filter parameters (reserved for query parity).
+   * @returns Aggregated user & demographic report DTO.
+   */
   async getUsersReport(
     _query?: GetReportRequestDto,
   ): Promise<ReportUsersResponseDto> {
@@ -422,6 +440,13 @@ export class ReportsService extends BaseService {
   // 3. ENGAGEMENT & SOCIAL REPORT
   // ─────────────────────────────────────────────────────────────
 
+  /**
+   * Computes identity verification, viral pending likes, match conversion, notification
+   * channel usage, and chat messaging engagement metrics.
+   *
+   * @param _query - Optional report filter parameters (reserved for query parity).
+   * @returns Aggregated engagement & social funnel report DTO.
+   */
   async getEngagementReport(
     _query?: GetReportRequestDto,
   ): Promise<ReportEngagementResponseDto> {
@@ -762,6 +787,13 @@ export class ReportsService extends BaseService {
   // 4. FINANCIAL & REVENUE REPORT
   // ─────────────────────────────────────────────────────────────
 
+  /**
+   * Computes gross revenue, currency/channel/gateway splits, payment order funnel states,
+   * subscription statuses, and plan-level financial performance.
+   *
+   * @param _query - Optional report filter parameters (reserved for query parity).
+   * @returns Aggregated financial & revenue report DTO.
+   */
   async getFinancialReport(
     _query?: GetReportRequestDto,
   ): Promise<ReportFinancialResponseDto> {
@@ -1066,6 +1098,13 @@ export class ReportsService extends BaseService {
   // 5. TRENDS REPORT (BAR & LINE CHARTS TIME-SERIES)
   // ─────────────────────────────────────────────────────────────
 
+  /**
+   * Queries PostgreSQL `date_trunc` time-series data across the requested interval (`DAY`
+   * or `MONTH`) and metric (`USERS`, `REVENUE`, `LIKES`, `MATCHES`, `MESSAGES`).
+   *
+   * @param query - Interval, metric selector, and date window (defaults to last 30 days by day).
+   * @returns Chronological time-series trend points for dashboard charts.
+   */
   async getTrendsReport(
     query: GetReportTrendsRequestDto,
   ): Promise<ReportTrendsResponseDto> {
@@ -1218,6 +1257,12 @@ export class ReportsService extends BaseService {
   // 6. TOTAL REPORT (LEGACY COMPATIBLE & ENRICHED)
   // ─────────────────────────────────────────────────────────────
 
+  /**
+   * Generates a comprehensive all-time snapshot combining user, identity, social, financial,
+   * and plan-level metrics for legacy and full-export consumers.
+   *
+   * @returns Enriched cumulative totals report DTO.
+   */
   async generateTotalReport(): Promise<ReportTotalResponseDto> {
     const [
       totalUsers,
@@ -1667,6 +1712,13 @@ export class ReportsService extends BaseService {
   // 7. TIMEFRAME REPORT (LEGACY COMPATIBLE & ENRICHED)
   // ─────────────────────────────────────────────────────────────
 
+  /**
+   * Generates a bounded timeframe comparison report across acquisitions, identities,
+   * likes, matches, revenue, and chat engagement for a given date range.
+   *
+   * @param query - Required/optional `startDate` and `endDate` bounds.
+   * @returns Timeframe-filtered metrics report DTO.
+   */
   async generateTimeframeReport(
     query: GetReportRequestDto,
   ): Promise<ReportTimeframeResponseDto> {

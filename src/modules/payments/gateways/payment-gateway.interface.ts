@@ -77,7 +77,7 @@ export enum GatewayOrderStatus {
  * Parameters for server-side signature verification after checkout closes.
  */
 export interface GatewayVerifyParams {
-  /** Our internal PaymentOrder id — used as half of the signed payload. */
+  /** Gateway-side order identifier (e.g. Razorpay `order_...` or Cashfree `order_id`) — used in signature verification. */
   gatewayOrderId: string;
   /** The payment id returned by the gateway SDK after the user pays. */
   gatewayPaymentId: string;

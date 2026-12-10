@@ -234,7 +234,7 @@ Submits payment completion to trigger immediate verification and fulfillment:
 
 The administrative surface (`/api/v1/admin/payments/routes`) allows human administrators and autonomous health-monitoring systems to manage gateway configurations, amount limits, kill-switches, and step-based priorities in real time.
 
-All administrative endpoints are protected by **HTTP Basic Authentication** (`AdminBasicAuthGuard`).
+All administrative endpoints are protected by **Google Cloud OIDC Authentication** (`AdminOidcAuthGuard`, `@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
 
 ### 1. Priority Step Architecture (Strict Ordinal Ranking)
 
@@ -263,7 +263,7 @@ Provisions a new gateway for a country. If `priority` is omitted, it defaults to
 
 ```http
 POST /api/v1/admin/payments/routes
-Authorization: Basic <admin_credentials>
+Authorization: Bearer <google_oidc_identity_token>
 Content-Type: application/json
 
 {
@@ -574,4 +574,6 @@ The module ships with comprehensive unit tests for all components:
 - **`payments.service.spec.ts`**: Tests server-side price derivation, IP geolocation resolution, atomic Prisma `$transaction` execution, duplicate event idempotency (P2002/P2025), and domain event emissions.
 - **`payments.reconciliation.spec.ts`**: Tests stale order polling (>15 min), auto-expiration of orders (>60 min), gateway status synchronization, and concurrent race-condition absorption.
 - **`razorpay.gateway.spec.ts`**: Tests Razorpay SDK parameter construction, order translation, HMAC-SHA256 signature verification, and gateway status normalization.
-- **`cashfree.gateway.spec.ts`**: Tests Cashfree SDK initialization, decimal currency translation (`params.amount / 100`), payment session ID generation, order status mapping (`PAID` -> `CAPTURED`), and captured payment ID resolution.
+- **`cashfree.gateway.spec.ts`**: Tests Cashfree SDK initialization, `order_meta.return_url` derivation from `APP_URL`, decimal currency translation (`params.amount / 100`), payment session ID generation, order status mapping (`PAID` -> `CAPTURED`), and captured payment ID resolution.
+- **Cashfree Return Redirect (`order_meta.return_url`)**: `CashfreeGateway.createOrder()` attaches `order_meta.return_url = ${APP_URL}/pay/return?order_id={order_id}` (derived from `APP_URL`, defaulting to `https://breathaway.app/app` with trailing slashes stripped) so hosted/redirect checkouts land on the web return handler.
+- **Reconciliation Gateway Polling & 60-Minute Expiry**: `PaymentsReconciliationService` always polls the gateway (`fetchOrderStatus`) before expiring stale `PENDING` orders (even if a cron tick was delayed), preventing a paid order from being prematurely marked `EXPIRED`, with a 60-minute soft expiry and hard-expiry fallback if gateway polling fails.

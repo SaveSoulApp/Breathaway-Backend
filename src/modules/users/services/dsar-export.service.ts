@@ -56,13 +56,15 @@ export class DsarExportService extends BaseService {
   /**
    * Initiates a new DSAR data export request for the authenticated user.
    *
-   * Validates user existence, enforces single-active-request mutex and a 24-hour
-   * cooldown. Creates a PENDING DsarExport row and publishes an asynchronous Pub/Sub
-   * job, returning immediately with the export metadata and the encryption passphrase.
+   * Validates user existence, enforces a single-active-request mutex, and honors the
+   * configured cooldown (`DSAR_EXPORT_COOLDOWN_HOURS`, default 24h) by returning the
+   * latest non-expired COMPLETED export unless `dto.force` is `true`. Creates a PENDING
+   * `DsarExport` row and publishes an asynchronous Pub/Sub job, returning immediately with
+   * export metadata and the encryption passphrase.
    *
-   * @param userId - Unique identifier of the authenticated user.
-   * @param dto - Optional user-defined passphrase.
-   * @returns DsarExportResponseDto with status PENDING and the generated/supplied passphrase.
+   * @param userId - ULID of the authenticated user.
+   * @param dto - Optional user-defined passphrase and `force` cooldown bypass flag.
+   * @returns `DsarExportResponseDto` with status `PENDING` (or cached `COMPLETED`) and passphrase.
    * @throws {NotFoundException} If user is not found or soft-deleted.
    * @throws {ConflictException} If another export is currently in progress.
    */
@@ -209,11 +211,11 @@ export class DsarExportService extends BaseService {
   /**
    * Retrieves the latest DSAR export record for the authenticated user.
    *
-   * If the export is COMPLETED and still within its 7-day retention window,
-   * dynamically mints a fresh, short-lived V4 signed download URL (1 hour).
+   * If the export is `COMPLETED` and still within its 7-day retention window,
+   * dynamically mints a fresh V4 signed download URL (`DSAR_SIGNED_URL_TTL_MINUTES`, default 60m).
    *
-   * @param userId - Unique identifier of the authenticated user.
-   * @returns DsarExportResponseDto with current status and downloadUrl.
+   * @param userId - ULID of the authenticated user.
+   * @returns `DsarExportResponseDto` with current status and `downloadUrl`.
    * @throws {NotFoundException} If no export request exists for this user.
    */
   async getLatestExport(userId: string): Promise<DsarExportResponseDto> {

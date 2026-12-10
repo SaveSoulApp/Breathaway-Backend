@@ -54,9 +54,9 @@ export class OneTimePasswordsService extends BaseService {
    * even a Redis breach cannot reveal valid tokens. An audit event is emitted to
    * record the issuance against the user's activity log.
    *
-   * @param userId - ID of the authenticated user requesting the OTP.
-   * @returns The plain-text OTP and its TTL in seconds (`OTP_TTL`, default 900).
-   * @throws {HttpException(429)} When a rate-limit key for this user already
+   * @param userId - ULID of the authenticated user requesting the OTP.
+   * @returns The plain-text OTP, synthesized natural-language message, and TTL in seconds (`OTP_TTL`, default 900).
+   * @throws {OtpRateLimitExceededException} When a rate-limit key for this user already
    *   exists in Redis (i.e., another OTP was generated within `OTP_RATE_LIMIT_TTL`).
    */
   async generateAndStoreOtp(
@@ -108,15 +108,15 @@ export class OneTimePasswordsService extends BaseService {
   }
 
   /**
-   * Validates a plaintext OTP and, if valid, atomically consumes it by deleting
-   * the Redis key — ensuring each token can only be used once.
+   * Validates a plaintext OTP against Redis and consumes it by deleting the key,
+   * ensuring single-use enforcement across sequential `get` and `del` operations.
    *
    * The plaintext is hashed before the Redis lookup; an absent key indicates
    * the OTP was never issued, has already been consumed, or has expired.
    *
    * @param plainOtp - The raw OTP string as received from the client.
-   * @returns The user ID that was bound to the OTP at generation time.
-   * @throws {BadRequestException} When no Redis entry exists for the given OTP
+   * @returns The user ULID that was bound to the OTP at generation time.
+   * @throws {InvalidOtpException} When no Redis entry exists for the given OTP
    *   (invalid, already used, or expired).
    */
   async verifyAndConsumeOtp(plainOtp: string): Promise<string> {
@@ -184,7 +184,7 @@ export class OneTimePasswordsService extends BaseService {
    * @param userId - The user ID to check the rate-limit sentinel for.
    * @returns The Redis key used to set the rate-limit sentinel, so the caller
    *   can persist it after generating the OTP without a second lookup.
-   * @throws {HttpException(429)} When a rate-limit sentinel key exists for this user.
+   * @throws {OtpRateLimitExceededException} When a rate-limit sentinel key exists for this user.
    */
   private async checkForRateLimits(userId: string) {
     const rateLimitKey = `rate_limit:otp:${userId}`;

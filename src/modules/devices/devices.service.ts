@@ -45,8 +45,10 @@ export class DevicesService extends BaseService {
    * 2. If the token already exists in the database (whether for this user or a previous user on the same phone),
    *    updates the record with the current userId, metadata, and sets isActive: true.
    * 3. Otherwise creates a new device record with isActive: true.
+   * 4. Guards against concurrent duplicate-token `P2002` races outside the transaction via idempotent
+   *    update recovery, and emits `DEVICE_ADDED_EVENT` when a new device or ownership transfer occurs.
    *
-   * @param userId - UUID of the user registering the device.
+   * @param userId - ULID of the user registering the device.
    * @param createDeviceDto - Push token, platform, and optional device metadata.
    * @returns The persisted Device entity including its generated ULID.
    */
@@ -184,7 +186,7 @@ export class DevicesService extends BaseService {
   /**
    * Returns all devices belonging to a user, ordered by most recently registered first.
    *
-   * @param userId - UUID of the user whose devices to list.
+   * @param userId - ULID of the user whose devices to list.
    * @returns An array of Device entities; empty array if the user has no registered devices.
    */
   async getUserDevices(userId: string): Promise<Device[]> {
@@ -210,7 +212,7 @@ export class DevicesService extends BaseService {
    * Uses `findFirst` with a composite `id + userId` filter rather than `findUnique`
    * to enforce ownership without an additional authorization layer.
    *
-   * @param userId - UUID of the user requesting the device.
+   * @param userId - ULID of the user requesting the device.
    * @param deviceId - ULID of the device record to retrieve.
    * @returns The matching Device entity.
    * @throws {NotFoundException} When no device with the given ID exists for this user.
@@ -241,7 +243,7 @@ export class DevicesService extends BaseService {
    * Ownership is verified before the update. Catches P2002 token conflicts and
    * surfaces them as ConflictException to prevent opaque 500 responses.
    *
-   * @param userId - UUID of the owning user.
+   * @param userId - ULID of the owning user.
    * @param deviceId - ULID of the device to update.
    * @param updateDeviceDto - Complete replacement payload; all fields are applied.
    * @returns The updated Device entity.
@@ -318,7 +320,7 @@ export class DevicesService extends BaseService {
    * them as ConflictException. Used primarily to rotate the push token or toggle `isActive`
    * without re-submitting all device metadata.
    *
-   * @param userId - UUID of the owning user.
+   * @param userId - ULID of the owning user.
    * @param deviceId - ULID of the device to patch.
    * @param patchDeviceDto - Subset of device fields to update.
    * @returns The patched Device entity.
@@ -395,7 +397,7 @@ export class DevicesService extends BaseService {
    * removed token is a side effect of the record no longer existing — any FCM/APNs
    * messages targeted at the deleted token will fail silently at the provider level.
    *
-   * @param userId - UUID of the owning user.
+   * @param userId - ULID of the owning user.
    * @param deviceId - ULID of the device to delete.
    * @throws {NotFoundException} When no device with the given ID exists for this user.
    */

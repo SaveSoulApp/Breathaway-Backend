@@ -8,6 +8,10 @@ import { HttpClientService } from '@infrastructure/http';
 
 import { EmailPayload, IEmailAdapter } from './email-adapter.interface';
 
+/**
+ * Brevo (Sendinblue) HTTP REST email adapter (`POST /v3/smtp/email`) routed through
+ * `HttpClientService` for bounded timeouts and Cloud Trace header propagation.
+ */
 @Injectable()
 export class BrevoEmailAdapter extends BaseService implements IEmailAdapter {
   private readonly apiKey: string;
@@ -40,6 +44,11 @@ export class BrevoEmailAdapter extends BaseService implements IEmailAdapter {
       this.configService.get<string>('EMAIL_FROM_NAME') ?? 'BreathAway';
   }
 
+  /**
+   * Sends a rendered HTML email via Brevo's transactional SMTP HTTP API.
+   *
+   * @param payload - Normalized recipient, sender override, subject, and HTML body.
+   */
   async send(payload: EmailPayload): Promise<void> {
     if (!this.apiKey) {
       throw new Error(

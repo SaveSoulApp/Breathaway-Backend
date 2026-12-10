@@ -25,6 +25,11 @@ export interface FcmPayload {
   webpush?: admin.messaging.WebpushConfig;
 }
 
+/**
+ * Firebase Cloud Messaging (FCM) push delivery provider. Partitions target devices
+ * by platform (`IOS`, `ANDROID`, `WEB`) and resolved notification ID, sends single or
+ * multicast batches, and deactivates permanently invalid registration tokens.
+ */
 @Injectable()
 export class FcmProviderService
   extends BaseService
@@ -39,6 +44,14 @@ export class FcmProviderService
     super(loggerService);
   }
 
+  /**
+   * Partitions target devices by platform and per-user notification ID, builds platform-specific
+   * APNs/Android/WebPush envelopes, and dispatches all batches concurrently via `Promise.allSettled`.
+   *
+   * @param payloadDto - Notification title, body, category, link, and priority metadata.
+   * @param devices - Active user devices containing FCM registration tokens.
+   * @param userNotificationIdMap - Optional map of `userId` to persisted in-app `Notification` ID.
+   */
   async send(
     payloadDto: SendNotificationRequestDto,
     devices?: Device[],
@@ -113,6 +126,14 @@ export class FcmProviderService
     });
   }
 
+  /**
+   * Deduplicates device tokens and delivers via FCM (`sendEachForMulticast` for batches,
+   * `send` for single tokens), collecting and deactivating permanently unregistered tokens.
+   *
+   * @param tokens - Raw FCM registration tokens for a homogeneous platform/notification group.
+   * @param payload - Platform-tailored FCM message envelope.
+   * @param platform - Target `DevicePlatform` (`IOS`, `ANDROID`, or `WEB`).
+   */
   private async sendToFcm(
     tokens: string[],
     payload: FcmPayload,
@@ -222,6 +243,13 @@ export class FcmProviderService
     }
   }
 
+  /**
+   * Identifies permanent FCM token errors (unregistered, invalid token/argument, mismatched
+   * credential) so stale device rows can be deactivated without manual intervention.
+   *
+   * @param error - Firebase Admin messaging error object.
+   * @returns `true` if the token is permanently invalid and should be deactivated.
+   */
   private isInvalidTokenError(error?: {
     code?: string;
     message?: string;
@@ -241,6 +269,12 @@ export class FcmProviderService
     );
   }
 
+  /**
+   * Marks permanently invalid FCM device tokens as inactive (`isActive = false`) in PostgreSQL
+   * to prevent repeated delivery failures on future dispatches.
+   *
+   * @param tokens - Invalid FCM registration tokens flagged by Firebase Admin.
+   */
   private async cleanupInvalidTokens(tokens: string[]): Promise<void> {
     try {
       const result = await this.prisma.device.updateMany({
@@ -260,6 +294,10 @@ export class FcmProviderService
     }
   }
 
+  /**
+   * Builds the base notification/data payload shared across all platforms, stringifying nested
+   * values and propagating navigation links into `data.link` and `data.route`.
+   */
   private createBasePayload(
     dto: SendNotificationRequestDto,
     notificationId?: string,
@@ -289,6 +327,10 @@ export class FcmProviderService
     };
   }
 
+  /**
+   * Wraps the base FCM payload with Apple Push Notification service (`apns`) alert, badge,
+   * sound, and `content-available` headers for iOS clients.
+   */
   private createIosPayload(
     dto: SendNotificationRequestDto,
     notificationId?: string,
@@ -311,6 +353,10 @@ export class FcmProviderService
     };
   }
 
+  /**
+   * Wraps the base FCM payload with Android priority and notification channel (`high_priority`
+   * vs `default`) settings.
+   */
   private createAndroidPayload(
     dto: SendNotificationRequestDto,
     notificationId?: string,
@@ -331,6 +377,10 @@ export class FcmProviderService
     };
   }
 
+  /**
+   * Wraps the base FCM payload with Web Push icon and badge URLs derived from `APP_URL` or
+   * `WEBPUSH_*` configuration overrides.
+   */
   private createWebPayload(
     dto: SendNotificationRequestDto,
     notificationId?: string,

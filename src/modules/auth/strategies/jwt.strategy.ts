@@ -44,7 +44,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
    * Rejects requests if the user has been deleted or deactivated (resolving OWASP CWE-613).
    *
    * @param payload - Decoded JWT claims.
-   * @returns An authenticated request user shape with userId and email.
+   * @returns An authenticated request user shape (`userId`, `email`, `jti`, `familyId`).
    * @throws {UnauthorizedException} When the user does not exist or has been soft-deleted.
    */
   async validate(payload: JwtPayload) {

@@ -24,6 +24,23 @@ import { WHATSAPP_ADAPTER_TOKEN } from './whatsapp/adapters/whatsapp-adapter.int
 import { WhatsAppDeliveryRetryService } from './whatsapp/whatsapp-delivery-retry.service';
 import { WhatsAppRetryEligibilityService } from './whatsapp/whatsapp-retry-eligibility.service';
 
+/**
+ * Encapsulates multi-channel notification delivery (in-app, Push/FCM, Email, WhatsApp),
+ * domain-event listeners, recipient resolution, and WhatsApp delivery tracking/retry.
+ *
+ * Imports:
+ *   - FirebaseModule: provides FCM messaging client used by `FcmProviderService`.
+ *   - PreferencesModule: enforces user channel opt-in/opt-out preferences before delivery.
+ *   - IdentityCryptoModule: decrypts user contact identities (email/phone) and tracker payloads.
+ *
+ * Exports:
+ *   - NotificationsService: core dispatch/inbox API shared with maintenance and tests.
+ *   - EmailService: Handlebars-rendered email dispatch via `EMAIL_ADAPTER_TOKEN` (`FailoverEmailAdapter`).
+ *   - WhatsAppProviderService: template dispatch via `WHATSAPP_ADAPTER_TOKEN` (`LiteAppWhatsAppAdapter`).
+ *   - WhatsAppDeliveryRetryService: tracker creation, status polling, and backoff retries.
+ *   - WhatsAppRetryEligibilityService: consent, superseding, and session activity gates for retries.
+ *   - NotificationRecipientResolverService: resolves verified recipient emails/phones and names.
+ */
 @Module({
   imports: [FirebaseModule, PreferencesModule, IdentityCryptoModule],
   controllers: [NotificationsController, NotificationsAdminController],

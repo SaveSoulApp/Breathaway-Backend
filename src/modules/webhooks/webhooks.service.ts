@@ -29,6 +29,11 @@ import {
   WEBHOOK_PURCHASE_HANDLERS,
 } from './webhooks.constants';
 
+/**
+ * Routes verified Meta messaging webhooks (`OTP` verification vs generic fallback) and
+ * gateway/store purchase webhooks across pluggable `WebhookMessageHandler` and
+ * `WebhookPurchaseHandler` chains.
+ */
 @Injectable()
 export class WebhooksService extends BaseService {
   constructor(
@@ -42,6 +47,10 @@ export class WebhooksService extends BaseService {
     super(logger);
   }
 
+  /**
+   * Handles Meta's `GET /webhooks/meta` hub challenge handshake using `META_VERIFY_TOKEN`
+   * and constant-time digest comparison (`safeCompare`), returning the raw challenge string.
+   */
   verifyMetaWebhook(mode: string, token: string, challenge: string): string {
     const ctx = { mode };
     this.logger.debug('Meta webhook verification started', {
@@ -212,9 +221,8 @@ export class WebhooksService extends BaseService {
   // ──────────────────────────────────────────────
 
   /**
-   * Handles MESSAGE intent events.
-   * Extend this method with your business logic (e.g., store in DB,
-   * trigger auto-replies, forward to AI, etc.)
+   * Routes generic inbound Instagram message intents sequentially across registered
+   * `WebhookMessageHandler` strategies (such as OTP verification and Pub/Sub fallback).
    */
   private async handleMessageIntent(result: MetaWebhookResult): Promise<void> {
     for (const message of result.messages) {

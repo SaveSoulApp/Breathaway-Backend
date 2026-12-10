@@ -22,7 +22,7 @@ All administrative routes are protected by **Google OpenID Connect (OIDC)** and 
 
 ## 🔐 Security Architecture: Google OIDC + GCP IAM
 
-Administrative routes are secured by [`AdminOidcAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/guards/admin-oidc-auth.guard.ts).
+Administrative routes are secured by `AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`).
 
 ```mermaid
 sequenceDiagram
@@ -117,7 +117,7 @@ For internal administrative operations, logging the plaintext email (`adminEmail
 - `adminSub`: Google's immutable user ID.
 - `adminEmailHash`: SHA-256 hash of the email.
 
-Any service extending [`BaseService`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/core/base/base.service.ts) automatically captures these CLS values when calling `this.emitAuditLog(...)`, ensuring all downstream Pub/Sub and BigQuery audit events carry the administrator's identity.
+Any service extending `BaseService` (`src/core/base/base.service.ts`) automatically captures these CLS values when calling `this.emitAuditLog(...)`, ensuring all downstream Pub/Sub and BigQuery audit events carry the administrator's identity.
 
 ---
 
@@ -138,7 +138,7 @@ export TOKEN=$(gcloud auth print-identity-token)
 
 ### Using Swagger UI
 
-1. Navigate to `/api/docs/admin` in your browser.
+1. Navigate to `/api/admin` in your browser.
 2. Click **Authorize** at the top right.
 3. Paste the token into the **`gcp-oidc (http, Bearer)`** input field.
 4. Execute operations interactively.
@@ -171,13 +171,13 @@ When an administrator deletes an account (e.g. for trust & safety violations, fr
 
 ### User-Initiated Deletion vs. Admin-Initiated Deletion
 
-| Dimension | User-Initiated (`DELETE /api/v1/auth/me`) | Admin-Initiated (`DELETE /api/v1/admin/users/:userId`) |
-| :--- | :--- | :--- |
-| **Legal Basis** | GDPR Article 17 ("Right to be Forgotten") | Platform Safety, Terms of Service Enforcement, Fraud Prevention |
-| **User Record** | Hard-deleted from PostgreSQL (`tx.user.delete`) | Soft-deleted (`deletedAt: now`) for audit logs & analytics |
-| **Audit Requirement** | Minimal (PII erased) | Immutable audit log with acting administrator email (`adminEmail`) |
-| **Session Revocation** | Synchronous Redis + PostgreSQL session wipe | Synchronous Redis + PostgreSQL session wipe |
-| **Social State** | Matches dissolved, likes voided | Matches dissolved, likes voided |
+| Dimension              | User-Initiated (`DELETE /api/v1/auth/me`)       | Admin-Initiated (`DELETE /api/v1/admin/users/:userId`)             |
+| :--------------------- | :---------------------------------------------- | :----------------------------------------------------------------- |
+| **Legal Basis**        | GDPR Article 17 ("Right to be Forgotten")       | Platform Safety, Terms of Service Enforcement, Fraud Prevention    |
+| **User Record**        | Hard-deleted from PostgreSQL (`tx.user.delete`) | Soft-deleted (`deletedAt: now`) for audit logs & analytics         |
+| **Audit Requirement**  | Minimal (PII erased)                            | Immutable audit log with acting administrator email (`adminEmail`) |
+| **Session Revocation** | Synchronous Redis + PostgreSQL session wipe     | Synchronous Redis + PostgreSQL session wipe                        |
+| **Social State**       | Matches dissolved, likes voided                 | Matches dissolved, likes voided                                    |
 
 ### Atomic 10-Step Operational Teardown
 
@@ -197,7 +197,7 @@ sequenceDiagram
     Admin->>Controller: DELETE /api/v1/admin/users/:userId { reason }
     Controller->>Service: deleteAccount(userId, reason)
     Service->>Prisma: 1. Fetch user, identities, authCredentials
-    
+
     rect rgb(240, 248, 255)
     note right of Service: Atomic PostgreSQL Transaction
     Service->>Prisma: 2. Soft-delete User (deletedAt = now)
@@ -230,24 +230,36 @@ sequenceDiagram
 
 ---
 
+## 🧪 Non-Production Database Truncation (`POST /api/v1/admin/database/truncate`)
+
+For resetting staging and development environments cleanly between integration or load test runs, `AdminController` exposes a strictly gated truncation endpoint:
+
+- **Guards**: `@UseGuards(AdminOidcAuthGuard)` + `@NonProductionOnly()` (`NonProductionGuard` returns `404 NotFoundException` whenever `NODE_ENV === 'production'` or `DEPLOYMENT_ENV === 'production'`).
+- **Swagger Exclusion**: Decorated with `@ApiExcludeEndpoint()` and stripped from the OpenAPI admin document in `swagger.config.ts`.
+- **Confirmation Safety**: Requires `TruncateDatabaseRequestDto` with exact `confirmation: "CONFIRM_TRUNCATE"` (plus optional `reason`).
+- **Scope**: Truncates transactional tables (`AuthCredential`, `Block`, `ChatRoom`, `ConsentLedger`, `CreditLedger`, `Device`, `DsarExport`, `Identity`, `Like`, `Match`, `Message`, `Notification`, `NotificationPreference`, `PaymentOrder`, `SubscriptionEvent`, `Transaction`, `User`, `UserLegalConsent`, `UserProfile`, `UserSession`, `UserSubscription`, `WhatsAppDeliveryTracker`) while preserving catalog/seed data (`SubscriptionPlan`, `LegalDocumentVersion`, `PaymentGatewayRoute`).
+
+---
+
 ## 🛠 File & Class Definitions
 
 ### Guards
 
-- **[`AdminOidcAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/guards/admin-oidc-auth.guard.ts)**: Primary guard enforcing Google OIDC verification and dynamic GCP IAM authorization.
-- **[`AdminBasicAuthGuard`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/guards/admin-basic-auth.guard.ts)**: Backward-compatible adapter extending `AdminOidcAuthGuard`.
+- **`AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`)**: Primary guard enforcing Google OIDC verification and dynamic GCP IAM authorization.
+- **`AdminBasicAuthGuard` (`src/modules/admin/guards/admin-basic-auth.guard.ts`)**: Deprecated backward-compatible adapter extending `AdminOidcAuthGuard`.
 
 ### Controllers Protected by Admin OIDC
 
-- **[`AdminController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/admin.controller.ts)**: User account deletion, manual credit adjustments, and developer test authentication (`/api/v1/admin/*`, `/api/v1/admin/dev-login`).
-- **[`SubscriptionsAdminController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/subscriptions/subscriptions-admin.controller.ts)**: Subscription plan catalog, localized geo-pricing, promotional windows, and bi-temporal audit history catalog (`/api/v1/admin/subscriptions/*`). Enforces the `@CurrentAdminEmail()` decorator with CLS fallback for immutable audit attribution. See the comprehensive [Subscription Plans & Pricing Admin Guide](./subscription-plans-admin.md).
-- **[`PaymentRoutesAdminController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/payments/payment-routes-admin.controller.ts)**: Dynamic payment routing and circuit breaker switches (`/api/v1/admin/payments/routes/*`).
-- **[`SocialIdentitiesController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/social-identities/social-identities.controller.ts)**: Social identity verification (`/api/v1/social-identities/*`).
-- **[`TransactionsController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/transactions/transactions.controller.ts)**: Platform-wide ledger read surface (`/api/v1/admin/transactions/*`).
-- **[`InstagramController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/instagram/instagram.controller.ts)**: System Instagram token refresh (`/api/v1/instagram/*`).
-- **[`NotificationsAdminController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/notifications/notifications-admin.controller.ts)**: Multi-channel administrative dispatch (`/api/v1/notifications/send`).
-- **[`ReportsController`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/reports/reports.controller.ts)**: Overall platform metrics and reporting (`/api/v1/reports/*`).
+- **`AdminController` (`src/modules/admin/admin.controller.ts`)**: User account deletion, manual credit adjustments, non-production developer authentication (`/api/v1/admin/dev-login`), and non-production database reset (`/api/v1/admin/database/truncate`).
+- **`SubscriptionsAdminController` (`src/modules/admin/subscriptions/subscriptions-admin.controller.ts`)**: Subscription plan catalog, localized geo-pricing, promotional windows, and bi-temporal audit history catalog (`/api/v1/admin/subscriptions/*`). Enforces the `@CurrentAdminEmail()` decorator with CLS fallback for immutable audit attribution. See the comprehensive [Subscription Plans & Pricing Admin Guide](./subscription-plans-admin.md).
+- **`PaymentRoutesAdminController` (`src/modules/payments/payment-routes-admin.controller.ts`)**: Dynamic payment routing and circuit breaker switches (`/api/v1/admin/payments/routes/*`).
+- **`SocialIdentitiesController` (`src/modules/social-identities/social-identities.controller.ts`)**: Social identity verification (`/api/v1/social-identities/*`).
+- **`TransactionsController` (`src/modules/transactions/transactions.controller.ts`)**: Platform-wide ledger read surface (`/api/v1/admin/transactions/*`).
+- **`InstagramController` (`src/modules/instagram/instagram.controller.ts`)**: User/system Instagram token refresh (`/api/v1/instagram/*`).
+- **`NotificationsAdminController` (`src/modules/notifications/notifications-admin.controller.ts`)**: Multi-channel administrative dispatch (`/api/v1/notifications/send`).
+- **`ReportsController` (`src/modules/reports/reports.controller.ts`)**: Executive dashboard KPIs, demographics, financial metrics, and trends (`/api/v1/reports/*`).
+- **`LegalController` (`src/modules/legal/legal.controller.ts`)** (`POST /api/v1/legal/admin/versions`): Publishing new versioned legal documents.
 
 ### Services
 
-- **[`AdminService`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/src/modules/admin/admin.service.ts)**: Core administrative business logic (cascading soft-deletions, device deactivations).
+- **`AdminService` (`src/modules/admin/admin.service.ts`)**: Core administrative business logic (cascading soft-deletions, device deactivations).

@@ -77,9 +77,19 @@ Classifies price audit events in `SubscriptionPlanPriceHistory`:
 
 ## 🧠 Business Logic & Core Concepts
 
-### 1. Client-Initiated Verification vs Webhooks
+### 1. Client-Initiated Verification & Store Receipt Security
 
-Apple and Google send server-to-server webhooks for purchases, but these can be delayed. To ensure immediate access for the user, `verifyAndCreateSubscription` allows the client SDK to trigger subscription provisioning directly. This acts as the primary entry point, effectively overriding the latency of the asynchronous webhooks.
+Apple and Google send server-to-server webhooks for purchases, but these can be delayed. `POST /api/v1/subscriptions/verify-purchase` (`SubscriptionsService.verifyAndCreateSubscription`) provisions subscriptions immediately while enforcing strict cryptographic and store API verification:
+
+- **Apple StoreKit 2 JWS Verification (`AppleSubscriptionService`)**:
+  - Validates `signedTransactionInfo` JWS chains (`alg: ES256`, `x5c` certificate chain anchored to `APPLE_ROOT_CA_G3_PEM` / `APPLE_ROOT_CA_PEM`, and `bundleId` matching `APPLE_BUNDLE_ID`).
+  - Rejects `Sandbox` transactions when `NODE_ENV === 'production'`, throwing `InvalidAppleJwsException` (`400`) on tampered, expired, or mismatched payloads.
+- **Google Play Developer API Verification (`GoogleSubscriptionService`)**:
+  - Verifies `purchaseToken` and `productId` directly against the Google Play Developer API using the server-configured `GOOGLE_PACKAGE_NAME`.
+  - **Deprecated `packageName` Field**: `VerifyPurchaseRequestDto.packageName` is marked `deprecated: true` and ignored server-side to prevent client package spoofing.
+  - Throws `InvalidGooglePurchaseException` or `InvalidSubscriptionDatesException` if verification fails or returned timestamps are invalid/unparseable.
+- **Anti-Theft Cross-Account Protection & Atomic Idempotency**:
+  - Lookup by `storeTransactionId` checks ownership inside an atomic `$transaction`: re-verifying by the same user is idempotent (returning the existing subscription without double-granting credits), while claiming another user's receipt throws `409 ConflictException`.
 
 ### 2. Maintenance Sweep (Orphaned Expirations)
 

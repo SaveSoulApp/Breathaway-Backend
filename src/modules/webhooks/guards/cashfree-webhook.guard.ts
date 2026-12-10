@@ -20,7 +20,8 @@ import { Request } from 'express';
  *   HMAC-SHA256(CASHFREE_SECRET_KEY, timestamp + rawBody) -> base64
  *
  * Comparison uses `timingSafeEqual` to prevent timing-based side-channel attacks.
- * An optional 5-minute (300 seconds) timestamp tolerance window guards against replay attacks.
+ * A mandatory 5-minute (300 seconds) timestamp tolerance window guards against replay attacks when
+ * a numeric `x-webhook-timestamp` header is provided.
  *
  * @see https://docs.cashfree.com/docs/payments/online/webhooks/overview
  */

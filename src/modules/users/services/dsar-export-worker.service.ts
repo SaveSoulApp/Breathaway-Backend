@@ -591,6 +591,13 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
     }
   }
 
+  /**
+   * Extracts user account metadata and decrypts AES-256-GCM encrypted `UserProfile` fields
+   * (`firstName`, `lastName`) for the DSAR JSON bundle.
+   *
+   * @param userId - ULID of the exporting user.
+   * @returns Plaintext account/profile summary, or `null` if the user no longer exists.
+   */
   private async extractUserAndProfile(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -647,6 +654,13 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
     };
   }
 
+  /**
+   * Extracts all linked identities for the user and decrypts their verified/stored
+   * public values and platform IDs for DSAR portability.
+   *
+   * @param userId - ULID of the exporting user.
+   * @returns Array of decrypted user identity records.
+   */
   private async extractIdentities(userId: string) {
     const identities = await this.prisma.identity.findMany({
       where: { userId },

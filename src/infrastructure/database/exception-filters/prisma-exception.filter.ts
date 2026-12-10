@@ -52,6 +52,13 @@ const PRISMA_ERROR_MAP: Record<string, PrismaErrorMapping> = {
   },
 };
 
+/**
+ * Translates `Prisma.PrismaClientKnownRequestError` codes (`P2002`, `P2025`, `P2003`,
+ * `P2000`, `P2014`) into sanitized RFC 7807 HTTP responses without leaking schema metadata.
+ *
+ * Registered after `GlobalExceptionFilter` in `main.ts` so NestJS invokes this filter first
+ * whenever a database constraint error bubbles out unhandled.
+ */
 @Catch(Prisma.PrismaClientKnownRequestError)
 export class PrismaExceptionFilter implements ExceptionFilter {
   private readonly logger;
@@ -63,6 +70,13 @@ export class PrismaExceptionFilter implements ExceptionFilter {
     this.logger = loggerService.forContext(PrismaExceptionFilter.name);
   }
 
+  /**
+   * Maps a known Prisma client error to its standardized HTTP status and safe client message,
+   * logging Prisma error codes and `meta` details for internal diagnostics.
+   *
+   * @param exception - Known Prisma ORM request error (`code` + optional `meta`).
+   * @param host - NestJS execution host providing HTTP request and response objects.
+   */
   catch(
     exception: Prisma.PrismaClientKnownRequestError,
     host: ArgumentsHost,

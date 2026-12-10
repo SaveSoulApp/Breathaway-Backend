@@ -255,13 +255,13 @@ Following performance tuning of Cloud Run concurrency (`BACKEND_CONCURRENCY=40`)
 
 ### Before vs. After Benchmark Results
 
-| Metric | Before Tuning | After Tuning | Delta |
-| :--- | :--- | :--- | :--- |
-| **p95 Latency** | `618.23 ms` | **`352.89 ms`** | 🟢 **42.9% faster** |
-| **p99 Latency (Tail)** | `1,540.00 ms` | **`787.24 ms`** | 🟢 **48.9% faster** |
-| **Median (p50)** | `160.56 ms` | **`125.07 ms`** | 🟢 **22.1% faster** |
-| **Total Requests** | `7,196` requests | **`7,790` requests** | 🟢 **+594 requests** (+8.3%) |
-| **Completed User Flows** | `318` flows | **`345` flows** | 🟢 **+27 flows** (+8.5%) |
-| **Failure Rate** | `0.00%` | **`0.00%`** | 🛡️ **100% Reliability** |
+| Metric                   | Before Tuning    | After Tuning         | Delta                        |
+| :----------------------- | :--------------- | :------------------- | :--------------------------- |
+| **p95 Latency**          | `618.23 ms`      | **`352.89 ms`**      | 🟢 **42.9% faster**          |
+| **p99 Latency (Tail)**   | `1,540.00 ms`    | **`787.24 ms`**      | 🟢 **48.9% faster**          |
+| **Median (p50)**         | `160.56 ms`      | **`125.07 ms`**      | 🟢 **22.1% faster**          |
+| **Total Requests**       | `7,196` requests | **`7,790` requests** | 🟢 **+594 requests** (+8.3%) |
+| **Completed User Flows** | `318` flows      | **`345` flows**      | 🟢 **+27 flows** (+8.5%)     |
+| **Failure Rate**         | `0.00%`          | **`0.00%`**          | 🛡️ **100% Reliability**      |
 
 For the complete architectural investigation, connection pool math, Supabase pooler vs direct connection mechanics, and cost trade-off analysis, see the dedicated [Cloud Run & Database Performance Optimization Record](architecture/cloud-run-optimization.md).

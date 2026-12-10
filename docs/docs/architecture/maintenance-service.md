@@ -64,8 +64,8 @@ sequenceDiagram
     participant DomainSvc as Domain Services<br/>(Instagram / Credits / Payments)
     participant GCP as GCP Infrastructure<br/>(Secret Manager / Cloud SQL / PubSub)
 
-    Note over Scheduler,GCP: Automated Cron Trigger (e.g. 1st of month at 00:00 UTC)
-    Scheduler->>CloudRunProxy: POST /api/v1/internal/jobs/rotate-instagram-token<br/>Authorization: Bearer <Google-signed OIDC Token>
+    Note over Scheduler,GCP: Automated Cron Trigger (e.g. Every 30 minutes)
+    Scheduler->>CloudRunProxy: POST /api/v1/internal/jobs/reconcile-payments<br/>Authorization: Bearer <Google-signed OIDC Token>
 
     Note over CloudRunProxy: Perimeter Check 1: roles/run.invoker
     alt Caller Lacks roles/run.invoker
@@ -140,17 +140,13 @@ The endpoint is protected by `GcpOidcAuthGuard`:
 
 ```typescript
 @Controller('internal/jobs')
+@SkipClientIdentity()
+@SkipAllThrottles()
+@UseGuards(GcpOidcAuthGuard)
 export class MaintenanceController {
-  @Post('rotate-instagram-token')
-  @SkipClientIdentity()
-  @UseGuards(GcpOidcAuthGuard)
-  async rotateInstagramToken(): Promise<RotateInstagramTokenResponseDto> {
-    await this.instagramService.refreshSystemAccessToken();
-    return {
-      success: true,
-      message:
-        'Instagram system access token rotated and persisted to Secret Manager successfully',
-    };
+  @Post('reconcile-payments')
+  async reconcilePayments(): Promise<ReconcilePaymentsResponseDto> {
+    return this.paymentsReconciliationService.reconcileStaleOrders();
   }
 }
 ```
@@ -166,15 +162,17 @@ export class MaintenanceController {
 
 ## ⏰ Active Cloud Scheduler Jobs
 
-All cron jobs are managed declaratively in [`terraform/scheduler.tf`](file:///terraform/scheduler.tf) and invoke `maintenance-service` over HTTPS:
+All cron jobs are managed declaratively in `terraform/modules/backend/scheduler.tf` and invoke `maintenance-service` over HTTPS:
 
-| Job Name                              |    Schedule    | Timezone | Endpoint                                            | Purpose                                                                                                                                              |
-| :------------------------------------ | :------------: | :------: | :-------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`rotate-instagram-token-job`**      |  `0 0 1 * *`   |   UTC    | `/api/v1/internal/jobs/rotate-instagram-token`      | Rotates Instagram Long-Lived User Access Token monthly (valid 60 days) and uploads the new version to GCP Secret Manager (`access-token-instagram`). |
-| **`expire-credit-bundles-job`**       |  `0 0 * * *`   |   UTC    | `/api/v1/internal/jobs/expire-bundles`              | Scans expired credit bundles daily, identifies affected users, and fans out batch events to Pub/Sub (`CREDIT_EXPIRY_BATCH`).                         |
-| **`reconcile-payments-job`**          | `*/30 * * * *` |   UTC    | `/api/v1/internal/jobs/reconcile-payments`          | Polls payment gateways (Razorpay and Cashfree) every 30 minutes for stale `PENDING` orders, reconciling missed webhook deliveries.                   |
-| **`process-whatsapp-deliveries-job`** |  `0 * * * *`   |   UTC    | `/api/v1/internal/jobs/process-whatsapp-deliveries` | Polls LiteApp WhatsApp delivery statuses, retries eligible `131049`/`429`/transient failures, and purges expired `EXHAUSTED` tracker rows hourly.    |
-| **`purge-expired-user-sessions-job`** |  `0 3 * * 0`   |   UTC    | `/api/v1/internal/jobs/purge-expired-sessions`      | Purges expired and revoked `UserSession` records older than 7 days weekly on Sunday at 03:00 UTC using chunked 5,000-row batch deletions.            |
+| Job Name                              |    Schedule    | Timezone | Endpoint                                            | Purpose                                                                                                                                           |
+| :------------------------------------ | :------------: | :------: | :-------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **`expire-credit-bundles-job`**       |  `0 0 * * *`   |   UTC    | `/api/v1/internal/jobs/expire-bundles`              | Scans expired credit bundles daily, identifies affected users, and fans out batch events to Pub/Sub (`CREDIT_EXPIRY_BATCH`).                      |
+| **`reconcile-payments-job`**          | `*/30 * * * *` |   UTC    | `/api/v1/internal/jobs/reconcile-payments`          | Polls payment gateways (Razorpay and Cashfree) every 30 minutes for stale `PENDING` orders, reconciling missed webhook deliveries.                |
+| **`process-whatsapp-deliveries-job`** |  `0 * * * *`   |   UTC    | `/api/v1/internal/jobs/process-whatsapp-deliveries` | Polls LiteApp WhatsApp delivery statuses, retries eligible `131049`/`429`/transient failures, and purges expired `EXHAUSTED` tracker rows hourly. |
+| **`purge-expired-user-sessions-job`** |  `0 3 * * 0`   |   UTC    | `/api/v1/internal/jobs/purge-expired-sessions`      | Purges expired and revoked `UserSession` records older than 7 days weekly on Sunday at 03:00 UTC using chunked 5,000-row batch deletions.         |
+
+> [!NOTE]
+> `rotate-instagram-token-job` was removed from `scheduler.tf` and `POST /api/v1/internal/jobs/rotate-instagram-token` now returns `410 GoneException` because the unified Facebook/Instagram System User token no longer expires.
 
 ---
 
@@ -262,7 +260,7 @@ To maintain clean modular boundaries and protect system stability, adopt these c
 1. **Third-Party Credential & Token Rotation**: Any scheduled operation that exchanges expiring tokens (Instagram Graph API, Apple developer keys, OAuth refresh tokens) and updates Secret Manager.
 2. **Time-Windowed Data Expiration**: Daily/hourly sweeps that mark records as expired or voided (credit bundles, unverified signups, expired OTP records).
 3. **Proactive Scheduled Notifications**: Jobs scanning rolling future horizons (e.g., "expiring in 7 days", "membership renewal in 3 days") to fan out warnings without storing stateful flags.
-4. **Asynchronous Gateway Reconciliation**: Periodic reconciliation jobs polling external providers (Razorpay, Stripe, RevenueCat, SendGrid) to heal dropped webhooks.
+4. **Asynchronous Gateway Reconciliation**: Periodic reconciliation jobs polling external providers (Razorpay, Cashfree, RevenueCat) to heal dropped webhooks.
 5. **Data Hygiene & Archival**: Voiding dormant records (e.g., pending likes older than 90 days), pruning expired session caches, and archiving cold logs.
 6. **Heavy Analytical Rollups**: Precomputing daily system KPIs, generating engagement summaries, or calculating leaderboard standings during off-peak hours.
 
@@ -307,7 +305,7 @@ src/
 
 ## 🚢 Deployment Script Operations
 
-Release operations are managed via [`scripts/deploy/deploy.sh`](file:///scripts/deploy/deploy.sh):
+Release operations are managed via `scripts/deploy/deploy.sh`:
 
 ```bash
 # Full deployment (Builds image once, deploys backend-service AND maintenance-service)

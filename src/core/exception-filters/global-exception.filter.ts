@@ -29,6 +29,15 @@ interface ResolvedError {
   invalidParams?: string[];
 }
 
+/**
+ * Catch-all HTTP exception filter emitting RFC 7807 `application/problem+json` error payloads.
+ *
+ * Handles `DomainException` (mapped via `DOMAIN_EXCEPTION_HTTP_MAP`), NestJS `HttpException`,
+ * and unexpected runtime errors; attaches CLS `requestId`, logs a single structured record per
+ * failed request, and scrubs PII/internal details from 5xx responses in production.
+ *
+ * Registered before `PrismaExceptionFilter` in `main.ts` so Prisma errors run first.
+ */
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
   private readonly logger;
@@ -43,6 +52,12 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     this.isProduction = configService.get('NODE_ENV') === 'production';
   }
 
+  /**
+   * Resolves, logs, and serializes any uncaught exception into an RFC 7807 JSON response.
+   *
+   * @param exception - Thrown error (`HttpException`, `DomainException`, or unknown error).
+   * @param host - NestJS execution host providing HTTP request and response objects.
+   */
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();

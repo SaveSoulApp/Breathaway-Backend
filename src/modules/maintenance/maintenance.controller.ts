@@ -42,7 +42,7 @@ import { MaintenanceService } from './maintenance.service';
  * token issued by Cloud Scheduler — no user JWT is involved. The
  * `@SkipClientIdentity()` decorator bypasses the standard client-identity
  * middleware, since requests originate from Google infrastructure, not app
- * clients. Excluded from public-facing Swagger documentation.
+ * clients. Internal infrastructure endpoints intended solely for Cloud Scheduler.
  */
 export class MaintenanceController extends BaseController {
   constructor(
@@ -74,6 +74,12 @@ export class MaintenanceController extends BaseController {
     return this.maintenanceService.expireCreditBundles();
   }
 
+  /**
+   * Triggers the scheduled subscription expiry sweep, marking active or grace-period
+   * subscriptions whose `expiresAt` has passed as `EXPIRED`.
+   *
+   * @returns Summary of expired subscription records processed in this run.
+   */
   @Post('expire-subscriptions')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -84,6 +90,12 @@ export class MaintenanceController extends BaseController {
     return this.maintenanceService.expireSubscriptions();
   }
 
+  /**
+   * Triggers the 7-day credit-bundle expiry warning fan-out, enqueueing notification
+   * batches via Pub/Sub for users with bundles expiring in 7 days.
+   *
+   * @returns Fan-out summary of batches published and users enqueued.
+   */
   @Post('warn-expiring-bundles')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({

@@ -45,6 +45,11 @@ import { ChatRoomParticipantGuard } from './guards';
 import type { ChatRoomRecord } from './interfaces';
 import { SupabaseAuthService } from './services/supabase-auth.service';
 
+/**
+ * Exposes authenticated v1 endpoints for Supabase Realtime JWT minting, E2EE message
+ * delivery, room listing, message history pagination, room DEK retrieval, read receipts,
+ * and message deletion.
+ */
 @ApiTags('Chats')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
@@ -62,6 +67,13 @@ export class ChatsController extends BaseController {
     super(logger);
   }
 
+  /**
+   * Mints a short-lived ES256 JWT so the mobile/web client can subscribe to
+   * Supabase Realtime channels under Row-Level Security (`auth.uid()`).
+   *
+   * @param userId - ULID of the authenticated user.
+   * @returns Object containing the signed Supabase `token`.
+   */
   @Get('supabase-token')
   @ApiOperation({ summary: 'Get Supabase Realtime JWT' })
   @ApiResponse({
@@ -75,6 +87,14 @@ export class ChatsController extends BaseController {
     return { token };
   }
 
+  /**
+   * Encrypts and sends a new chat message to a target user, idempotently
+   * creating the E2EE chat room on first message if needed.
+   *
+   * @param userId - ULID of the authenticated sender.
+   * @param dto - Recipient reference, plaintext message content, and optional type/reply metadata.
+   * @returns The persisted message DTO with decrypted display fields for the sender.
+   */
   @Post('messages')
   @ApiOperation({ summary: 'Send a new chat message' })
   @ApiResponse({
@@ -90,6 +110,14 @@ export class ChatsController extends BaseController {
     return this.chatsService.sendMessage(userId, dto);
   }
 
+  /**
+   * Advances read receipts inside an authorized chat room up to the specified message/timestamp.
+   *
+   * @param userId - ULID of the authenticated participant marking messages read.
+   * @param room - Authorized `ChatRoomRecord` attached by `ChatRoomParticipantGuard`.
+   * @param dto - Read receipt watermark payload.
+   * @returns `{ success: true }` once the Supabase room/message watermark is updated.
+   */
   @Post(':roomId/messages/read')
   @UseGuards(ChatRoomParticipantGuard)
   @HttpCode(HttpStatus.OK)
@@ -110,6 +138,14 @@ export class ChatsController extends BaseController {
     return { success: true };
   }
 
+  /**
+   * Lists active chat rooms for the authenticated user, enriched with participant profiles,
+   * decrypted match labels, unread counts, and last-message previews.
+   *
+   * @param userId - ULID of the authenticated user.
+   * @param query - Pagination and filter query options.
+   * @returns Paginated list of chat rooms for the current user.
+   */
   @Get('rooms')
   @ApiOperation({ summary: 'Get active chat rooms for the current user' })
   @ApiResponse({
@@ -125,6 +161,14 @@ export class ChatsController extends BaseController {
     return this.chatsService.getRooms(userId, query);
   }
 
+  /**
+   * Retrieves cursor-paginated messages for an authorized chat room.
+   *
+   * @param userId - ULID of the authenticated room participant.
+   * @param room - Authorized `ChatRoomRecord` attached by `ChatRoomParticipantGuard`.
+   * @param query - Cursor pagination options.
+   * @returns Paginated message list alongside cursors for loading older history.
+   */
   @Get(':roomId/messages')
   @UseGuards(ChatRoomParticipantGuard)
   @ApiOperation({ summary: 'Get chat messages with cursor pagination' })
@@ -143,6 +187,14 @@ export class ChatsController extends BaseController {
     return this.chatsService.getMessages(userId, room, query);
   }
 
+  /**
+   * Unwraps and returns the 32-byte AES-256 room Data Encryption Key (DEK) so an
+   * authorized participant can decrypt Supabase Realtime payloads client-side.
+   *
+   * @param userId - ULID of the authenticated room participant.
+   * @param room - Authorized `ChatRoomRecord` attached by `ChatRoomParticipantGuard`.
+   * @returns Unwrapped room key material and key version identifier.
+   */
   @Get(':roomId/key')
   @UseGuards(ChatRoomParticipantGuard)
   @ApiOperation({
@@ -164,6 +216,15 @@ export class ChatsController extends BaseController {
     return this.chatsService.getRoomKey(userId, room);
   }
 
+  /**
+   * Soft- or hard-deletes one or more messages owned by the calling participant
+   * within an authorized chat room.
+   *
+   * @param userId - ULID of the authenticated sender requesting deletion.
+   * @param room - Authorized `ChatRoomRecord` attached by `ChatRoomParticipantGuard`.
+   * @param dto - Target message IDs to delete.
+   * @returns Deletion result summary for the requested message IDs.
+   */
   @Delete(':roomId/messages')
   @UseGuards(ChatRoomParticipantGuard)
   @HttpCode(HttpStatus.OK)
@@ -187,6 +248,14 @@ export class ChatsController extends BaseController {
     return this.chatsService.deleteMessages(userId, room, dto);
   }
 
+  /**
+   * Convenience endpoint that delegates single-message deletion to `deleteMessages`.
+   *
+   * @param userId - ULID of the authenticated sender requesting deletion.
+   * @param room - Authorized `ChatRoomRecord` attached by `ChatRoomParticipantGuard`.
+   * @param messageId - UUID of the single message to delete.
+   * @returns Deletion result summary for the deleted message.
+   */
   @Delete(':roomId/messages/:messageId')
   @UseGuards(ChatRoomParticipantGuard)
   @HttpCode(HttpStatus.OK)

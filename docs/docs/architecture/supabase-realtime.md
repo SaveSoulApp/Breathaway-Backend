@@ -48,7 +48,7 @@ This document serves as the **definitive operational guide** for configuring, ma
 
 ### Layer 1 — Table DDL (Prisma & Supabase)
 
-`ChatRoom` and `Message` are declared in [`prisma/schema.prisma`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/prisma/schema.prisma). Prisma owns:
+`ChatRoom` and `Message` are declared in `prisma/schema.prisma`. Prisma owns:
 
 - Table creation, column definitions, constraints, and indexes.
 - **Database-Level UUID Generation**: Both tables use `@default(dbgenerated("gen_random_uuid()")) @db.Uuid`. This is critical because server-side writes originating from `@supabase/supabase-js` (PostgREST) do not generate IDs client-side like Prisma Client does. The PostgreSQL engine itself must supply the default UUID upon `INSERT`.
@@ -58,7 +58,7 @@ This document serves as the **definitive operational guide** for configuring, ma
 
 ### Layer 2 — Supabase Infrastructure (`supabase/migrations/`)
 
-The following are **Supabase-specific** and live exclusively in [`supabase/migrations/20261026133609_chat_realtime_setup.sql`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/supabase/migrations/20261026133609_chat_realtime_setup.sql):
+The following are **Supabase-specific** and live exclusively in `supabase/migrations/20261026133609_chat_realtime_setup.sql`:
 
 - `ALTER PUBLICATION supabase_realtime ADD TABLE ...` — registers the tables with the logical replication stream.
 - `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` — ensures direct client access is locked down.
@@ -140,7 +140,7 @@ WHERE table_name IN ('ChatRoom', 'Message') AND column_name = 'id';
 
 ### Step 2: Apply Supabase Realtime Publication, Table Grants & RLS
 
-Open the **Supabase Dashboard → SQL Editor** for the target environment and execute [`supabase/migrations/20261026133609_chat_realtime_setup.sql`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/supabase/migrations/20261026133609_chat_realtime_setup.sql):
+Open the **Supabase Dashboard → SQL Editor** for the target environment and execute `supabase/migrations/20261026133609_chat_realtime_setup.sql`:
 
 ```sql
 -- 1. Ensure room-level encryption columns exist on ChatRoom (defensive check)
@@ -243,7 +243,7 @@ Store this private key securely in **GCP Secret Manager** as `supabase-jwt-priva
 
 #### B. Export the Key in Supabase JWK Format
 
-Supabase requires the key to be imported in **JWK (JSON Web Key)** format. Run the repository helper script [`scripts/utils/export-supabase-public-key.ts`](file:///Users/mohitmalpani/Business/BreathAway/Backend/breathaway/scripts/utils/export-supabase-public-key.ts):
+Supabase requires the key to be imported in **JWK (JSON Web Key)** format. Run the repository helper script `scripts/utils/export-supabase-public-key.ts`:
 
 ```bash
 # If using local PEM file:
