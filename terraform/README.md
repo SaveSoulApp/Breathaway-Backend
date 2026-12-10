@@ -19,7 +19,7 @@ terraform/
         ├── audit-logs.tf          # Pub/Sub -> BigQuery audit streaming & Cloud Logging linked dataset
         ├── backend-iam.tf         # `backend-service` SA & least-privilege IAM bindings
         ├── outputs.tf             # Module outputs (SA emails, bucket/dataset/repo IDs)
-        ├── pubsub.tf              # OIDC-authenticated Pub/Sub push subscriptions & `dsar-export` topic
+        ├── pubsub.tf              # OIDC-authenticated Pub/Sub topics & push subscriptions
         ├── scheduler.tf           # `scheduler-invoker` + `maintenance-runner` SAs & Cloud Scheduler jobs
         ├── secrets.tf             # Canonical `local.secret_names` Secret Manager inventory
         ├── storage.tf             # DSAR exports GCS bucket (private, 7-day delete lifecycle)
