@@ -40,6 +40,15 @@ import {
   SWAGGER_PUBLIC_PATH,
 } from './swagger.constants';
 
+/**
+ * Mounts API documentation (public & admin Swagger UI + ReDoc) and serves the built
+ * Docusaurus site under `/docs` when `SWAGGER_ENABLED=true`.
+ *
+ * Registers Basic Auth middleware before any documentation routes are exposed.
+ *
+ * @param app - Initialized NestJS application instance.
+ * @param configService - ConfigService used to inspect `SWAGGER_ENABLED` and credentials.
+ */
 export function setupSwagger(
   app: INestApplication,
   configService: ConfigService,
@@ -61,6 +70,11 @@ export function setupSwagger(
   adminApiDocumentation(app);
 }
 
+/**
+ * Generates and mounts the public/mobile OpenAPI spec and ReDoc UI (`SWAGGER_PUBLIC_PATH`),
+ * stripping any `/admin`, `/notifications/send`, `/social-identities`, or `/internal/jobs` paths
+ * and `Admin*` tags so internal routes never leak into public documentation.
+ */
 function publicApiDocumentation(app: INestApplication): void {
   // All mobile-facing and external webhook modules. Excludes: FirebaseModule (no HTTP controller),
   // PubSubModule (internal bus), MatchResolverModule (background job).
@@ -247,6 +261,10 @@ function publicApiDocumentation(app: INestApplication): void {
   );
 }
 
+/**
+ * Generates and mounts the administrative OpenAPI spec and ReDoc UI (`SWAGGER_ADMIN_PATH`),
+ * scoped to internal, admin, maintenance, workflow, and reporting modules.
+ */
 function adminApiDocumentation(app: INestApplication): void {
   const adminModules = [
     AdminModule,

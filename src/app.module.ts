@@ -67,6 +67,15 @@ import { TransactionsModule } from './modules/transactions/transactions.module';
 import { UsersModule } from './modules/users/users.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
 
+/**
+ * Root NestJS application composition module.
+ *
+ * Wires global runtime configuration (`ConfigModule` with Joi schema validation),
+ * request-scoped CLS context extraction (`ipAddress`, `userAgent`, `deviceId`,
+ * `requestId`, `traceContext`), Redis-backed multi-tier rate limiting (`short`/`medium`/`long`),
+ * global infrastructure modules, all 30 domain feature modules, and application-wide
+ * guards/pipes (`AppValidationPipe`, `ThrottlerGuard`, `ClientIdentityGuard`).
+ */
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -203,6 +212,12 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
   ],
 })
 export class AppModule implements NestModule {
+  /**
+   * Registers HTTP request middleware (`RequestIdMiddleware`, `TimezoneMiddleware`)
+   * across application routes via `configureMiddleware`.
+   *
+   * @param consumer - NestJS middleware consumer used to bind route middleware.
+   */
   configure(consumer: MiddlewareConsumer): void {
     configureMiddleware(consumer);
   }
