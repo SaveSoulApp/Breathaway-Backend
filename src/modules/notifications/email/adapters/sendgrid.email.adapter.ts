@@ -10,6 +10,7 @@ import { EmailPayload, IEmailAdapter } from './email-adapter.interface';
  */
 @Injectable()
 export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
+  private readonly apiKey: string;
   private readonly fromAddress: string;
   private readonly fromName: string;
 
@@ -19,13 +20,13 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
   ) {
     super(loggerService);
 
-    const apiKey = this.configService.get<string>('SENDGRID_API_KEY');
-    if (!apiKey) {
+    this.apiKey = this.configService.get<string>('SENDGRID_API_KEY') ?? '';
+    if (!this.apiKey) {
       this.logger.warn(
         'SENDGRID_API_KEY is not configured — SendGrid adapter will fail at send time',
       );
     } else {
-      SendGrid.setApiKey(apiKey);
+      SendGrid.setApiKey(this.apiKey);
     }
 
     this.fromAddress =
@@ -40,10 +41,22 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
    * @param payload - Normalized recipient, sender override, subject, and HTML body.
    */
   async send(payload: EmailPayload): Promise<void> {
+    const overrideKey = payload.apiKeyOverride?.trim();
+    const effectiveApiKey = overrideKey || this.apiKey;
+    if (!effectiveApiKey) {
+      throw new Error(
+        '[SendGrid] Cannot send email: SENDGRID_API_KEY is not configured',
+      );
+    }
+
     const from = {
       email: payload.from ?? this.fromAddress,
       name: payload.fromName ?? this.fromName,
     };
+
+    if (overrideKey) {
+      SendGrid.setApiKey(overrideKey);
+    }
 
     try {
       await SendGrid.send({
@@ -59,6 +72,10 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
         error: error instanceof Error ? error.message : String(error),
       });
       throw error;
+    } finally {
+      if (overrideKey && this.apiKey) {
+        SendGrid.setApiKey(this.apiKey);
+      }
     }
   }
 }

@@ -120,7 +120,8 @@ export class LiteAppWhatsAppAdapter
    * - All other errors: Logged loudly and thrown as `WhatsAppSendError` (`retryKind: 'PERMANENT'`).
    */
   async send(payload: WhatsAppSendPayload): Promise<WhatsAppSendResult> {
-    if (!this.apiKey) {
+    const effectiveApiKey = payload.apiKey?.trim() || this.apiKey;
+    if (!effectiveApiKey) {
       this.logger.error(
         'Cannot send WhatsApp message: LITEAPP_WHATSAPP_KEY is not configured',
         {
@@ -163,7 +164,7 @@ export class LiteAppWhatsAppAdapter
     };
 
     const headers = {
-      Authorization: `Bearer ${this.apiKey}`,
+      Authorization: `Bearer ${effectiveApiKey}`,
       'Content-Type': 'application/json',
     };
 

@@ -1,4 +1,9 @@
 /**
+ * Supported transactional email transport provider identifiers.
+ */
+export type EmailProviderName = 'resend' | 'brevo' | 'mailgun' | 'sendgrid';
+
+/**
  * Contract every email adapter must fulfil.
  * Adapters are responsible ONLY for transport — rendering happens upstream in EmailService.
  */
@@ -13,6 +18,8 @@ export interface EmailPayload {
   from?: string;
   /** Override sender display name; falls back to EMAIL_FROM_NAME env var */
   fromName?: string;
+  /** Optional per-call API key override (used by admin verification checks) */
+  apiKeyOverride?: string;
 }
 
 export interface IEmailAdapter {

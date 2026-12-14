@@ -530,4 +530,52 @@ describe('LiteAppWhatsAppAdapter', () => {
       });
     });
   });
+
+  describe('per-call apiKey override', () => {
+    it('uses payload.apiKey override instead of startup ConfigService key when provided', async () => {
+      await setupModule({
+        LITEAPP_WHATSAPP_URL: 'https://www.liteapp.store',
+        LITEAPP_WHATSAPP_KEY: 'startup-key',
+      });
+
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          success: true,
+          data: {
+            messageId: 'wamid.override',
+            status: 'accepted',
+            final: false,
+          },
+        },
+      });
+
+      const result = await adapter.send({
+        to: '919876543210',
+        template: 'breathaway_new_user_login',
+        language: 'en',
+        apiKey: 'live-secret-manager-key',
+      });
+
+      expect(result).toEqual({
+        messageId: 'wamid.override',
+        status: 'accepted',
+        final: false,
+      });
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://www.liteapp.store/api/routes/plugins/whatsapp/send',
+        {
+          to: '919876543210',
+          template: 'breathaway_new_user_login',
+          language: 'en',
+        },
+        expect.objectContaining({
+          headers: {
+            Authorization: 'Bearer live-secret-manager-key',
+            'Content-Type': 'application/json',
+          },
+        }),
+      );
+    });
+  });
 });

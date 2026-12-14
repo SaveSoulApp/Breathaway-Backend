@@ -71,4 +71,8 @@ export const DOMAIN_EXCEPTION_HTTP_MAP: Record<string, HttpStatus> = {
   CannotDeleteOnlyGatewayException: HttpStatus.BAD_REQUEST,
   CannotDisableOnlyGatewayException: HttpStatus.BAD_REQUEST,
   DuplicatePriorityException: HttpStatus.CONFLICT,
+  UnsupportedWhatsAppTemplateException: HttpStatus.NOT_FOUND,
+  UnsupportedEmailTemplateException: HttpStatus.NOT_FOUND,
+  InvalidPlaceholderPayloadException: HttpStatus.BAD_REQUEST,
+  InvalidVerificationPhoneException: HttpStatus.BAD_REQUEST,
 };

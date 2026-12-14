@@ -15,8 +15,13 @@ import { NotificationRecipientResolverService } from '../recipient/notification-
 import {
   EMAIL_ADAPTER_TOKEN,
   EmailPayload,
+  EmailProviderName,
   type IEmailAdapter,
 } from './adapters/email-adapter.interface';
+import {
+  EmailDeliveryDiagnostics,
+  FailoverEmailAdapter,
+} from './adapters/failover.email.adapter';
 import { EMAIL_TEMPLATE_MAP } from './email-template.registry';
 
 export interface SendEmailOptions {
@@ -46,6 +51,15 @@ export interface SendDirectEmailOptions {
    */
   templateData: Record<string, unknown>;
 }
+
+export interface SendDirectEmailDiagnosticsOptions extends SendDirectEmailOptions {
+  /** Optional single provider to test instead of the failover chain */
+  provider?: EmailProviderName;
+  /** Optional runtime API key overrides resolved from GCP Secret Manager */
+  apiKeyOverrides?: Partial<Record<EmailProviderName, string>>;
+}
+
+export type SendDirectEmailDiagnosticsResult = EmailDeliveryDiagnostics;
 
 /**
  * Compiles and caches Handlebars layouts, partials, and per-`EmailType` templates at startup,
@@ -263,6 +277,92 @@ export class EmailService extends BaseService implements OnModuleInit {
     }
   }
 
+  /**
+   * Renders and sends an email directly to an explicit address while returning
+   * per-provider diagnostic telemetry instead of throwing on transport failures.
+   *
+   * Used by admin status verification endpoints.
+   */
+  async sendDirectWithDiagnostics(
+    options: SendDirectEmailDiagnosticsOptions,
+  ): Promise<SendDirectEmailDiagnosticsResult> {
+    const { to, emailType, templateData, provider, apiKeyOverrides } = options;
+    const ctx = {
+      emailType,
+      recipientEmail: this.maskEmail(to),
+      provider: provider ?? 'failover',
+    };
+
+    this.logger.log('Diagnostic direct email sending started', {
+      ...ctx,
+      step: 'init',
+    });
+
+    const templateConfig = EMAIL_TEMPLATE_MAP[emailType];
+    if (!templateConfig) {
+      return {
+        success: false,
+        attempts: [],
+        errorMessage: `No template registered for email type: ${emailType}`,
+      };
+    }
+
+    const contentTemplate = this.getOrCompileTemplate(emailType);
+    const payload = this.buildRenderedEmailPayload(
+      to,
+      templateConfig.subject,
+      contentTemplate,
+      templateData,
+    );
+
+    if (this.emailAdapter instanceof FailoverEmailAdapter) {
+      const diagnostics = await this.emailAdapter.sendWithDiagnostics(payload, {
+        provider,
+        apiKeyOverrides,
+      });
+
+      this.logger.log('Diagnostic direct email sending completed', {
+        ...ctx,
+        success: diagnostics.success,
+        providerUsed: diagnostics.providerUsed,
+        attemptCount: diagnostics.attempts.length,
+        step: 'complete',
+      });
+
+      return diagnostics;
+    }
+
+    try {
+      const fallbackKeyOverride = provider
+        ? apiKeyOverrides?.[provider]
+        : undefined;
+      await this.emailAdapter.send(
+        fallbackKeyOverride
+          ? { ...payload, apiKeyOverride: fallbackKeyOverride }
+          : payload,
+      );
+      return {
+        success: true,
+        providerUsed: provider,
+        attempts: [{ provider: provider ?? 'resend', success: true }],
+      };
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      return {
+        success: false,
+        attempts: [
+          {
+            provider: provider ?? 'resend',
+            success: false,
+            error: errorMessage,
+          },
+        ],
+        errorMessage,
+      };
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
@@ -280,6 +380,21 @@ export class EmailService extends BaseService implements OnModuleInit {
     contentTemplate: Handlebars.TemplateDelegate,
     data: Record<string, unknown>,
   ): Promise<void> {
+    const payload = this.buildRenderedEmailPayload(
+      to,
+      subjectTemplate,
+      contentTemplate,
+      data,
+    );
+    await this.emailAdapter.send(payload);
+  }
+
+  private buildRenderedEmailPayload(
+    to: string,
+    subjectTemplate: string,
+    contentTemplate: Handlebars.TemplateDelegate,
+    data: Record<string, unknown>,
+  ): EmailPayload {
     const rawAppUrl =
       this.configService?.get<string>('APP_URL') ||
       'https://breathaway.app/app';
@@ -323,8 +438,7 @@ export class EmailService extends BaseService implements OnModuleInit {
     const contentHtml = contentTemplate(mergedData);
     const html = this.layoutTemplate({ ...mergedData, body: contentHtml });
 
-    const payload: EmailPayload = { to, subject, html };
-    await this.emailAdapter.send(payload);
+    return { to, subject, html };
   }
 
   private getOrCompileTemplate(

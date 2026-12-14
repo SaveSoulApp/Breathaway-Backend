@@ -25,6 +25,12 @@ export interface WhatsAppSendPayload {
    * Example: { variables: ["Priya"], buttonUrlVariable: "matches" }
    */
   params?: Record<string, unknown>;
+
+  /**
+   * Optional per-call API key override (used by admin verification endpoints
+   * to test live Secret Manager credentials without restarting the container).
+   */
+  apiKey?: string;
 }
 
 /**

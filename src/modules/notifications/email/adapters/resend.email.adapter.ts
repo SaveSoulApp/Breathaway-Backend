@@ -53,7 +53,8 @@ export class ResendEmailAdapter extends BaseService implements IEmailAdapter {
    * @throws Error if RESEND_API_KEY, recipient, or sender address is missing, or if delivery fails.
    */
   async send(payload: EmailPayload): Promise<void> {
-    if (!this.apiKey) {
+    const effectiveApiKey = payload.apiKeyOverride?.trim() || this.apiKey;
+    if (!effectiveApiKey) {
       throw new Error(
         '[Resend] Cannot send email: RESEND_API_KEY is not configured',
       );
@@ -86,7 +87,7 @@ export class ResendEmailAdapter extends BaseService implements IEmailAdapter {
         },
         {
           headers: {
-            Authorization: `Bearer ${this.apiKey}`,
+            Authorization: `Bearer ${effectiveApiKey}`,
             'Content-Type': 'application/json',
           },
           timeout: 10000,

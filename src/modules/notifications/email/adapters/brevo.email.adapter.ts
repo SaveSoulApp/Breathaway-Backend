@@ -50,7 +50,8 @@ export class BrevoEmailAdapter extends BaseService implements IEmailAdapter {
    * @param payload - Normalized recipient, sender override, subject, and HTML body.
    */
   async send(payload: EmailPayload): Promise<void> {
-    if (!this.apiKey) {
+    const effectiveApiKey = payload.apiKeyOverride?.trim() || this.apiKey;
+    if (!effectiveApiKey) {
       throw new Error(
         '[Brevo] Cannot send email: BREVO_API_KEY is not configured',
       );
@@ -85,7 +86,7 @@ export class BrevoEmailAdapter extends BaseService implements IEmailAdapter {
         },
         {
           headers: {
-            'api-key': this.apiKey,
+            'api-key': effectiveApiKey,
             'Content-Type': 'application/json',
           },
           timeout: 10000,

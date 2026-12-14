@@ -208,4 +208,45 @@ describe('FailoverEmailAdapter', () => {
       'resend',
     ]);
   });
+
+  describe('sendWithDiagnostics', () => {
+    it('targets a single provider with apiKeyOverride when specified', async () => {
+      mockSendGrid.send.mockResolvedValueOnce();
+
+      const result = await adapter.sendWithDiagnostics(samplePayload, {
+        provider: 'sendgrid',
+        apiKeyOverrides: { sendgrid: 'SG.live-override' },
+      });
+
+      expect(mockSendGrid.send).toHaveBeenCalledWith({
+        ...samplePayload,
+        apiKeyOverride: 'SG.live-override',
+      });
+      expect(mockResend.send).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        success: true,
+        providerUsed: 'sendgrid',
+        attempts: [{ provider: 'sendgrid', success: true }],
+      });
+    });
+
+    it('returns per-provider failure attempts without throwing when all providers fail', async () => {
+      mockResend.send.mockRejectedValueOnce(new Error('Resend 401'));
+      mockBrevo.send.mockRejectedValueOnce(new Error('Brevo 401'));
+      mockMailgun.send.mockRejectedValueOnce(new Error('Mailgun 401'));
+
+      const result = await adapter.sendWithDiagnostics(samplePayload);
+
+      expect(result).toEqual({
+        success: false,
+        attempts: [
+          { provider: 'resend', success: false, error: 'Resend 401' },
+          { provider: 'brevo', success: false, error: 'Brevo 401' },
+          { provider: 'mailgun', success: false, error: 'Mailgun 401' },
+        ],
+        errorMessage:
+          '[resend] Resend 401; [brevo] Brevo 401; [mailgun] Mailgun 401',
+      });
+    });
+  });
 });

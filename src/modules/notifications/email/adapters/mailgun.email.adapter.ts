@@ -82,6 +82,19 @@ export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
       );
     }
 
+    const effectiveApiKey = payload.apiKeyOverride?.trim() || this.apiKey;
+    if (!effectiveApiKey) {
+      throw new Error(
+        '[Mailgun] Cannot send email: MAILGUN_API_KEY is not configured',
+      );
+    }
+
+    if (!this.domain) {
+      throw new Error(
+        '[Mailgun] Cannot send email: MAILGUN_DOMAIN is not configured',
+      );
+    }
+
     const from = `${payload.fromName ?? this.fromName} <${payload.from ?? this.fromAddress}>`;
 
     // Mailgun's /messages endpoint accepts multipart/form-data
@@ -96,7 +109,7 @@ export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
         auth: {
           // Mailgun uses HTTP Basic Auth with literal string "api" as the username
           username: 'api',
-          password: this.apiKey,
+          password: effectiveApiKey,
         },
         headers: form.getHeaders(),
       });
