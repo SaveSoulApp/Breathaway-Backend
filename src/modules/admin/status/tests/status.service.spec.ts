@@ -470,5 +470,94 @@ describe('StatusService', () => {
         }),
       ).rejects.toThrow(InvalidPlaceholderPayloadException);
     });
+
+    it('propagates fromAddress, httpStatus, and messageId onto response and attempts for success and failure diagnostics', async () => {
+      // Arrange
+      mockSecretManager.getSecret.mockResolvedValue('re_live_secret');
+      mockEmailService.sendDirectWithDiagnostics.mockResolvedValueOnce({
+        success: true,
+        providerUsed: 'resend',
+        fromAddress: 'no-reply@breathaway.in',
+        httpStatus: 200,
+        messageId: 're_msg_999',
+        attempts: [
+          {
+            provider: 'resend',
+            success: true,
+            fromAddress: 'no-reply@breathaway.in',
+            httpStatus: 200,
+            messageId: 're_msg_999',
+          },
+        ],
+      });
+
+      // Act
+      const successResult = await service.verifyEmail({
+        email: 'ops@breathaway.app',
+        templateId: EmailType.NEW_MATCH,
+        provider: EmailVerificationProvider.RESEND,
+        placeholders: { name: 'Asha' },
+      });
+
+      // Assert
+      expect(successResult).toMatchObject({
+        success: true,
+        providerUsed: EmailVerificationProvider.RESEND,
+        fromAddress: 'no-reply@breathaway.in',
+        httpStatus: 200,
+        messageId: 're_msg_999',
+        attempts: [
+          {
+            provider: EmailVerificationProvider.RESEND,
+            success: true,
+            fromAddress: 'no-reply@breathaway.in',
+            httpStatus: 200,
+            messageId: 're_msg_999',
+          },
+        ],
+      });
+
+      // Arrange failure diagnostics
+      mockEmailService.sendDirectWithDiagnostics.mockResolvedValueOnce({
+        success: false,
+        fromAddress: 'no-reply@breathaway.in',
+        httpStatus: 403,
+        attempts: [
+          {
+            provider: 'resend',
+            success: false,
+            error: 'Email delivery failed (HTTP 403): Domain not verified',
+            fromAddress: 'no-reply@breathaway.in',
+            httpStatus: 403,
+          },
+        ],
+        errorMessage:
+          '[resend] Email delivery failed (HTTP 403): Domain not verified',
+      });
+
+      // Act
+      const failureResult = await service.verifyEmail({
+        email: 'ops@breathaway.app',
+        templateId: EmailType.NEW_MATCH,
+        provider: EmailVerificationProvider.RESEND,
+        placeholders: { name: 'Asha' },
+      });
+
+      // Assert
+      expect(failureResult).toMatchObject({
+        success: false,
+        fromAddress: 'no-reply@breathaway.in',
+        httpStatus: 403,
+        attempts: [
+          {
+            provider: EmailVerificationProvider.RESEND,
+            success: false,
+            error: 'Email delivery failed (HTTP 403): Domain not verified',
+            fromAddress: 'no-reply@breathaway.in',
+            httpStatus: 403,
+          },
+        ],
+      });
+    });
   });
 });

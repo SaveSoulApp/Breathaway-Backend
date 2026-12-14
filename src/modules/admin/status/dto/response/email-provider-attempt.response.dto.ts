@@ -24,8 +24,29 @@ export class EmailProviderAttemptResponseDto {
 
   @ApiPropertyOptional({
     description: 'Error detail if this provider failed',
-    example: 'Email delivery failed: Request failed with status code 401',
+    example: 'Email delivery failed (HTTP 403): Invalid API key',
   })
   @Expose()
   error?: string;
+
+  @ApiPropertyOptional({
+    description: 'Resolved sender email address used for this attempt',
+    example: 'no-reply@breathaway.in',
+  })
+  @Expose()
+  fromAddress?: string;
+
+  @ApiPropertyOptional({
+    description: 'Upstream provider HTTP status code returned for this attempt',
+    example: 201,
+  })
+  @Expose()
+  httpStatus?: number;
+
+  @ApiPropertyOptional({
+    description: 'Provider message identifier returned on accepted dispatch',
+    example: 're_abc123',
+  })
+  @Expose()
+  messageId?: string;
 }

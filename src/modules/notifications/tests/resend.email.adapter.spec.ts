@@ -6,6 +6,7 @@ import { ClsService } from 'nestjs-cls';
 
 import { LoggerService } from '@core/logger';
 import { HttpClientService } from '@infrastructure/http';
+import { EmailAdapterError } from '@modules/notifications/email/adapters/email-error.util';
 import { ResendEmailAdapter } from '@modules/notifications/email/adapters/resend.email.adapter';
 
 describe('ResendEmailAdapter', () => {
@@ -240,6 +241,56 @@ describe('ResendEmailAdapter', () => {
           html: '<p>Test</p>',
         }),
       ).rejects.toThrow('Email delivery failed: Network error');
+    });
+
+    it('should include HTTP status, provider message, and fromAddress on Axios 403 failure', async () => {
+      mockHttpClient.post.mockRejectedValueOnce({
+        isAxiosError: true,
+        message: 'Request failed with status code 403',
+        response: {
+          status: 403,
+          data: {
+            message:
+              'The breathaway.in domain is not verified. Please verify your domain.',
+          },
+        },
+      });
+
+      try {
+        await adapter.send({
+          to: 'user@example.com',
+          subject: 'Test',
+          html: '<p>Test</p>',
+        });
+        fail('Expected ResendEmailAdapter.send to throw EmailAdapterError');
+      } catch (err) {
+        expect(err).toBeInstanceOf(EmailAdapterError);
+        const adapterError = err as EmailAdapterError;
+        expect(adapterError.httpStatus).toBe(403);
+        expect(adapterError.fromAddress).toBe('no-reply@breathaway.com');
+        expect(adapterError.message).toBe(
+          'Email delivery failed (HTTP 403): The breathaway.in domain is not verified. Please verify your domain.',
+        );
+      }
+    });
+
+    it('should return messageId, httpStatus, and fromAddress on successful Resend API response', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 200,
+        data: { id: 're_msg_123' },
+      });
+
+      const result = await adapter.send({
+        to: 'user@example.com',
+        subject: 'Test',
+        html: '<p>Test</p>',
+      });
+
+      expect(result).toEqual({
+        messageId: 're_msg_123',
+        httpStatus: 200,
+        fromAddress: 'no-reply@breathaway.com',
+      });
     });
   });
 });

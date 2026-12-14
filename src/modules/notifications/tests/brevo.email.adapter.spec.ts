@@ -7,6 +7,7 @@ import { ClsService } from 'nestjs-cls';
 import { LoggerService } from '@core/logger';
 import { HttpClientService } from '@infrastructure/http';
 import { BrevoEmailAdapter } from '@modules/notifications/email/adapters/brevo.email.adapter';
+import { EmailAdapterError } from '@modules/notifications/email/adapters/email-error.util';
 
 describe('BrevoEmailAdapter', () => {
   let adapter: BrevoEmailAdapter;
@@ -205,6 +206,55 @@ describe('BrevoEmailAdapter', () => {
           html: '<p>Test</p>',
         }),
       ).rejects.toThrow('Email delivery failed: Network error');
+    });
+
+    it('should include HTTP status, provider message, and fromAddress on Axios 403 failure', async () => {
+      mockHttpClient.post.mockRejectedValueOnce({
+        isAxiosError: true,
+        message: 'Request failed with status code 403',
+        response: {
+          status: 403,
+          data: {
+            message: 'Unauthorized sender or unverified IP address',
+          },
+        },
+      });
+
+      try {
+        await adapter.send({
+          to: 'user@example.com',
+          subject: 'Test',
+          html: '<p>Test</p>',
+        });
+        fail('Expected BrevoEmailAdapter.send to throw EmailAdapterError');
+      } catch (err) {
+        expect(err).toBeInstanceOf(EmailAdapterError);
+        const adapterError = err as EmailAdapterError;
+        expect(adapterError.httpStatus).toBe(403);
+        expect(adapterError.fromAddress).toBe('no-reply@breathaway.com');
+        expect(adapterError.message).toBe(
+          'Email delivery failed (HTTP 403): Unauthorized sender or unverified IP address',
+        );
+      }
+    });
+
+    it('should return messageId, httpStatus, and fromAddress on successful Brevo API response', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 201,
+        data: { messageId: '<brevo-123@relay>' },
+      });
+
+      const result = await adapter.send({
+        to: 'user@example.com',
+        subject: 'Test',
+        html: '<p>Test</p>',
+      });
+
+      expect(result).toEqual({
+        messageId: '<brevo-123@relay>',
+        httpStatus: 201,
+        fromAddress: 'no-reply@breathaway.com',
+      });
     });
   });
 });

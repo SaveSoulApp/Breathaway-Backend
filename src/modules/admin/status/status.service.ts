@@ -301,10 +301,28 @@ export class StatusService extends BaseService {
       providerUsed: diagnostics.providerUsed as
         | EmailVerificationProvider
         | undefined,
+      ...(diagnostics.fromAddress !== undefined
+        ? { fromAddress: diagnostics.fromAddress }
+        : {}),
+      ...(diagnostics.httpStatus !== undefined
+        ? { httpStatus: diagnostics.httpStatus }
+        : {}),
+      ...(diagnostics.messageId !== undefined
+        ? { messageId: diagnostics.messageId }
+        : {}),
       attempts: diagnostics.attempts.map((attempt) => ({
         provider: attempt.provider as EmailVerificationProvider,
         success: attempt.success,
         error: attempt.error,
+        ...(attempt.fromAddress !== undefined
+          ? { fromAddress: attempt.fromAddress }
+          : {}),
+        ...(attempt.httpStatus !== undefined
+          ? { httpStatus: attempt.httpStatus }
+          : {}),
+        ...(attempt.messageId !== undefined
+          ? { messageId: attempt.messageId }
+          : {}),
       })),
       errorMessage: diagnostics.errorMessage,
       checkedAt: DateUtil.now().toISOString(),

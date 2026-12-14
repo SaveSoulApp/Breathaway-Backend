@@ -44,10 +44,32 @@ export class VerifyEmailStatusResponseDto {
   @ApiPropertyOptional({
     description: 'Email provider that successfully delivered the message',
     enum: EmailVerificationProvider,
-    example: EmailVerificationProvider.RESEND,
+    example: EmailVerificationProvider.BREVO,
   })
   @Expose()
   providerUsed?: EmailVerificationProvider;
+
+  @ApiPropertyOptional({
+    description:
+      'Resolved sender email address used by the active/final attempt',
+    example: 'no-reply@breathaway.in',
+  })
+  @Expose()
+  fromAddress?: string;
+
+  @ApiPropertyOptional({
+    description: 'Upstream HTTP status code from the active/final attempt',
+    example: 201,
+  })
+  @Expose()
+  httpStatus?: number;
+
+  @ApiPropertyOptional({
+    description: 'Provider message identifier when accepted for delivery',
+    example: 're_abc123',
+  })
+  @Expose()
+  messageId?: string;
 
   @ApiProperty({
     description: 'Ordered attempt telemetry for every email provider tried',

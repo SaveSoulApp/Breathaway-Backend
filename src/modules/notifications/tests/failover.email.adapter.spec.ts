@@ -6,6 +6,7 @@ import { ClsService } from 'nestjs-cls';
 
 import { LoggerService } from '@core/logger';
 import { BrevoEmailAdapter } from '@modules/notifications/email/adapters/brevo.email.adapter';
+import { EmailAdapterError } from '@modules/notifications/email/adapters/email-error.util';
 import { FailoverEmailAdapter } from '@modules/notifications/email/adapters/failover.email.adapter';
 import { MailgunEmailAdapter } from '@modules/notifications/email/adapters/mailgun.email.adapter';
 import { ResendEmailAdapter } from '@modules/notifications/email/adapters/resend.email.adapter';
@@ -78,7 +79,7 @@ describe('FailoverEmailAdapter', () => {
   });
 
   it('should deliver via provider 1 (resend) when it succeeds without invoking fallbacks', async () => {
-    mockResend.send.mockResolvedValueOnce();
+    mockResend.send.mockResolvedValueOnce({});
 
     await adapter.send(samplePayload);
 
@@ -91,7 +92,7 @@ describe('FailoverEmailAdapter', () => {
     mockResend.send.mockRejectedValueOnce(
       new Error('Resend rate limit exceeded'),
     );
-    mockBrevo.send.mockResolvedValueOnce();
+    mockBrevo.send.mockResolvedValueOnce({});
 
     await adapter.send(samplePayload);
 
@@ -117,7 +118,7 @@ describe('FailoverEmailAdapter', () => {
     };
 
     mockResend.send.mockRejectedValueOnce(circularAxiosError);
-    mockBrevo.send.mockResolvedValueOnce();
+    mockBrevo.send.mockResolvedValueOnce({});
 
     await expect(adapter.send(samplePayload)).resolves.not.toThrow();
 
@@ -128,7 +129,7 @@ describe('FailoverEmailAdapter', () => {
   it('should cascade to provider 3 (mailgun) when both resend and brevo fail', async () => {
     mockResend.send.mockRejectedValueOnce(new Error('Resend network outage'));
     mockBrevo.send.mockRejectedValueOnce(new Error('Brevo quota exceeded'));
-    mockMailgun.send.mockResolvedValueOnce();
+    mockMailgun.send.mockResolvedValueOnce({});
 
     await adapter.send(samplePayload);
 
@@ -149,7 +150,7 @@ describe('FailoverEmailAdapter', () => {
 
   it('should pre-resolve and cache custom priority order via EMAIL_PROVIDERS config at startup', async () => {
     const customAdapter = await createAdapter('brevo,resend,mailgun');
-    mockBrevo.send.mockResolvedValueOnce();
+    mockBrevo.send.mockResolvedValueOnce({});
 
     await customAdapter.send(samplePayload);
 
@@ -167,7 +168,7 @@ describe('FailoverEmailAdapter', () => {
 
   it('should fallback to default chain when EMAIL_PROVIDERS is not configured', async () => {
     const defaultAdapter = await createAdapter(undefined);
-    mockResend.send.mockResolvedValueOnce();
+    mockResend.send.mockResolvedValueOnce({});
 
     await defaultAdapter.send(samplePayload);
 
@@ -177,7 +178,7 @@ describe('FailoverEmailAdapter', () => {
 
   it('should filter out unsupported provider names and proceed with valid ones', async () => {
     const filteredAdapter = await createAdapter('nonexistent,mailgun');
-    mockMailgun.send.mockResolvedValueOnce();
+    mockMailgun.send.mockResolvedValueOnce({});
 
     await filteredAdapter.send(samplePayload);
 
@@ -199,7 +200,7 @@ describe('FailoverEmailAdapter', () => {
 
   it('should default to resend if no valid providers are found in config', async () => {
     const emptyAdapter = await createAdapter('nonexistent,another_invalid');
-    mockResend.send.mockResolvedValueOnce();
+    mockResend.send.mockResolvedValueOnce({});
 
     await emptyAdapter.send(samplePayload);
 
@@ -211,7 +212,7 @@ describe('FailoverEmailAdapter', () => {
 
   describe('sendWithDiagnostics', () => {
     it('targets a single provider with apiKeyOverride when specified', async () => {
-      mockSendGrid.send.mockResolvedValueOnce();
+      mockSendGrid.send.mockResolvedValueOnce({});
 
       const result = await adapter.sendWithDiagnostics(samplePayload, {
         provider: 'sendgrid',
@@ -246,6 +247,82 @@ describe('FailoverEmailAdapter', () => {
         ],
         errorMessage:
           '[resend] Resend 401; [brevo] Brevo 401; [mailgun] Mailgun 401',
+      });
+    });
+
+    it('propagates fromAddress, httpStatus, and messageId when an adapter returns EmailSendResult', async () => {
+      mockBrevo.send.mockResolvedValueOnce({
+        fromAddress: 'no-reply@breathaway.in',
+        httpStatus: 201,
+        messageId: '<msg-brevo-1>',
+      });
+
+      const result = await adapter.sendWithDiagnostics(samplePayload, {
+        provider: 'brevo',
+      });
+
+      expect(result).toEqual({
+        success: true,
+        providerUsed: 'brevo',
+        fromAddress: 'no-reply@breathaway.in',
+        httpStatus: 201,
+        messageId: '<msg-brevo-1>',
+        attempts: [
+          {
+            provider: 'brevo',
+            success: true,
+            fromAddress: 'no-reply@breathaway.in',
+            httpStatus: 201,
+            messageId: '<msg-brevo-1>',
+          },
+        ],
+      });
+    });
+
+    it('extracts httpStatus and fromAddress from EmailAdapterError and upstream Axios errors on failure', async () => {
+      mockResend.send.mockRejectedValueOnce(
+        new EmailAdapterError(
+          'Email delivery failed (HTTP 403): You can only send testing emails to your own email address',
+          { httpStatus: 403, fromAddress: 'onboarding@resend.dev' },
+        ),
+      );
+      mockBrevo.send.mockRejectedValueOnce({
+        isAxiosError: true,
+        message: 'Request failed with status code 401',
+        response: {
+          status: 401,
+          data: { message: 'Key not found' },
+        },
+      });
+      mockMailgun.send.mockRejectedValueOnce(new Error('Mailgun down'));
+
+      const result = await adapter.sendWithDiagnostics(samplePayload);
+
+      expect(result).toEqual({
+        success: false,
+        attempts: [
+          {
+            provider: 'resend',
+            success: false,
+            error:
+              'Email delivery failed (HTTP 403): You can only send testing emails to your own email address',
+            fromAddress: 'onboarding@resend.dev',
+            httpStatus: 403,
+          },
+          {
+            provider: 'brevo',
+            success: false,
+            error: 'Email delivery failed (HTTP 401): Key not found',
+            httpStatus: 401,
+          },
+          {
+            provider: 'mailgun',
+            success: false,
+            error: 'Mailgun down',
+          },
+        ],
+        errorMessage:
+          '[resend] Email delivery failed (HTTP 403): You can only send testing emails to your own email address; [brevo] Email delivery failed (HTTP 401): Key not found; [mailgun] Mailgun down',
       });
     });
   });

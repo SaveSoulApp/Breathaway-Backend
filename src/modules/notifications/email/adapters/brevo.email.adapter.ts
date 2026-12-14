@@ -6,7 +6,12 @@ import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { HttpClientService } from '@infrastructure/http';
 
-import { EmailPayload, IEmailAdapter } from './email-adapter.interface';
+import {
+  EmailPayload,
+  EmailSendResult,
+  IEmailAdapter,
+} from './email-adapter.interface';
+import { buildEmailDeliveryError } from './email-error.util';
 
 /**
  * Brevo (Sendinblue) HTTP REST email adapter (`POST /v3/smtp/email`) routed through
@@ -49,7 +54,7 @@ export class BrevoEmailAdapter extends BaseService implements IEmailAdapter {
    *
    * @param payload - Normalized recipient, sender override, subject, and HTML body.
    */
-  async send(payload: EmailPayload): Promise<void> {
+  async send(payload: EmailPayload): Promise<EmailSendResult> {
     const effectiveApiKey = payload.apiKeyOverride?.trim() || this.apiKey;
     if (!effectiveApiKey) {
       throw new Error(
@@ -76,7 +81,7 @@ export class BrevoEmailAdapter extends BaseService implements IEmailAdapter {
     };
 
     try {
-      await this.httpClient.post(
+      const response = await this.httpClient.post<{ messageId?: string }>(
         'https://api.brevo.com/v3/smtp/email',
         {
           sender,
@@ -97,17 +102,19 @@ export class BrevoEmailAdapter extends BaseService implements IEmailAdapter {
         provider: 'brevo',
         step: 'complete',
       });
+
+      return {
+        messageId: response?.data?.messageId,
+        httpStatus: response?.status,
+        fromAddress: senderEmail,
+      };
     } catch (error) {
       this.logger.error('Email send failed', {
         provider: 'brevo',
         step: 'send',
         err: serializeError(error),
       });
-      throw new Error(
-        `Email delivery failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+      throw buildEmailDeliveryError(error, senderEmail);
     }
   }
 }

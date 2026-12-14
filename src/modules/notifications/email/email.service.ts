@@ -16,10 +16,13 @@ import {
   EMAIL_ADAPTER_TOKEN,
   EmailPayload,
   EmailProviderName,
+  EmailSendResult,
   type IEmailAdapter,
 } from './adapters/email-adapter.interface';
+import { extractEmailErrorMetadata } from './adapters/email-error.util';
 import {
   EmailDeliveryDiagnostics,
+  EmailProviderAttempt,
   FailoverEmailAdapter,
 } from './adapters/failover.email.adapter';
 import { EMAIL_TEMPLATE_MAP } from './email-template.registry';
@@ -332,33 +335,66 @@ export class EmailService extends BaseService implements OnModuleInit {
       return diagnostics;
     }
 
+    const fallbackProvider = provider ?? 'resend';
     try {
       const fallbackKeyOverride = provider
         ? apiKeyOverrides?.[provider]
         : undefined;
-      await this.emailAdapter.send(
+      const result: EmailSendResult | void = await this.emailAdapter.send(
         fallbackKeyOverride
           ? { ...payload, apiKeyOverride: fallbackKeyOverride }
           : payload,
       );
+      const attempt: EmailProviderAttempt = {
+        provider: fallbackProvider,
+        success: true,
+        ...(result?.fromAddress !== undefined
+          ? { fromAddress: result.fromAddress }
+          : {}),
+        ...(result?.httpStatus !== undefined
+          ? { httpStatus: result.httpStatus }
+          : {}),
+        ...(result?.messageId !== undefined
+          ? { messageId: result.messageId }
+          : {}),
+      };
       return {
         success: true,
         providerUsed: provider,
-        attempts: [{ provider: provider ?? 'resend', success: true }],
+        ...(attempt.fromAddress !== undefined
+          ? { fromAddress: attempt.fromAddress }
+          : {}),
+        ...(attempt.httpStatus !== undefined
+          ? { httpStatus: attempt.httpStatus }
+          : {}),
+        ...(attempt.messageId !== undefined
+          ? { messageId: attempt.messageId }
+          : {}),
+        attempts: [attempt],
       };
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
+      const metadata = extractEmailErrorMetadata(error);
+      const attempt: EmailProviderAttempt = {
+        provider: fallbackProvider,
+        success: false,
+        error: metadata.message,
+        ...(metadata.fromAddress !== undefined
+          ? { fromAddress: metadata.fromAddress }
+          : {}),
+        ...(metadata.httpStatus !== undefined
+          ? { httpStatus: metadata.httpStatus }
+          : {}),
+      };
       return {
         success: false,
-        attempts: [
-          {
-            provider: provider ?? 'resend',
-            success: false,
-            error: errorMessage,
-          },
-        ],
-        errorMessage,
+        ...(attempt.fromAddress !== undefined
+          ? { fromAddress: attempt.fromAddress }
+          : {}),
+        ...(attempt.httpStatus !== undefined
+          ? { httpStatus: attempt.httpStatus }
+          : {}),
+        attempts: [attempt],
+        errorMessage: metadata.message,
       };
     }
   }

@@ -9,8 +9,10 @@ import { BrevoEmailAdapter } from './brevo.email.adapter';
 import {
   EmailPayload,
   EmailProviderName,
+  EmailSendResult,
   IEmailAdapter,
 } from './email-adapter.interface';
+import { extractEmailErrorMetadata } from './email-error.util';
 import { MailgunEmailAdapter } from './mailgun.email.adapter';
 import { ResendEmailAdapter } from './resend.email.adapter';
 import { SendGridEmailAdapter } from './sendgrid.email.adapter';
@@ -19,11 +21,17 @@ export interface EmailProviderAttempt {
   provider: EmailProviderName;
   success: boolean;
   error?: string;
+  fromAddress?: string;
+  httpStatus?: number;
+  messageId?: string;
 }
 
 export interface EmailDeliveryDiagnostics {
   success: boolean;
   providerUsed?: EmailProviderName;
+  fromAddress?: string;
+  httpStatus?: number;
+  messageId?: string;
   attempts: EmailProviderAttempt[];
   errorMessage?: string;
 }
@@ -226,26 +234,61 @@ export class FailoverEmailAdapter extends BaseService implements IEmailAdapter {
         : payload;
 
       try {
-        await adapter.send(attemptPayload);
-        attempts.push({ provider: providerName, success: true });
+        const result: EmailSendResult | void =
+          await adapter.send(attemptPayload);
+        const attempt: EmailProviderAttempt = {
+          provider: providerName,
+          success: true,
+          ...(result?.fromAddress !== undefined
+            ? { fromAddress: result.fromAddress }
+            : {}),
+          ...(result?.httpStatus !== undefined
+            ? { httpStatus: result.httpStatus }
+            : {}),
+          ...(result?.messageId !== undefined
+            ? { messageId: result.messageId }
+            : {}),
+        };
+        attempts.push(attempt);
         return {
           success: true,
           providerUsed: providerName,
+          ...(attempt.fromAddress !== undefined
+            ? { fromAddress: attempt.fromAddress }
+            : {}),
+          ...(attempt.httpStatus !== undefined
+            ? { httpStatus: attempt.httpStatus }
+            : {}),
+          ...(attempt.messageId !== undefined
+            ? { messageId: attempt.messageId }
+            : {}),
           attempts,
         };
       } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
+        const metadata = extractEmailErrorMetadata(error);
         attempts.push({
           provider: providerName,
           success: false,
-          error: errorMessage,
+          error: metadata.message,
+          ...(metadata.fromAddress !== undefined
+            ? { fromAddress: metadata.fromAddress }
+            : {}),
+          ...(metadata.httpStatus !== undefined
+            ? { httpStatus: metadata.httpStatus }
+            : {}),
         });
       }
     }
 
+    const lastAttempt = attempts[attempts.length - 1];
     return {
       success: false,
+      ...(lastAttempt?.fromAddress !== undefined
+        ? { fromAddress: lastAttempt.fromAddress }
+        : {}),
+      ...(lastAttempt?.httpStatus !== undefined
+        ? { httpStatus: lastAttempt.httpStatus }
+        : {}),
       attempts,
       errorMessage: attempts
         .map((a) => `[${a.provider}] ${a.error ?? 'Unknown error'}`)

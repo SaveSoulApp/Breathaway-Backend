@@ -3,7 +3,11 @@ import { LoggerService } from '@core/logger';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import SendGrid from '@sendgrid/mail';
-import { EmailPayload, IEmailAdapter } from './email-adapter.interface';
+import {
+  EmailPayload,
+  EmailSendResult,
+  IEmailAdapter,
+} from './email-adapter.interface';
 
 /**
  * SendGrid `@sendgrid/mail` SDK adapter used inside the cascading email failover chain.
@@ -40,7 +44,7 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
    *
    * @param payload - Normalized recipient, sender override, subject, and HTML body.
    */
-  async send(payload: EmailPayload): Promise<void> {
+  async send(payload: EmailPayload): Promise<EmailSendResult> {
     const overrideKey = payload.apiKeyOverride?.trim();
     const effectiveApiKey = overrideKey || this.apiKey;
     if (!effectiveApiKey) {
@@ -49,8 +53,9 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
       );
     }
 
+    const senderEmail = payload.from ?? this.fromAddress;
     const from = {
-      email: payload.from ?? this.fromAddress,
+      email: senderEmail,
       name: payload.fromName ?? this.fromName,
     };
 
@@ -59,7 +64,7 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
     }
 
     try {
-      await SendGrid.send({
+      const [response] = await SendGrid.send({
         to: payload.to,
         from,
         subject: payload.subject,
@@ -67,6 +72,14 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
       });
 
       this.logger.log(`[SendGrid] Email sent successfully to: ${payload.to}`);
+
+      const headers = response?.headers as Record<string, unknown> | undefined;
+      const rawMessageId = headers?.['x-message-id'];
+      return {
+        messageId: typeof rawMessageId === 'string' ? rawMessageId : undefined,
+        httpStatus: response?.statusCode,
+        fromAddress: senderEmail,
+      };
     } catch (error) {
       this.logger.error(`[SendGrid] Failed to send email to ${payload.to}:`, {
         error: error instanceof Error ? error.message : String(error),

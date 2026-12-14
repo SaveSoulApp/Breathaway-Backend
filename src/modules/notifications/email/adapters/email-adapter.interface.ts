@@ -22,12 +22,21 @@ export interface EmailPayload {
   apiKeyOverride?: string;
 }
 
+/**
+ * Optional metadata returned by email adapters upon provider acceptance.
+ */
+export interface EmailSendResult {
+  messageId?: string;
+  httpStatus?: number;
+  fromAddress?: string;
+}
+
 export interface IEmailAdapter {
   /**
    * Sends a single email message via the underlying transport.
    * Throws on unrecoverable delivery failure so callers can decide on retry strategy.
    */
-  send(payload: EmailPayload): Promise<void>;
+  send(payload: EmailPayload): Promise<EmailSendResult | void>;
 }
 
 /** DI injection token for the active email adapter */
