@@ -113,6 +113,10 @@ if [[ ! "${APP_URL}" =~ ^https?:// ]]; then
     print_error "APP_URL must be a valid HTTP/HTTPS URL: ${APP_URL}"
 fi
 
+if [[ "${GCP_ADMIN_OIDC_AUDIENCE:-}" == *"REPLACE_WITH_"* ]]; then
+    print_warning "GCP_ADMIN_OIDC_AUDIENCE still contains a placeholder value in common.${ENV}.sh; browser admin OAuth tokens will be rejected until replaced with your Web OAuth Client ID."
+fi
+
 # Bind image tag to Git Commit Hash
 GIT_COMMIT=$(git rev-parse --short HEAD)
 IMAGE_TAG_WITH_COMMIT="${IMAGE_BASE_URL}:${GIT_COMMIT}"
@@ -265,6 +269,10 @@ build_env_vars_string() {
         "SUPABASE_JWT_KEY_ID=${SUPABASE_JWT_KEY_ID:-}"
         "IS_THROTTLING_ENABLED_VIA_REDIS=${IS_THROTTLING_ENABLED_VIA_REDIS:-true}"
     )
+
+    if [[ -n "${GCP_ADMIN_OIDC_AUDIENCE:-}" ]]; then
+        env_vars+=("GCP_ADMIN_OIDC_AUDIENCE=${GCP_ADMIN_OIDC_AUDIENCE}")
+    fi
 
     # Join environment variables with ~ delimiter to handle commas safely (e.g. REQUIRED_PLATFORMS)
     local env_vars_str="^~^"

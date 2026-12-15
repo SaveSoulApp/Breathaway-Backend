@@ -19,6 +19,9 @@ export APP_URL='https://dev.breathaway.app/app'
 # Google Cloud OIDC Audience (Internal Services)
 export GCP_OIDC_AUDIENCE='https://backend-service-54c574542a-el.a.run.app,https://maintenance-service-54c574542a-el.a.run.app'
 
+# Google Cloud Admin OIDC Audience (Web OAuth 2.0 Client ID for internal admin portal Google Sign-In)
+export GCP_ADMIN_OIDC_AUDIENCE='REPLACE_WITH_DEV_WEB_OAUTH_CLIENT_ID.apps.googleusercontent.com'
+
 # Swagger UI Access Control (Enabled for dev)
 export SWAGGER_ENABLED='true'
 

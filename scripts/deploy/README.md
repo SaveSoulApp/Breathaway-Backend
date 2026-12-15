@@ -71,6 +71,6 @@ bash scripts/deploy/deploy.sh --env=dev --force --no-pin-secrets
 ## Key Design Details
 
 1. **Dynamic Secret Version Pinning**: By default, `resolve_secret_versions()` queries `gcloud secrets versions describe latest` in parallel for every entry in `COMMON_SECRETS` and pins the exact numeric version to the Cloud Run revision (`ENV_VAR=secret-name:version`). Legacy removed secrets (`PUBSUB_VERIFICATION_TOKEN`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`) are explicitly stripped via `--remove-secrets`.
-2. **Comma-Safe Env Serialization**: `build_env_vars_string()` uses Cloud Run's `^~^` custom delimiter so JSON arrays containing commas (e.g. `CORS_ORIGINS`, `REQUIRED_PLATFORMS`, `GCP_OIDC_AUDIENCE`) pass through safely.
+2. **Comma-Safe Env Serialization**: `build_env_vars_string()` uses Cloud Run's `^~^` custom delimiter so JSON arrays and comma-separated values (e.g. `CORS_ORIGINS`, `REQUIRED_PLATFORMS`, `GCP_OIDC_AUDIENCE`, `GCP_ADMIN_OIDC_AUDIENCE`) pass through safely.
 3. **Dynamic OIDC Audience Discovery**: `build_env_vars_string()` queries the live `backend-service` and `maintenance-service` Cloud Run URLs and sets `GCP_OIDC_AUDIENCE` automatically when both services exist.
 4. **Cross-Layer Secret Sync**: Whenever adding or removing a secret in `common.secrets.sh`, keep [`GcpSecretName`](../../src/common/enums/gcp-secret-name.enum.ts), [`terraform/modules/backend/secrets.tf`](../../terraform/modules/backend/secrets.tf), and [`scripts/setup/setup-secrets.sh`](../setup/setup-secrets.sh) synchronized.

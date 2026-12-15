@@ -91,19 +91,15 @@ export class AdminOidcAuthGuard implements CanActivate {
     // Canonical Google Cloud SDK OAuth client ID used by `gcloud auth print-identity-token`
     const GCLOUD_CLI_CLIENT_ID = '32555940559.apps.googleusercontent.com';
 
-    const audienceConfig =
-      this.configService.get<string>('GCP_ADMIN_OIDC_AUDIENCE') ||
-      this.configService.get<string>('GCP_OIDC_AUDIENCE');
-
-    const configuredAudiences = audienceConfig
-      ? audienceConfig
-          .split(',')
-          .map((aud) => aud.trim())
-          .filter(Boolean)
-      : [];
+    const adminAudiences = this.parseAudiences(
+      this.configService.get<string>('GCP_ADMIN_OIDC_AUDIENCE'),
+    );
+    const serviceAudiences = this.parseAudiences(
+      this.configService.get<string>('GCP_OIDC_AUDIENCE'),
+    );
 
     const allowedAudiences = Array.from(
-      new Set([...configuredAudiences, GCLOUD_CLI_CLIENT_ID]),
+      new Set([...adminAudiences, ...serviceAudiences, GCLOUD_CLI_CLIENT_ID]),
     );
 
     let payload: TokenPayload | undefined;
@@ -186,6 +182,20 @@ export class AdminOidcAuthGuard implements CanActivate {
     });
 
     return true;
+  }
+
+  /**
+   * Splits a comma-separated OIDC audience configuration string into trimmed, non-empty values.
+   */
+  private parseAudiences(rawAudiences?: string): string[] {
+    if (!rawAudiences) {
+      return [];
+    }
+
+    return rawAudiences
+      .split(',')
+      .map((aud) => aud.trim())
+      .filter(Boolean);
   }
 
   /**
