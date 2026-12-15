@@ -385,7 +385,9 @@ describe('EmailService', () => {
       expect(call.to).toBe('target@example.com');
       expect(call.subject).toBe('Your BreathAway verification code is here 🔒');
       expect(call.html).toContain('Charlie');
-      expect(call.html).toContain('breathaway-wordmark.png');
+      expect(call.html).toContain(
+        'https://jxnkxtuewseugvgmikes.supabase.co/storage/v1/object/public/public-assets/logo/breathaway-wordmark.png',
+      );
     });
 
     it('should gracefully abort when recipient address is empty', async () => {
