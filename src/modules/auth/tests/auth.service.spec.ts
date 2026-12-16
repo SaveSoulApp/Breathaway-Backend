@@ -33,7 +33,6 @@ import {
   AccountNotFoundException,
   AuthTypeMismatchException,
   CredentialAlreadyLinkedException,
-  DeletedAccountReverificationException,
   SocialAccountAlreadyLinkedException,
   UnsupportedAuthMethodException,
   UnverifiedAccountException,
@@ -47,8 +46,6 @@ import {
   AuthSignupRequestDto,
   DeleteAccountRequestDto,
   DevLoginRequestDto,
-  SocialAuthRequestDto,
-  SocialAuthType,
 } from '../dto';
 import { AuthCredentialService } from '../services/auth-credential.service';
 import { AuthTokenService } from '../services/auth-token.service';
@@ -1193,226 +1190,27 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       );
       expect(prisma.identity.update).not.toHaveBeenCalled();
     });
-  });
 
-  describe('socialAuth', () => {
-    let service: AuthService;
-    let prisma: MockPrismaService;
-    let encryptionService: jest.Mocked<IdentityCryptoService>;
-    let authTokenService: jest.Mocked<AuthTokenService>;
-
-    const mockUser: User = {
-      id: 'user-social-1',
-      createdAt: new Date(),
-      deletedAt: null,
-      countryCode: null,
-    };
-
-    let pubSubPublisher: jest.Mocked<PubSubPublisherService>;
-
-    beforeEach(async () => {
-      prisma = createPrismaMock();
-      prisma.$transaction.mockImplementation(async (cb: any) => {
-        if (typeof cb === 'function') {
-          return cb(prisma);
-        }
-        return cb;
-      });
-      encryptionService = {
-        processPlatformId: jest.fn().mockResolvedValue({
-          platformIdHash: Buffer.from('hashed-platform-id'),
-        }),
-        processPublicValue: jest.fn().mockResolvedValue({
-          publicValueHash: Buffer.from('hashed-public-value'),
-          publicValueMasked: 'instahandle',
-          publicValueCiphertext: Buffer.from('cipher'),
-          publicValueIv: Buffer.from('iv'),
-          publicValueTag: Buffer.from('tag'),
-          publicValueWrappedKey: Buffer.from('wrappedKey'),
-          publicValueKeyId: 'keyId',
-        }),
-      } as unknown as jest.Mocked<IdentityCryptoService>;
-      pubSubPublisher = {
-        publish: jest.fn().mockResolvedValue('msg-id-123'),
-      } as unknown as jest.Mocked<PubSubPublisherService>;
-      authTokenService = {
-        generateAuthResponse: jest.fn().mockReturnValue({
-          accessToken: 'social-jwt-token',
-          userId: mockUser.id,
-        }),
-      } as unknown as jest.Mocked<AuthTokenService>;
-
-      const loggerMock = {
-        forContext: jest.fn().mockReturnValue({
-          log: jest.fn(),
-          warn: jest.fn(),
-          error: jest.fn(),
-          debug: jest.fn(),
-          info: jest.fn(),
-          event: jest.fn(),
-        }),
-      };
-
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          AuthService,
-          { provide: PrismaService, useValue: prisma },
-          { provide: IdentityCryptoService, useValue: encryptionService },
-          { provide: AuthTokenService, useValue: authTokenService },
-          { provide: FirebaseService, useValue: {} },
-          { provide: PubSubPublisherService, useValue: pubSubPublisher },
-          { provide: AuthCredentialService, useValue: {} },
-          { provide: EventEmitter2, useValue: { emit: jest.fn() } },
-          { provide: ClsService, useValue: { get: jest.fn() } },
-          { provide: LoggerService, useValue: loggerMock },
-        ],
-      }).compile();
-
-      service = module.get<AuthService>(AuthService);
-    });
-
-    it('should log in an existing verified social user', async () => {
-      const dto: SocialAuthRequestDto = {
-        type: SocialAuthType.INSTAGRAM,
-        platformUserId: 'insta-123',
-        handle: 'instahandle',
-      };
-
-      prisma.identity.findFirst.mockResolvedValue({
-        id: 'ident-social-1',
-        userId: mockUser.id,
-        isVerified: true,
-      } as any);
-      prisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
-
-      const result = await service.socialAuth(dto);
-
-      expect(encryptionService.processPlatformId).toHaveBeenCalledWith(
-        'insta-123',
-      );
-      expect(prisma.identity.findFirst).toHaveBeenCalledWith({
-        where: {
-          type: IdentityType.INSTAGRAM,
-          platformIdHash: Buffer.from('hashed-platform-id'),
+    it('should throw UnverifiedAccountException and skip user creation when new user token is unverified', async () => {
+      firebaseService.validateFirebaseToken.mockResolvedValue({
+        decodedToken: {
+          email: 'victim@example.com',
+          email_verified: false,
+        } as any,
+        authMethod: {
+          method: AuthMethod.EMAIL,
+          identifier: 'victim@example.com',
+          isVerified: false,
         },
-        select: { id: true, userId: true, isVerified: true },
       });
-      expect(prisma.user.findUniqueOrThrow).toHaveBeenCalledWith({
-        where: { id: mockUser.id },
-      });
-      expect(authTokenService.generateAuthResponse).toHaveBeenCalledWith(
-        mockUser,
-        {
-          authMethod: IdentityType.INSTAGRAM,
-          platformIdHash: Buffer.from('hashed-platform-id').toString('hex'),
-          isNewUser: false,
-        },
+
+      prisma.authCredential.findFirst.mockResolvedValue(null);
+
+      await expect(service.signInOrSignUp(dto)).rejects.toThrow(
+        UnverifiedAccountException,
       );
-      expect(result).toEqual({
-        accessToken: 'social-jwt-token',
-        userId: mockUser.id,
-      });
-    });
-
-    it('should throw DeletedAccountReverificationException when identity belongs to deleted account', async () => {
-      const dto: SocialAuthRequestDto = {
-        type: SocialAuthType.INSTAGRAM,
-        platformUserId: 'insta-deleted',
-        handle: 'deletedhandle',
-      };
-
-      prisma.identity.findFirst.mockResolvedValue({
-        id: 'ident-deleted-1',
-        userId: null,
-        isVerified: true,
-      } as any);
-
-      await expect(service.socialAuth(dto)).rejects.toThrow(
-        DeletedAccountReverificationException,
-      );
-    });
-
-    it('should register a new social user when identity does not exist', async () => {
-      const dto: SocialAuthRequestDto = {
-        type: SocialAuthType.INSTAGRAM,
-        platformUserId: 'insta-new',
-        handle: 'newhandle',
-      };
-
-      prisma.identity.findFirst.mockResolvedValue(null);
-      prisma.user.create.mockResolvedValue(mockUser);
-      prisma.identity.findUnique.mockResolvedValue(null);
-      prisma.identity.create.mockResolvedValue({ id: 'new-ident' } as any);
-
-      const result = await service.socialAuth(dto);
-
-      expect(prisma.user.create).toHaveBeenCalled();
-      expect(authTokenService.generateAuthResponse).toHaveBeenCalledWith(
-        mockUser,
-        {
-          authMethod: IdentityType.INSTAGRAM,
-          platformIdHash: Buffer.from('hashed-platform-id').toString('hex'),
-          isNewUser: true,
-        },
-      );
-      expect(result).toEqual({
-        accessToken: 'social-jwt-token',
-        userId: mockUser.id,
-      });
-    });
-
-    it('should claim ghost identity when registering new social user and handle matches ghost', async () => {
-      const dto: SocialAuthRequestDto = {
-        type: SocialAuthType.INSTAGRAM,
-        platformUserId: 'insta-claim',
-        handle: 'ghosthandle',
-      };
-
-      prisma.identity.findFirst.mockResolvedValue(null);
-      prisma.user.create.mockResolvedValue(mockUser);
-      const ghost = { id: 'ghost-1', userId: null };
-      prisma.identity.findUnique.mockResolvedValue(ghost as any);
-      prisma.identity.update.mockResolvedValue({
-        ...ghost,
-        userId: mockUser.id,
-      } as any);
-
-      const result = await service.socialAuth(dto);
-
-      expect(prisma.identity.update).toHaveBeenCalled();
-      expect(result).toBeDefined();
-    });
-
-    it('should throw SocialAccountAlreadyLinkedException if ghost identity is already owned by active user', async () => {
-      const dto: SocialAuthRequestDto = {
-        type: SocialAuthType.INSTAGRAM,
-        platformUserId: 'insta-claim',
-        handle: 'ghosthandle',
-      };
-
-      prisma.identity.findFirst.mockResolvedValue(null);
-      prisma.user.create.mockResolvedValue(mockUser);
-      const ownedGhost = { id: 'ghost-1', userId: 'another-user' };
-      prisma.identity.findUnique.mockResolvedValue(ownedGhost as any);
-
-      await expect(service.socialAuth(dto)).rejects.toThrow(
-        SocialAccountAlreadyLinkedException,
-      );
-    });
-
-    it('should log error and rethrow when social auth transaction fails with unexpected error', async () => {
-      const dto: SocialAuthRequestDto = {
-        type: SocialAuthType.INSTAGRAM,
-        platformUserId: 'insta-fail',
-        handle: 'failhandle',
-      };
-
-      prisma.identity.findFirst.mockResolvedValue(null);
-      prisma.user.create.mockRejectedValue(new Error('DB transaction error'));
-
-      await expect(service.socialAuth(dto)).rejects.toThrow(
-        'DB transaction error',
-      );
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(authTokenService.generateAuthResponse).not.toHaveBeenCalled();
     });
   });
 

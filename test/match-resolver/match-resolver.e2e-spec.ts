@@ -47,6 +47,8 @@ describe('MatchResolverService (e2e)', () => {
         publicValueWrappedKey: Buffer.from('x'),
         publicValueKeyId: 'key-v1',
         userId: user.id,
+        isVerified: true,
+        verifiedAt: new Date(),
       },
     });
     return { user, identity };
@@ -87,7 +89,7 @@ describe('MatchResolverService (e2e)', () => {
         intent: like.intent,
         label: like.label,
         status: like.status,
-        targetIdentity: { userId: null },
+        targetIdentity: { userId: null, isVerified: false },
       });
 
       const updatedLike = await prisma.like.findUnique({
@@ -119,7 +121,7 @@ describe('MatchResolverService (e2e)', () => {
         intent: like.intent,
         label: like.label,
         status: like.status,
-        targetIdentity: { userId: target.id },
+        targetIdentity: { userId: target.id, isVerified: true },
       });
 
       const updatedLike = await prisma.like.findUnique({
@@ -169,7 +171,7 @@ describe('MatchResolverService (e2e)', () => {
         intent: likeFromB.intent,
         label: likeFromB.label,
         status: likeFromB.status,
-        targetIdentity: { userId: userA.id },
+        targetIdentity: { userId: userA.id, isVerified: true },
       });
 
       const updatedLikeA = await prisma.like.findUnique({
@@ -241,7 +243,7 @@ describe('MatchResolverService (e2e)', () => {
         intent: likeFromB.intent,
         label: likeFromB.label,
         status: likeFromB.status,
-        targetIdentity: { userId: userA.id },
+        targetIdentity: { userId: userA.id, isVerified: true },
       });
 
       const match = await prisma.match.findFirst({
@@ -291,7 +293,7 @@ describe('MatchResolverService (e2e)', () => {
         intent: likeFromB.intent,
         label: likeFromB.label,
         status: likeFromB.status,
-        targetIdentity: { userId: userA.id },
+        targetIdentity: { userId: userA.id, isVerified: true },
       });
 
       const match = await prisma.match.findFirst({
@@ -357,7 +359,7 @@ describe('MatchResolverService (e2e)', () => {
         intent: likeFromA.intent,
         label: likeFromA.label,
         status: likeFromA.status,
-        targetIdentity: { userId: userB.id },
+        targetIdentity: { userId: userB.id, isVerified: true },
       });
 
       expect(noMatchResult).toBeNull();
@@ -380,7 +382,7 @@ describe('MatchResolverService (e2e)', () => {
         intent: reinitiatedLikeB.intent,
         label: reinitiatedLikeB.label,
         status: reinitiatedLikeB.status,
-        targetIdentity: { userId: userA.id },
+        targetIdentity: { userId: userA.id, isVerified: true },
       });
 
       expect(matchResult?.status).toBe(MatchStatus.ACTIVE);

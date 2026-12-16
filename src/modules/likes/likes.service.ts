@@ -492,6 +492,7 @@ export class LikesService extends BaseService {
                 select: {
                   ...LIKE_SELECT.targetIdentity.select,
                   userId: true,
+                  isVerified: true,
                 },
               },
             },
@@ -526,6 +527,7 @@ export class LikesService extends BaseService {
                 select: {
                   ...LIKE_SELECT.targetIdentity.select,
                   userId: true,
+                  isVerified: true,
                 },
               },
             },

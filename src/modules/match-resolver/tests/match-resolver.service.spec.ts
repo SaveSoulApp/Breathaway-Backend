@@ -47,7 +47,7 @@ describe('MatchResolverService', () => {
     intent: IntentType.RELATIONSHIP,
     status: LikeStatus.PENDING,
     label: null,
-    targetIdentity: { userId: 'user-2' },
+    targetIdentity: { userId: 'user-2', isVerified: true },
   };
 
   const mockReverseLike: LikeSummary = {
@@ -57,7 +57,7 @@ describe('MatchResolverService', () => {
     intent: IntentType.RELATIONSHIP,
     status: LikeStatus.PENDING,
     label: null,
-    targetIdentity: { userId: 'user-1' },
+    targetIdentity: { userId: 'user-1', isVerified: true },
   };
 
   beforeEach(async () => {
@@ -157,14 +157,34 @@ describe('MatchResolverService', () => {
       const likeMissingTarget: LikeSummary = {
         ...mockNewLike,
         label: null,
-        targetIdentity: { userId: null },
+        targetIdentity: { userId: null, isVerified: false },
       };
 
       await service.resolveFromLike(likeMissingTarget);
 
       expect(contextualLogger.debug).toHaveBeenCalledWith(
-        'Target identity unresolved — skipping match resolution',
+        'Target identity unresolved or unverified — skipping match resolution',
         expect.objectContaining({ likeId: 'like-1' }),
+      );
+      expect(prisma.like.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('should return early if targetIdentity.isVerified is false (unverified identity)', async () => {
+      const unverifiedTargetLike: LikeSummary = {
+        ...mockNewLike,
+        label: null,
+        targetIdentity: { userId: 'user-2', isVerified: false },
+      };
+
+      const result = await service.resolveFromLike(unverifiedTargetLike);
+
+      expect(result).toBeNull();
+      expect(contextualLogger.debug).toHaveBeenCalledWith(
+        'Target identity unresolved or unverified — skipping match resolution',
+        expect.objectContaining({
+          likeId: 'like-1',
+          isTargetVerified: false,
+        }),
       );
       expect(prisma.like.findFirst).not.toHaveBeenCalled();
     });
@@ -177,7 +197,7 @@ describe('MatchResolverService', () => {
       expect(prisma.like.findFirst).toHaveBeenCalledWith({
         where: {
           senderUserId: 'user-2',
-          targetIdentity: { userId: 'user-1' },
+          targetIdentity: { userId: 'user-1', isVerified: true },
           // Only PENDING likes are eligible — VOIDED (system-set after unmatch)
           // and WITHDRAWN likes must be explicitly re-initiated to PENDING
           // before a new match can form.
@@ -194,7 +214,7 @@ describe('MatchResolverService', () => {
           intent: true,
           status: true,
           label: true,
-          targetIdentity: { select: { userId: true } },
+          targetIdentity: { select: { userId: true, isVerified: true } },
         },
       });
       expect(contextualLogger.debug).toHaveBeenCalledWith(
@@ -311,14 +331,14 @@ describe('MatchResolverService', () => {
         id: 'like-b',
         senderUserId: 'user-B',
         targetIdentityId: 'identity-A',
-        targetIdentity: { userId: 'user-A' },
+        targetIdentity: { userId: 'user-A', isVerified: true },
       };
       const reverseLikeUserA: LikeSummary = {
         ...mockReverseLike,
         id: 'like-a',
         senderUserId: 'user-A',
         targetIdentityId: 'identity-B',
-        targetIdentity: { userId: 'user-B' },
+        targetIdentity: { userId: 'user-B', isVerified: true },
       };
 
       prisma.like.findFirst.mockResolvedValue(

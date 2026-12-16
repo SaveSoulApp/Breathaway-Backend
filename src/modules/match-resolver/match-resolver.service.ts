@@ -24,7 +24,7 @@ export type LikeSummary = Pick<
   Like,
   'id' | 'senderUserId' | 'targetIdentityId' | 'intent' | 'status' | 'label'
 > & {
-  targetIdentity: { userId: string | null };
+  targetIdentity: { userId: string | null; isVerified: boolean };
 };
 
 @Injectable()
@@ -73,12 +73,14 @@ export class MatchResolverService extends BaseService {
     };
     this.logger.debug('Match resolution started', { ...ctx, step: 'init' });
 
-    if (!targetUserId) {
+    if (!targetUserId || !newLike.targetIdentity.isVerified) {
       this.logger.debug(
-        'Target identity unresolved — skipping match resolution',
+        'Target identity unresolved or unverified — skipping match resolution',
         {
           ...ctx,
           step: 'identity_check',
+          hasTargetUserId: Boolean(targetUserId),
+          isTargetVerified: newLike.targetIdentity.isVerified,
         },
       );
       return null;
@@ -217,7 +219,7 @@ export class MatchResolverService extends BaseService {
     return this.prisma.like.findFirst({
       where: {
         senderUserId: userBId,
-        targetIdentity: { userId: userAId },
+        targetIdentity: { userId: userAId, isVerified: true },
         // Only PENDING reverse likes can form a match. VOIDED and WITHDRAWN
         // likes (e.g. from a dissolved match) must be explicitly re-initiated
         // by their sender back to PENDING before a new match can be established.
@@ -237,7 +239,7 @@ export class MatchResolverService extends BaseService {
         intent: true,
         status: true,
         label: true,
-        targetIdentity: { select: { userId: true } },
+        targetIdentity: { select: { userId: true, isVerified: true } },
       },
     });
   }
