@@ -292,5 +292,25 @@ describe('ResendEmailAdapter', () => {
         fromAddress: 'no-reply@breathaway.com',
       });
     });
+
+    it('applies payload.timeoutMs override when provided', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 200,
+        data: { id: 're_fast' },
+      });
+
+      await adapter.send({
+        to: 'user@example.com',
+        subject: 'Fast Test',
+        html: '<p>Test</p>',
+        timeoutMs: 2500,
+      });
+
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://api.resend.com/emails',
+        expect.anything(),
+        expect.objectContaining({ timeout: 2500 }),
+      );
+    });
   });
 });

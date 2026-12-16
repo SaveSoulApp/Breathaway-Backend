@@ -177,6 +177,11 @@ export const envValidationSchema = Joi.object({
   WEBPUSH_ICON_URL: Joi.string().uri().empty('').optional(),
   WEBPUSH_BADGE_URL: Joi.string().uri().empty('').optional(),
   EMAIL_LOGO_URL: Joi.string().uri().empty('').optional(),
+  STATUS_EMAIL_VERIFY_TIMEOUT_MS: Joi.number()
+    .integer()
+    .min(500)
+    .max(30000)
+    .optional(),
 
   // ============================================================================
   // 9. Observability, Logging & Cloud Pub/Sub
@@ -195,6 +200,7 @@ export const envValidationSchema = Joi.object({
   // ============================================================================
   GCP_PROJECT_ID: Joi.string().default('breathaway-development'),
   GCP_BUCKET_NAME: Joi.string().default('breathaway-documents'),
+  GCP_SECRET_CACHE_TTL_MS: Joi.number().integer().min(0).default(60000),
   GCP_OIDC_AUDIENCE: Joi.string().optional(),
   GCP_ADMIN_OIDC_AUDIENCE: Joi.string().optional(),
   GCP_ADMIN_IAM_ROLES: Joi.string().optional(),

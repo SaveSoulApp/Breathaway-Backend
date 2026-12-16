@@ -121,6 +121,9 @@ export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
             password: effectiveApiKey,
           },
           headers: form.getHeaders(),
+          ...(payload.timeoutMs !== undefined
+            ? { timeout: payload.timeoutMs }
+            : {}),
         },
       );
 

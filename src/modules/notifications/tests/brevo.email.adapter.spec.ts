@@ -256,5 +256,25 @@ describe('BrevoEmailAdapter', () => {
         fromAddress: 'no-reply@breathaway.com',
       });
     });
+
+    it('applies payload.timeoutMs override when provided', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 201,
+        data: { messageId: '<brevo-fast>' },
+      });
+
+      await adapter.send({
+        to: 'user@example.com',
+        subject: 'Fast Test',
+        html: '<p>Test</p>',
+        timeoutMs: 2500,
+      });
+
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://api.brevo.com/v3/smtp/email',
+        expect.anything(),
+        expect.objectContaining({ timeout: 2500 }),
+      );
+    });
   });
 });

@@ -298,6 +298,29 @@ describe('StatusService', () => {
         }),
       ).rejects.toThrow(InvalidPlaceholderPayloadException);
     });
+
+    it('redacts WhatsApp credential tokens and truncates verbose error messages', async () => {
+      // Arrange
+      mockSecretManager.getSecret.mockResolvedValue('liteapp_secret_xyz');
+      mockWhatsAppAdapter.send.mockRejectedValue(
+        new Error(
+          'Request failed with Bearer liteapp_secret_xyz and ' +
+            'Z'.repeat(600),
+        ),
+      );
+
+      // Act
+      const result = await service.verifyWhatsApp({
+        phoneNumber: '+919876543210',
+        templateId: NotificationType.WELCOME,
+      });
+
+      // Assert
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).not.toContain('liteapp_secret_xyz');
+      expect(result.errorMessage).toContain('[REDACTED]');
+      expect(result.errorMessage).toContain('... [TRUNCATED]');
+    });
   });
 
   describe('verifyEmail', () => {
@@ -353,6 +376,7 @@ describe('StatusService', () => {
           brevo: 'xkeysib_live_key',
           mailgun: 'mg_env_key',
         },
+        timeoutMs: 3000,
       });
       expect(result).toEqual({
         success: true,
@@ -557,6 +581,178 @@ describe('StatusService', () => {
             httpStatus: 403,
           },
         ],
+      });
+    });
+
+    it('coerces valid numeric and boolean strings in placeholders and rejects invalid strings', async () => {
+      // Arrange
+      mockSecretManager.getSecret.mockResolvedValue('re_live_secret');
+      mockEmailService.sendDirectWithDiagnostics.mockResolvedValue({
+        success: true,
+        providerUsed: 'resend',
+        attempts: [{ provider: 'resend', success: true }],
+      });
+
+      // Act
+      await service.verifyEmail({
+        email: 'ops@breathaway.app',
+        templateId: EmailType.EMAIL_VERIFICATION_OTP,
+        provider: EmailVerificationProvider.RESEND,
+        placeholders: {
+          name: '  Mohit  ',
+          otp: '123456',
+          expiresInMinutes: '15',
+        },
+      });
+
+      // Assert numeric string coerced to finite number
+      expect(mockEmailService.sendDirectWithDiagnostics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          templateData: {
+            name: 'Mohit',
+            otp: '123456',
+            expiresInMinutes: 15,
+          },
+          timeoutMs: 5000,
+        }),
+      );
+
+      // Boolean string coercion
+      await service.verifyEmail({
+        email: 'ops@breathaway.app',
+        templateId: EmailType.LIKE_SENT,
+        provider: EmailVerificationProvider.RESEND,
+        placeholders: {
+          targetMaskedValue: '+91 •••••3210',
+          notifyRecipientAnonymously: 'false',
+        },
+      });
+
+      expect(
+        mockEmailService.sendDirectWithDiagnostics,
+      ).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          templateData: {
+            targetMaskedValue: '+91 •••••3210',
+            notifyRecipientAnonymously: false,
+          },
+        }),
+      );
+
+      // Invalid numeric string rejected
+      await expect(
+        service.verifyEmail({
+          email: 'ops@breathaway.app',
+          templateId: EmailType.CREDIT_UPDATE,
+          placeholders: {
+            creditChange: 'Infinity',
+            creditBalance: '10',
+          },
+        }),
+      ).rejects.toThrow(InvalidPlaceholderPayloadException);
+    });
+
+    it('redacts resolved secrets, auth headers, and verbose payloads from diagnostic error messages', async () => {
+      // Arrange
+      mockSecretManager.getSecret.mockResolvedValue('re_super_secret_token_99');
+      mockEmailService.sendDirectWithDiagnostics.mockResolvedValue({
+        success: false,
+        attempts: [
+          {
+            provider: 'resend',
+            success: false,
+            error:
+              'Upstream failed with Bearer re_super_secret_token_99 and api_key=re_super_secret_token_99 for ops@breathaway.app ' +
+              'X'.repeat(600),
+            httpStatus: 401,
+          },
+        ],
+        errorMessage:
+          '[resend] Rejected key re_super_secret_token_99 with Basic dXNlcjpwYXNz ' +
+          'Y'.repeat(600),
+      });
+
+      // Act
+      const result = await service.verifyEmail({
+        email: 'ops@breathaway.app',
+        templateId: EmailType.WELCOME,
+        provider: EmailVerificationProvider.RESEND,
+      });
+
+      // Assert
+      expect(result.errorMessage).not.toContain('re_super_secret_token_99');
+      expect(result.errorMessage).not.toContain('dXNlcjpwYXNz');
+      expect(result.errorMessage).toContain('[REDACTED]');
+      expect(result.errorMessage).toContain('... [TRUNCATED]');
+      expect(result.attempts[0].error).not.toContain(
+        're_super_secret_token_99',
+      );
+      expect(result.attempts[0].error).not.toContain('ops@breathaway.app');
+      expect(result.attempts[0].error).toContain('[REDACTED]');
+      expect(result.attempts[0].error).toContain('... [TRUNCATED]');
+    });
+
+    it('forwards explicit timeoutMs override and handles partial Secret Manager fallback in failover', async () => {
+      // Arrange
+      mockSecretManager.getSecret.mockImplementation((name: GcpSecretName) => {
+        if (name === GcpSecretName.RESEND_API_KEY) {
+          return Promise.reject(new Error('Secret version missing'));
+        }
+        if (name === GcpSecretName.BREVO_API_KEY) {
+          return Promise.resolve('xkeysib_live_key');
+        }
+        return Promise.resolve(undefined);
+      });
+      mockConfigService.get.mockImplementation((key: string) => {
+        if (key === 'EMAIL_PROVIDERS') return 'resend,brevo';
+        if (key === 'RESEND_API_KEY') return 're_env_fallback';
+        return undefined;
+      });
+      mockEmailService.sendDirectWithDiagnostics.mockResolvedValue({
+        success: true,
+        providerUsed: 'brevo',
+        httpStatus: 201,
+        messageId: '<brevo-ok>',
+        attempts: [
+          {
+            provider: 'resend',
+            success: false,
+            error: 'Email delivery failed (HTTP 503): Service Unavailable',
+            httpStatus: 503,
+          },
+          {
+            provider: 'brevo',
+            success: true,
+            httpStatus: 201,
+            messageId: '<brevo-ok>',
+          },
+        ],
+      });
+
+      // Act
+      const result = await service.verifyEmail({
+        email: 'ops@breathaway.app',
+        templateId: EmailType.WELCOME,
+        timeoutMs: 1500,
+      });
+
+      // Assert
+      expect(mockEmailService.sendDirectWithDiagnostics).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timeoutMs: 1500,
+          apiKeyOverrides: {
+            resend: 're_env_fallback',
+            brevo: 'xkeysib_live_key',
+          },
+        }),
+      );
+      expect(result.credentialSource).toBe(CredentialSource.GCP_SECRET_MANAGER);
+      expect(result.providerUsed).toBe(EmailVerificationProvider.BREVO);
+      expect(result.attempts).toHaveLength(2);
+      expect(result.attempts[0]).toMatchObject({
+        provider: EmailVerificationProvider.RESEND,
+        success: false,
+        httpStatus: 503,
       });
     });
   });

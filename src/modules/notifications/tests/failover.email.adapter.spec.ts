@@ -325,5 +325,43 @@ describe('FailoverEmailAdapter', () => {
           '[resend] Email delivery failed (HTTP 403): You can only send testing emails to your own email address; [brevo] Email delivery failed (HTTP 401): Key not found; [mailgun] Mailgun down',
       });
     });
+
+    it('forwards timeoutMs to adapters and fails over when an adapter exceeds timeoutMs', async () => {
+      jest.useFakeTimers();
+      try {
+        mockResend.send.mockImplementationOnce(
+          () => new Promise(() => undefined),
+        );
+        mockBrevo.send.mockResolvedValueOnce({
+          httpStatus: 201,
+          messageId: '<brevo-after-timeout>',
+        });
+
+        const diagnosticsPromise = adapter.sendWithDiagnostics(samplePayload, {
+          timeoutMs: 1200,
+        });
+
+        await jest.advanceTimersByTimeAsync(1200);
+        const result = await diagnosticsPromise;
+
+        expect(mockResend.send).toHaveBeenCalledWith({
+          ...samplePayload,
+          timeoutMs: 1200,
+        });
+        expect(mockBrevo.send).toHaveBeenCalledWith({
+          ...samplePayload,
+          timeoutMs: 1200,
+        });
+        expect(result.success).toBe(true);
+        expect(result.providerUsed).toBe('brevo');
+        expect(result.attempts[0]).toMatchObject({
+          provider: 'resend',
+          success: false,
+        });
+        expect(result.attempts[0].error).toContain('timed out after 1200ms');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });

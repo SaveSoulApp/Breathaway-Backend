@@ -60,6 +60,8 @@ export interface SendDirectEmailDiagnosticsOptions extends SendDirectEmailOption
   provider?: EmailProviderName;
   /** Optional runtime API key overrides resolved from GCP Secret Manager */
   apiKeyOverrides?: Partial<Record<EmailProviderName, string>>;
+  /** Optional per-provider HTTP timeout override in milliseconds */
+  timeoutMs?: number;
 }
 
 export type SendDirectEmailDiagnosticsResult = EmailDeliveryDiagnostics;
@@ -289,7 +291,14 @@ export class EmailService extends BaseService implements OnModuleInit {
   async sendDirectWithDiagnostics(
     options: SendDirectEmailDiagnosticsOptions,
   ): Promise<SendDirectEmailDiagnosticsResult> {
-    const { to, emailType, templateData, provider, apiKeyOverrides } = options;
+    const {
+      to,
+      emailType,
+      templateData,
+      provider,
+      apiKeyOverrides,
+      timeoutMs,
+    } = options;
     const ctx = {
       emailType,
       recipientEmail: this.maskEmail(to),
@@ -322,6 +331,7 @@ export class EmailService extends BaseService implements OnModuleInit {
       const diagnostics = await this.emailAdapter.sendWithDiagnostics(payload, {
         provider,
         apiKeyOverrides,
+        timeoutMs,
       });
 
       this.logger.log('Diagnostic direct email sending completed', {
@@ -340,11 +350,11 @@ export class EmailService extends BaseService implements OnModuleInit {
       const fallbackKeyOverride = provider
         ? apiKeyOverrides?.[provider]
         : undefined;
-      const result: EmailSendResult | void = await this.emailAdapter.send(
-        fallbackKeyOverride
-          ? { ...payload, apiKeyOverride: fallbackKeyOverride }
-          : payload,
-      );
+      const result: EmailSendResult | void = await this.emailAdapter.send({
+        ...payload,
+        ...(fallbackKeyOverride ? { apiKeyOverride: fallbackKeyOverride } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      });
       const attempt: EmailProviderAttempt = {
         provider: fallbackProvider,
         success: true,

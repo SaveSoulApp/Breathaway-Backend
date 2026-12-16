@@ -130,5 +130,29 @@ describe('SendGridEmailAdapter', () => {
         expect.objectContaining({ error: 'SendGrid API quota exceeded' }),
       );
     });
+
+    it('rejects with timeout error when SendGrid.send exceeds payload.timeoutMs', async () => {
+      jest.useFakeTimers();
+      try {
+        (SendGrid.send as jest.Mock).mockImplementationOnce(
+          () => new Promise(() => undefined),
+        );
+
+        const sendPromise = adapter.send({
+          to: 'recipient@example.com',
+          subject: 'Hello',
+          html: '<p>Hello world</p>',
+          timeoutMs: 1000,
+        });
+
+        const assertion = expect(sendPromise).rejects.toThrow(
+          '[SendGrid] Email delivery timed out after 1000ms',
+        );
+        await jest.advanceTimersByTimeAsync(1000);
+        await assertion;
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });

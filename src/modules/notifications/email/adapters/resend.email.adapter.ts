@@ -95,7 +95,7 @@ export class ResendEmailAdapter extends BaseService implements IEmailAdapter {
             Authorization: `Bearer ${effectiveApiKey}`,
             'Content-Type': 'application/json',
           },
-          timeout: 10000,
+          timeout: payload.timeoutMs ?? 10000,
         },
       );
 

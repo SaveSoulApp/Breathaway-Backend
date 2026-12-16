@@ -20,6 +20,8 @@ export interface EmailPayload {
   fromName?: string;
   /** Optional per-call API key override (used by admin verification checks) */
   apiKeyOverride?: string;
+  /** Optional per-call HTTP timeout override in milliseconds */
+  timeoutMs?: number;
 }
 
 /**

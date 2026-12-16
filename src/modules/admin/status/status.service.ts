@@ -4,7 +4,7 @@ import { parsePhoneNumberWithError } from 'libphonenumber-js';
 
 import { GcpSecretName } from '@common/enums';
 import { DateUtil } from '@common/utils/date.utils';
-import { serializeError } from '@common/utils/error.utils';
+import { scrubPii, serializeError } from '@common/utils/error.utils';
 import { maskPhoneNumber } from '@common/utils/phone.utils';
 import { BaseService } from '@core/base';
 import { GcpSecretManagerService } from '@core/gcp-secret-manager/gcp-secret-manager.service';
@@ -26,7 +26,6 @@ import {
 } from '@modules/notifications/whatsapp/whatsapp-template.registry';
 
 import {
-  InvalidPlaceholderPayloadException,
   InvalidVerificationPhoneException,
   UnsupportedEmailTemplateException,
   UnsupportedWhatsAppTemplateException,
@@ -41,6 +40,16 @@ import {
   WhatsAppTemplateMetadataResponseDto,
 } from './dto';
 import { CredentialSource, EmailVerificationProvider } from './enums';
+import { validateAndNormalizePlaceholders } from './utils/template-placeholder.validator';
+
+const DEFAULT_FAILOVER_VERIFY_TIMEOUT_MS = 3000;
+const DEFAULT_TARGETED_VERIFY_TIMEOUT_MS = 5000;
+const MAX_DIAGNOSTIC_ERROR_LENGTH = 500;
+const BASIC_AUTH_REGEX = /\bBasic\s+[A-Za-z0-9+/=]{6,}/gi;
+const INLINE_API_KEY_REGEX =
+  /((?:x-api-key|api[-_]?key|authorization)\s*[:=]\s*['"]?)[A-Za-z0-9._+/=-]{6,}['"]?/gi;
+const PROVIDER_KEY_TOKEN_REGEX =
+  /\b(?:re|SG|xkeysib)-[A-Za-z0-9._-]{8,}|\bkey-[a-f0-9]{16,}/gi;
 
 interface EmailProviderSecretMapping {
   secretName?: GcpSecretName;
@@ -167,7 +176,7 @@ export class StatusService extends BaseService {
     const phoneDigits = this.normalizePhoneForWhatsApp(dto.phoneNumber);
     const maskedRecipient = maskPhoneNumber(phoneDigits);
 
-    const normalizedPlaceholders = this.validateAndNormalizePlaceholders(
+    const normalizedPlaceholders = validateAndNormalizePlaceholders(
       config.placeholders,
       dto.placeholders,
     );
@@ -218,7 +227,11 @@ export class StatusService extends BaseService {
           ? (err.errorCode ??
             (err.httpStatus !== undefined ? String(err.httpStatus) : undefined))
           : 'WHATSAPP_SEND_ERROR';
-      const errorMessage = err instanceof Error ? err.message : String(err);
+      const rawErrorMessage = err instanceof Error ? err.message : String(err);
+      const errorMessage = this.sanitizeDiagnosticErrorMessage(
+        rawErrorMessage,
+        [credential.value],
+      );
 
       this.logger.error('WhatsApp status verification failed', {
         ...ctx,
@@ -268,13 +281,15 @@ export class StatusService extends BaseService {
       throw new UnsupportedEmailTemplateException(String(dto.templateId));
     }
 
-    const normalizedPlaceholders = this.validateAndNormalizePlaceholders(
+    const normalizedPlaceholders = validateAndNormalizePlaceholders(
       config.placeholders,
       dto.placeholders,
     );
 
     const { apiKeyOverrides, credentialSource } =
       await this.resolveEmailCredentials(dto.provider, ctx);
+    const timeoutMs =
+      dto.timeoutMs ?? this.resolveVerificationEmailTimeoutMs(dto.provider);
 
     const diagnostics = await this.emailService.sendDirectWithDiagnostics({
       to: dto.email,
@@ -282,7 +297,10 @@ export class StatusService extends BaseService {
       templateData: normalizedPlaceholders,
       provider: dto.provider as EmailProviderName | undefined,
       apiKeyOverrides,
+      timeoutMs,
     });
+
+    const resolvedSecrets = Object.values(apiKeyOverrides);
 
     this.logger.log('Email status verification completed', {
       ...ctx,
@@ -313,7 +331,10 @@ export class StatusService extends BaseService {
       attempts: diagnostics.attempts.map((attempt) => ({
         provider: attempt.provider as EmailVerificationProvider,
         success: attempt.success,
-        error: attempt.error,
+        error: this.sanitizeDiagnosticErrorMessage(
+          attempt.error,
+          resolvedSecrets,
+        ),
         ...(attempt.fromAddress !== undefined
           ? { fromAddress: attempt.fromAddress }
           : {}),
@@ -324,7 +345,10 @@ export class StatusService extends BaseService {
           ? { messageId: attempt.messageId }
           : {}),
       })),
-      errorMessage: diagnostics.errorMessage,
+      errorMessage: this.sanitizeDiagnosticErrorMessage(
+        diagnostics.errorMessage,
+        resolvedSecrets,
+      ),
       checkedAt: DateUtil.now().toISOString(),
     };
   }
@@ -374,89 +398,58 @@ export class StatusService extends BaseService {
     }));
   }
 
+  private resolveVerificationEmailTimeoutMs(
+    provider?: EmailVerificationProvider,
+  ): number {
+    const configured = this.configService.get<number>(
+      'STATUS_EMAIL_VERIFY_TIMEOUT_MS',
+    );
+    if (
+      typeof configured === 'number' &&
+      Number.isFinite(configured) &&
+      configured >= 500
+    ) {
+      return configured;
+    }
+
+    return provider
+      ? DEFAULT_TARGETED_VERIFY_TIMEOUT_MS
+      : DEFAULT_FAILOVER_VERIFY_TIMEOUT_MS;
+  }
+
   /**
-   * Validates user-supplied placeholders against the template's registered schema:
-   * rejects unknown keys, enforces required fields, verifies primitive types,
-   * and applies registered default values when optional fields are omitted.
+   * Sanitizes upstream diagnostic error messages before serializing them to admin
+   * responses so resolved API keys, auth headers, PII, or verbose payloads never leak.
    */
-  private validateAndNormalizePlaceholders(
-    definitions: readonly TemplatePlaceholderDefinition[],
-    rawPlaceholders?: Record<string, unknown>,
-  ): Record<string, unknown> {
-    const input = rawPlaceholders ?? {};
-    const allowedKeys = new Set(definitions.map((d) => d.key));
+  private sanitizeDiagnosticErrorMessage(
+    rawMessage: string | undefined,
+    secrets: Array<string | undefined>,
+    maxLength = MAX_DIAGNOSTIC_ERROR_LENGTH,
+  ): string | undefined {
+    if (!rawMessage) {
+      return undefined;
+    }
 
-    for (const key of Object.keys(input)) {
-      if (!allowedKeys.has(key)) {
-        throw new InvalidPlaceholderPayloadException(
-          `Unknown placeholder key "${key}". Allowed keys: ${
-            allowedKeys.size > 0
-              ? Array.from(allowedKeys).join(', ')
-              : 'none (static template)'
-          }.`,
-        );
+    let sanitized = rawMessage;
+    for (const secret of secrets) {
+      const trimmed = secret?.trim();
+      if (trimmed && trimmed.length >= 4 && sanitized.includes(trimmed)) {
+        sanitized = sanitized.split(trimmed).join('[REDACTED]');
       }
     }
 
-    const normalized: Record<string, unknown> = {};
+    sanitized = sanitized
+      .replace(BASIC_AUTH_REGEX, 'Basic [REDACTED]')
+      .replace(INLINE_API_KEY_REGEX, '$1[REDACTED]')
+      .replace(PROVIDER_KEY_TOKEN_REGEX, '[REDACTED]');
 
-    for (const def of definitions) {
-      const rawValue = input[def.key];
+    sanitized = scrubPii(sanitized);
 
-      if (rawValue === undefined || rawValue === null) {
-        if (def.required) {
-          throw new InvalidPlaceholderPayloadException(
-            `Missing required placeholder "${def.key}".`,
-          );
-        }
-        if (def.defaultValue !== undefined) {
-          normalized[def.key] = def.defaultValue;
-        }
-        continue;
-      }
-
-      if (def.type === 'string') {
-        if (typeof rawValue !== 'string') {
-          throw new InvalidPlaceholderPayloadException(
-            `Placeholder "${def.key}" must be a string.`,
-          );
-        }
-        const trimmed = rawValue.trim();
-        if (trimmed.length === 0) {
-          if (def.required) {
-            throw new InvalidPlaceholderPayloadException(
-              `Required placeholder "${def.key}" cannot be empty.`,
-            );
-          }
-          if (def.defaultValue !== undefined) {
-            normalized[def.key] = def.defaultValue;
-          }
-          continue;
-        }
-        if (def.allowedValues && !def.allowedValues.includes(trimmed)) {
-          throw new InvalidPlaceholderPayloadException(
-            `Placeholder "${def.key}" must be one of: ${def.allowedValues.join(', ')}.`,
-          );
-        }
-        normalized[def.key] = trimmed;
-      } else if (def.type === 'number') {
-        if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) {
-          throw new InvalidPlaceholderPayloadException(
-            `Placeholder "${def.key}" must be a finite number.`,
-          );
-        }
-        normalized[def.key] = rawValue;
-      } else if (def.type === 'boolean') {
-        if (typeof rawValue !== 'boolean') {
-          throw new InvalidPlaceholderPayloadException(
-            `Placeholder "${def.key}" must be a boolean.`,
-          );
-        }
-        normalized[def.key] = rawValue;
-      }
+    if (sanitized.length > maxLength) {
+      return `${sanitized.slice(0, maxLength)}... [TRUNCATED]`;
     }
 
-    return normalized;
+    return sanitized;
   }
 
   /**

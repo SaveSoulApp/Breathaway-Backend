@@ -1,6 +1,14 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { IsEmail, IsEnum, IsObject, IsOptional } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import {
+  IsEmail,
+  IsEnum,
+  IsInt,
+  IsObject,
+  IsOptional,
+  Max,
+  Min,
+} from 'class-validator';
 
 import { EmailType } from '@modules/notifications/enums/email-type.enum';
 
@@ -48,4 +56,18 @@ export class VerifyEmailStatusRequestDto {
   @IsEnum(EmailVerificationProvider)
   @IsOptional()
   provider?: EmailVerificationProvider;
+
+  @ApiPropertyOptional({
+    description:
+      'Optional per-provider HTTP timeout override in milliseconds (500–30000). Defaults to 3000ms for failover chains or 5000ms for single-provider checks.',
+    example: 3000,
+    minimum: 500,
+    maximum: 30000,
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(500)
+  @Max(30000)
+  @IsOptional()
+  timeoutMs?: number;
 }

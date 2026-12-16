@@ -64,12 +64,17 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
     }
 
     try {
-      const [response] = await SendGrid.send({
+      const sendPromise = SendGrid.send({
         to: payload.to,
         from,
         subject: payload.subject,
         html: payload.html,
       });
+
+      const [response] = await this.awaitWithTimeout(
+        sendPromise,
+        payload.timeoutMs,
+      );
 
       this.logger.log(`[SendGrid] Email sent successfully to: ${payload.to}`);
 
@@ -88,6 +93,35 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
     } finally {
       if (overrideKey && this.apiKey) {
         SendGrid.setApiKey(this.apiKey);
+      }
+    }
+  }
+
+  private async awaitWithTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs?: number,
+  ): Promise<T> {
+    if (timeoutMs === undefined || timeoutMs <= 0) {
+      return promise;
+    }
+
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(
+                `[SendGrid] Email delivery timed out after ${timeoutMs}ms`,
+              ),
+            );
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
       }
     }
   }

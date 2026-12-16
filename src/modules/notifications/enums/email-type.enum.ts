@@ -1,3 +1,10 @@
+/**
+ * Supported transactional email templates.
+ *
+ * NOTE: Any addition or modification here MUST be coordinated with
+ * `EMAIL_TEMPLATE_MAP` (`src/modules/notifications/email/email-template.registry.ts`)
+ * and its placeholder metadata used by `StatusService`.
+ */
 export enum EmailType {
   WELCOME = 'WELCOME',
   LIKE_SENT = 'LIKE_SENT',

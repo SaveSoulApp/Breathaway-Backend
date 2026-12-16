@@ -6,11 +6,20 @@ import { safeCloseClient } from '@common/utils/cleanup.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 
+/** Default in-memory TTL for cached Secret Manager payloads (60 seconds). */
+const DEFAULT_SECRET_CACHE_TTL_MS = 60_000;
+
+interface CachedSecretEntry {
+  value: string;
+  expiresAt: number;
+}
+
 /**
  * Integrates with Google Cloud Secret Manager to store and manage sensitive infrastructure credentials.
  *
- * Utilizes the official `@google-cloud/secret-manager` client. Assumes the environment has
- * Application Default Credentials (ADC) configured with appropriate IAM roles (e.g., Secret Manager Admin).
+ * Utilizes the official `@google-cloud/secret-manager` client with bounded in-memory TTL caching
+ * and singleflight deduplication for concurrent reads to avoid GCP API rate limits and request latency.
+ * Assumes the environment has Application Default Credentials (ADC) configured with appropriate IAM roles.
  */
 @Injectable()
 export class GcpSecretManagerService
@@ -18,6 +27,9 @@ export class GcpSecretManagerService
   implements OnModuleDestroy
 {
   private readonly client = new SecretManagerServiceClient();
+  private readonly secretCache = new Map<string, CachedSecretEntry>();
+  private readonly inFlightSecrets = new Map<string, Promise<string>>();
+  private readonly cacheTtlMs: number;
   private cachedProjectId?: string;
 
   constructor(
@@ -25,10 +37,34 @@ export class GcpSecretManagerService
     @Optional() private readonly configService?: ConfigService,
   ) {
     super(logger);
+    const configuredTtl = this.configService?.get<number>(
+      'GCP_SECRET_CACHE_TTL_MS',
+    );
+    this.cacheTtlMs =
+      typeof configuredTtl === 'number' &&
+      Number.isFinite(configuredTtl) &&
+      configuredTtl >= 0
+        ? configuredTtl
+        : DEFAULT_SECRET_CACHE_TTL_MS;
   }
 
   async onModuleDestroy() {
+    this.clearCache();
     await safeCloseClient(this.client, this.logger, 'Secret Manager');
+  }
+
+  /**
+   * Clears cached secrets (all entries or a specific secret name).
+   */
+  clearCache(secretName?: string): void {
+    if (secretName) {
+      this.secretCache.delete(secretName);
+      this.inFlightSecrets.delete(secretName);
+      return;
+    }
+
+    this.secretCache.clear();
+    this.inFlightSecrets.clear();
   }
 
   /**
@@ -77,6 +113,15 @@ export class GcpSecretManagerService
         },
       });
 
+      if (this.cacheTtlMs > 0) {
+        this.secretCache.set(secretName, {
+          value,
+          expiresAt: Date.now() + this.cacheTtlMs,
+        });
+      } else {
+        this.secretCache.delete(secretName);
+      }
+
       this.logger.log(
         `Successfully updated secret '${secretName}' in GCP Secret Manager`,
         { ...ctx, step: 'upsert_success' },
@@ -93,11 +138,46 @@ export class GcpSecretManagerService
   /**
    * Retrieves the plaintext payload of the latest version of a secret from GCP Secret Manager.
    *
+   * Results are cached in memory for `GCP_SECRET_CACHE_TTL_MS` (default 60s) and concurrent
+   * in-flight fetches for the same secret are deduplicated via singleflight promises.
+   *
    * @param secretName - The short secret name (e.g. 'stripe-webhook-secret'), not the full resource path.
+   * @param options - Optional cache bypass flag for forced live reads.
    * @returns The UTF-8 string value of the secret payload.
    * @throws {Error} When the secret does not exist or payload is missing.
    */
-  async getSecret(secretName: string): Promise<string> {
+  async getSecret(
+    secretName: string,
+    options?: { bypassCache?: boolean },
+  ): Promise<string> {
+    if (!options?.bypassCache && this.cacheTtlMs > 0) {
+      const cached = this.secretCache.get(secretName);
+      if (cached) {
+        if (Date.now() < cached.expiresAt) {
+          this.logger.debug(
+            `Served secret '${secretName}' from in-memory cache`,
+            { secretName, step: 'get_secret_cache_hit' },
+          );
+          return cached.value;
+        }
+        this.secretCache.delete(secretName);
+      }
+    }
+
+    const existingFetch = this.inFlightSecrets.get(secretName);
+    if (existingFetch) {
+      return existingFetch;
+    }
+
+    const fetchPromise = this.fetchSecretVersion(secretName).finally(() => {
+      this.inFlightSecrets.delete(secretName);
+    });
+    this.inFlightSecrets.set(secretName, fetchPromise);
+
+    return fetchPromise;
+  }
+
+  private async fetchSecretVersion(secretName: string): Promise<string> {
     const ctx = { secretName };
     try {
       const projectId = await this.getProjectId();
@@ -110,6 +190,13 @@ export class GcpSecretManagerService
         throw new Error(
           `Secret '${secretName}' payload is empty or not readable`,
         );
+      }
+
+      if (this.cacheTtlMs > 0) {
+        this.secretCache.set(secretName, {
+          value: payload,
+          expiresAt: Date.now() + this.cacheTtlMs,
+        });
       }
 
       this.logger.debug(

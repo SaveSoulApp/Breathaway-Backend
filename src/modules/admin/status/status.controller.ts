@@ -15,6 +15,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 
 import { ApiStandardErrors } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
@@ -25,6 +26,10 @@ import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard'
 import { EmailType } from '@modules/notifications/enums/email-type.enum';
 import { NotificationType } from '@modules/notifications/enums/notification-type.enum';
 
+import {
+  STATUS_TEMPLATE_DISCOVERY_THROTTLE,
+  STATUS_VERIFY_THROTTLE,
+} from './constants';
 import {
   EmailTemplateMetadataResponseDto,
   VerifyEmailStatusRequestDto,
@@ -45,6 +50,7 @@ import { StatusService } from './status.service';
 @ApiTags('Admin - Status')
 @SkipClientIdentity()
 @ApiStandardErrors()
+@Throttle(STATUS_TEMPLATE_DISCOVERY_THROTTLE)
 @Controller({
   path: 'admin/status',
   version: ['1'],
@@ -116,6 +122,7 @@ export class StatusController extends BaseController {
    */
   @Post('whatsapp/verify')
   @HttpCode(HttpStatus.OK)
+  @Throttle(STATUS_VERIFY_THROTTLE)
   @ApiOperation({
     summary: 'Verify WhatsApp delivery with a live template send',
     description:
@@ -198,6 +205,7 @@ export class StatusController extends BaseController {
    */
   @Post('email/verify')
   @HttpCode(HttpStatus.OK)
+  @Throttle(STATUS_VERIFY_THROTTLE)
   @ApiOperation({
     summary: 'Verify Email delivery with a live template send',
     description:

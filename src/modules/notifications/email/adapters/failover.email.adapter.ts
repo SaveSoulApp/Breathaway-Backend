@@ -204,6 +204,7 @@ export class FailoverEmailAdapter extends BaseService implements IEmailAdapter {
     options?: {
       provider?: EmailProviderName;
       apiKeyOverrides?: Partial<Record<EmailProviderName, string>>;
+      timeoutMs?: number;
     },
   ): Promise<EmailDeliveryDiagnostics> {
     const targets: ReadonlyArray<{ name: string; adapter: IEmailAdapter }> =
@@ -229,13 +230,20 @@ export class FailoverEmailAdapter extends BaseService implements IEmailAdapter {
     for (const { name, adapter } of targets) {
       const providerName = name as EmailProviderName;
       const apiKeyOverride = options?.apiKeyOverrides?.[providerName];
-      const attemptPayload: EmailPayload = apiKeyOverride
-        ? { ...payload, apiKeyOverride }
-        : payload;
+      const attemptPayload: EmailPayload = {
+        ...payload,
+        ...(apiKeyOverride ? { apiKeyOverride } : {}),
+        ...(options?.timeoutMs !== undefined
+          ? { timeoutMs: options.timeoutMs }
+          : {}),
+      };
 
       try {
-        const result: EmailSendResult | void =
-          await adapter.send(attemptPayload);
+        const result: EmailSendResult | void = await this.executeWithTimeout(
+          adapter.send(attemptPayload),
+          providerName,
+          options?.timeoutMs,
+        );
         const attempt: EmailProviderAttempt = {
           provider: providerName,
           success: true,
@@ -294,5 +302,35 @@ export class FailoverEmailAdapter extends BaseService implements IEmailAdapter {
         .map((a) => `[${a.provider}] ${a.error ?? 'Unknown error'}`)
         .join('; '),
     };
+  }
+
+  private async executeWithTimeout<T>(
+    promise: Promise<T>,
+    provider: EmailProviderName,
+    timeoutMs?: number,
+  ): Promise<T> {
+    if (timeoutMs === undefined || timeoutMs <= 0) {
+      return promise;
+    }
+
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(
+                `Email delivery timed out after ${timeoutMs}ms for provider ${provider}`,
+              ),
+            );
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
   }
 }

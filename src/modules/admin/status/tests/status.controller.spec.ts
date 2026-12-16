@@ -1,6 +1,10 @@
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
+import {
+  THROTTLER_LIMIT,
+  THROTTLER_TTL,
+} from '@nestjs/throttler/dist/throttler.constants';
 import { ClsService } from 'nestjs-cls';
 
 import { SKIP_CLIENT_IDENTITY_META } from '@common/guards/client-identity.guard';
@@ -9,6 +13,10 @@ import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard'
 import { EmailType } from '@modules/notifications/enums/email-type.enum';
 import { NotificationType } from '@modules/notifications/enums/notification-type.enum';
 
+import {
+  STATUS_TEMPLATE_DISCOVERY_THROTTLE,
+  STATUS_VERIFY_THROTTLE,
+} from '../constants';
 import { CredentialSource, EmailVerificationProvider } from '../enums';
 import { StatusController } from '../status.controller';
 import { StatusService } from '../status.service';
@@ -156,5 +164,45 @@ describe('StatusController', () => {
       verifyResult,
     );
     expect(service.verifyEmail).toHaveBeenCalledWith(verifyPayload);
+  });
+
+  describe('Throttle Metadata Verification', () => {
+    it('applies discovery throttle limits at the controller class level', () => {
+      expect(
+        Reflect.getMetadata(THROTTLER_LIMIT + 'short', StatusController),
+      ).toBe(STATUS_TEMPLATE_DISCOVERY_THROTTLE.short.limit);
+      expect(
+        Reflect.getMetadata(THROTTLER_TTL + 'short', StatusController),
+      ).toBe(STATUS_TEMPLATE_DISCOVERY_THROTTLE.short.ttl);
+      expect(
+        Reflect.getMetadata(THROTTLER_LIMIT + 'long', StatusController),
+      ).toBe(STATUS_TEMPLATE_DISCOVERY_THROTTLE.long.limit);
+    });
+
+    it('applies strict STATUS_VERIFY_THROTTLE limits on verifyWhatsApp and verifyEmail', () => {
+      const verifyWhatsAppMethod = StatusController.prototype.verifyWhatsApp;
+      const verifyEmailMethod = StatusController.prototype.verifyEmail;
+
+      for (const method of [verifyWhatsAppMethod, verifyEmailMethod]) {
+        expect(Reflect.getMetadata(THROTTLER_LIMIT + 'short', method)).toBe(
+          STATUS_VERIFY_THROTTLE.short.limit,
+        );
+        expect(Reflect.getMetadata(THROTTLER_LIMIT + 'medium', method)).toBe(
+          STATUS_VERIFY_THROTTLE.medium.limit,
+        );
+        expect(Reflect.getMetadata(THROTTLER_LIMIT + 'long', method)).toBe(
+          STATUS_VERIFY_THROTTLE.long.limit,
+        );
+        expect(Reflect.getMetadata(THROTTLER_TTL + 'short', method)).toBe(
+          STATUS_VERIFY_THROTTLE.short.ttl,
+        );
+        expect(Reflect.getMetadata(THROTTLER_TTL + 'medium', method)).toBe(
+          STATUS_VERIFY_THROTTLE.medium.ttl,
+        );
+        expect(Reflect.getMetadata(THROTTLER_TTL + 'long', method)).toBe(
+          STATUS_VERIFY_THROTTLE.long.ttl,
+        );
+      }
+    });
   });
 });

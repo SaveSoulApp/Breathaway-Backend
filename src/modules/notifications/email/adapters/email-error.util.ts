@@ -1,4 +1,6 @@
-import { serializeError } from '@common/utils/error.utils';
+import { scrubPii, serializeError } from '@common/utils/error.utils';
+
+const MAX_EMAIL_ERROR_LENGTH = 500;
 
 /**
  * Structured error thrown by email transport adapters carrying upstream HTTP
@@ -43,11 +45,16 @@ export function buildEmailDeliveryError(
   } else {
     const fallback =
       serialized.message ||
-      (error instanceof Error ? error.message : String(error));
+      (error instanceof Error
+        ? scrubPii(error.message)
+        : scrubPii(String(error)));
     message = `Email delivery failed: ${fallback}`;
   }
 
-  return new EmailAdapterError(message, { httpStatus, fromAddress });
+  return new EmailAdapterError(truncateDiagnosticMessage(scrubPii(message)), {
+    httpStatus,
+    fromAddress,
+  });
 }
 
 /**
@@ -61,7 +68,7 @@ export function extractEmailErrorMetadata(error: unknown): {
 } {
   if (error instanceof EmailAdapterError) {
     return {
-      message: error.message,
+      message: truncateDiagnosticMessage(scrubPii(error.message)),
       ...(error.httpStatus !== undefined
         ? { httpStatus: error.httpStatus }
         : {}),
@@ -80,9 +87,41 @@ export function extractEmailErrorMetadata(error: unknown): {
     };
   }
 
+  // Handle @sendgrid/mail ResponseError shape (`response.statusCode` + `response.body`)
+  if (error && typeof error === 'object' && 'response' in error) {
+    const response = (error as { response?: unknown }).response;
+    if (response && typeof response === 'object') {
+      const sgResp = response as { statusCode?: unknown; body?: unknown };
+      if (typeof sgResp.statusCode === 'number') {
+        const bodyDetail = extractHttpErrorDetail(sgResp.body);
+        const rawMessage = bodyDetail
+          ? `Email delivery failed (HTTP ${sgResp.statusCode}): ${bodyDetail}`
+          : `Email delivery failed (HTTP ${sgResp.statusCode}): ${
+              serialized.message || 'Upstream HTTP error'
+            }`;
+        return {
+          message: truncateDiagnosticMessage(scrubPii(rawMessage)),
+          httpStatus: sgResp.statusCode,
+        };
+      }
+    }
+  }
+
+  const fallback =
+    serialized.message ||
+    (error instanceof Error
+      ? scrubPii(error.message)
+      : scrubPii(String(error)));
+
   return {
-    message: error instanceof Error ? error.message : String(error),
+    message: truncateDiagnosticMessage(fallback),
   };
+}
+
+function truncateDiagnosticMessage(message: string): string {
+  return message.length > MAX_EMAIL_ERROR_LENGTH
+    ? `${message.slice(0, MAX_EMAIL_ERROR_LENGTH)}... [TRUNCATED]`
+    : message;
 }
 
 function extractHttpErrorDetail(httpData: unknown): string | undefined {
