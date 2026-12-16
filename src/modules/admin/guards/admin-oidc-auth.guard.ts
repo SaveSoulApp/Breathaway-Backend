@@ -91,19 +91,35 @@ export class AdminOidcAuthGuard implements CanActivate {
     // Canonical Google Cloud SDK OAuth client ID used by `gcloud auth print-identity-token`
     const GCLOUD_CLI_CLIENT_ID = '32555940559.apps.googleusercontent.com';
 
-    const audienceConfig =
-      this.configService.get<string>('GCP_ADMIN_OIDC_AUDIENCE') ||
-      this.configService.get<string>('GCP_OIDC_AUDIENCE');
+    const disallowedUserAudiences = new Set([
+      ...this.parseAudiences(
+        this.configService.get<string>('GOOGLE_CLIENT_ID'),
+      ),
+      ...this.parseAudiences(
+        this.configService.get<string>('GOOGLE_OAUTH_CLIENT_ID'),
+      ),
+      ...this.parseAudiences(
+        this.configService.get<string>('FIREBASE_WEB_CLIENT_ID'),
+      ),
+    ]);
 
-    const configuredAudiences = audienceConfig
-      ? audienceConfig
-          .split(',')
-          .map((aud) => aud.trim())
-          .filter(Boolean)
-      : [];
+    const adminAudiences = this.parseAudiences(
+      this.configService.get<string>('GCP_ADMIN_OIDC_AUDIENCE'),
+      {
+        label: 'GCP_ADMIN_OIDC_AUDIENCE',
+        disallowedAudiences: disallowedUserAudiences,
+      },
+    );
+    const serviceAudiences = this.parseAudiences(
+      this.configService.get<string>('GCP_OIDC_AUDIENCE'),
+      {
+        label: 'GCP_OIDC_AUDIENCE',
+        disallowedAudiences: disallowedUserAudiences,
+      },
+    );
 
     const allowedAudiences = Array.from(
-      new Set([...configuredAudiences, GCLOUD_CLI_CLIENT_ID]),
+      new Set([...adminAudiences, ...serviceAudiences, GCLOUD_CLI_CLIENT_ID]),
     );
 
     let payload: TokenPayload | undefined;
@@ -186,6 +202,54 @@ export class AdminOidcAuthGuard implements CanActivate {
     });
 
     return true;
+  }
+
+  /**
+   * Splits a comma-separated OIDC audience configuration string into trimmed,
+   * non-empty values while filtering unreplaced `REPLACE_WITH_*` placeholders
+   * and any configured end-user OAuth client IDs.
+   */
+  private parseAudiences(
+    rawAudiences?: string,
+    options?: {
+      label?: string;
+      disallowedAudiences?: ReadonlySet<string>;
+    },
+  ): string[] {
+    if (!rawAudiences) {
+      return [];
+    }
+
+    const audiences: string[] = [];
+
+    for (const entry of rawAudiences.split(',')) {
+      const aud = entry.trim();
+      if (!aud) {
+        continue;
+      }
+
+      if (aud.includes('REPLACE_WITH_')) {
+        if (options?.label) {
+          this.logger.warn(
+            `Ignoring unreplaced OIDC audience placeholder in ${options.label}`,
+            { step: 'parse_audiences', configKey: options.label },
+          );
+        }
+        continue;
+      }
+
+      if (options?.disallowedAudiences?.has(aud)) {
+        this.logger.warn(
+          `Rejected end-user OAuth client ID from ${options.label ?? 'OIDC audience config'}`,
+          { step: 'parse_audiences', configKey: options.label },
+        );
+        continue;
+      }
+
+      audiences.push(aud);
+    }
+
+    return audiences;
   }
 
   /**

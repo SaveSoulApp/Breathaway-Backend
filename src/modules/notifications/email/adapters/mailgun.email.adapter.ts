@@ -7,7 +7,12 @@ import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { HttpClientService } from '@infrastructure/http';
 
-import { EmailPayload, IEmailAdapter } from './email-adapter.interface';
+import {
+  EmailPayload,
+  EmailSendResult,
+  IEmailAdapter,
+} from './email-adapter.interface';
+import { buildEmailDeliveryError } from './email-error.util';
 
 /** Default to the US Mailgun API endpoint; override via MAILGUN_HOST for EU. */
 const DEFAULT_MAILGUN_HOST = 'api.mailgun.net';
@@ -69,7 +74,7 @@ export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
    *
    * @param payload - Normalized recipient, sender override, subject, and HTML body.
    */
-  async send(payload: EmailPayload): Promise<void> {
+  async send(payload: EmailPayload): Promise<EmailSendResult> {
     if (!payload.to) {
       throw new Error(
         '[Mailgun] Cannot send email: recipient address is missing',
@@ -82,7 +87,27 @@ export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
       );
     }
 
-    const from = `${payload.fromName ?? this.fromName} <${payload.from ?? this.fromAddress}>`;
+    const effectiveApiKey = payload.apiKeyOverride?.trim() || this.apiKey;
+    if (!effectiveApiKey) {
+      throw new Error(
+        '[Mailgun] Cannot send email: MAILGUN_API_KEY is not configured',
+      );
+    }
+
+    if (!this.domain) {
+      throw new Error(
+        '[Mailgun] Cannot send email: MAILGUN_DOMAIN is not configured',
+      );
+    }
+
+    const senderEmail = payload.from ?? this.fromAddress;
+    if (!senderEmail) {
+      throw new Error(
+        '[Mailgun] Cannot send email: sender address is missing. Configure EMAIL_FROM_ADDRESS.',
+      );
+    }
+
+    const from = `${payload.fromName ?? this.fromName} <${senderEmail}>`;
 
     // Mailgun's /messages endpoint accepts multipart/form-data
     const form = new FormData();
@@ -92,30 +117,39 @@ export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
     form.append('html', payload.html);
 
     try {
-      await this.httpClient.post(`${this.apiBaseUrl}/messages`, form, {
-        auth: {
-          // Mailgun uses HTTP Basic Auth with literal string "api" as the username
-          username: 'api',
-          password: this.apiKey,
+      const response = await this.httpClient.post<{ id?: string }>(
+        `${this.apiBaseUrl}/messages`,
+        form,
+        {
+          auth: {
+            // Mailgun uses HTTP Basic Auth with literal string "api" as the username
+            username: 'api',
+            password: effectiveApiKey,
+          },
+          headers: form.getHeaders(),
+          ...(payload.timeoutMs !== undefined
+            ? { timeout: payload.timeoutMs }
+            : {}),
         },
-        headers: form.getHeaders(),
-      });
+      );
 
       this.logger.log('Email sent successfully', {
         provider: 'mailgun',
         step: 'complete',
       });
+
+      return {
+        messageId: response?.data?.id,
+        httpStatus: response?.status,
+        fromAddress: senderEmail,
+      };
     } catch (error) {
       this.logger.error('Email send failed', {
         provider: 'mailgun',
         step: 'send',
         err: serializeError(error),
       });
-      throw new Error(
-        `Email delivery failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+      throw buildEmailDeliveryError(error, senderEmail);
     }
   }
 }

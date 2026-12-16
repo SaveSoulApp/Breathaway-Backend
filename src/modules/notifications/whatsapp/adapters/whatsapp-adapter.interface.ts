@@ -25,6 +25,18 @@ export interface WhatsAppSendPayload {
    * Example: { variables: ["Priya"], buttonUrlVariable: "matches" }
    */
   params?: Record<string, unknown>;
+
+  /**
+   * Optional per-call API key override (used by admin verification endpoints
+   * to test live Secret Manager credentials without restarting the container).
+   */
+  apiKey?: string;
+
+  /**
+   * When true, skips inline HTTP 429 retry sleeps and fails fast with
+   * `WhatsAppSendError` (`retryKind: 'RATE_LIMIT'`). Used by interactive admin checks.
+   */
+  skipRateLimitRetries?: boolean;
 }
 
 /**

@@ -1,23 +1,22 @@
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
-import SendGrid from '@sendgrid/mail';
 import { mockDeep, MockProxy } from 'jest-mock-extended';
 import { ClsService } from 'nestjs-cls';
 
 import { LoggerService } from '@core/logger';
+import { HttpClientService } from '@infrastructure/http';
+import { EmailAdapterError } from '@modules/notifications/email/adapters/email-error.util';
 import { SendGridEmailAdapter } from '@modules/notifications/email/adapters/sendgrid.email.adapter';
-
-jest.mock('@sendgrid/mail', () => ({
-  setApiKey: jest.fn(),
-  send: jest.fn(),
-}));
 
 describe('SendGridEmailAdapter', () => {
   let adapter: SendGridEmailAdapter;
   let mockLogger: MockProxy<LoggerService>;
   let mockConfigService: MockProxy<ConfigService>;
   let contextualLogger: Record<string, jest.Mock>;
+  const mockHttpClient = {
+    post: jest.fn(),
+  };
 
   beforeEach(async () => {
     mockLogger = mockDeep<LoggerService>();
@@ -53,6 +52,7 @@ describe('SendGridEmailAdapter', () => {
         SendGridEmailAdapter,
         { provide: LoggerService, useValue: mockLogger },
         { provide: ConfigService, useValue: mockConfigService },
+        { provide: HttpClientService, useValue: mockHttpClient },
       ],
     }).compile();
 
@@ -64,11 +64,7 @@ describe('SendGridEmailAdapter', () => {
   });
 
   describe('initialization', () => {
-    it('should set SendGrid API key when configured', () => {
-      expect(SendGrid.setApiKey).toHaveBeenCalledWith('SG.test-api-key');
-    });
-
-    it('should log warning when SENDGRID_API_KEY is missing', async () => {
+    it('should log warnings when SENDGRID_API_KEY or EMAIL_FROM_ADDRESS is missing', async () => {
       mockConfigService.get.mockReturnValue(undefined);
 
       const module: TestingModule = await Test.createTestingModule({
@@ -78,6 +74,7 @@ describe('SendGridEmailAdapter', () => {
           SendGridEmailAdapter,
           { provide: LoggerService, useValue: mockLogger },
           { provide: ConfigService, useValue: mockConfigService },
+          { provide: HttpClientService, useValue: mockHttpClient },
         ],
       }).compile();
 
@@ -85,37 +82,145 @@ describe('SendGridEmailAdapter', () => {
 
       expect(contextualLogger.warn).toHaveBeenCalledWith(
         'SENDGRID_API_KEY is not configured — SendGrid adapter will fail at send time',
+        { step: 'init_config_warning' },
+      );
+      expect(contextualLogger.warn).toHaveBeenCalledWith(
+        'EMAIL_FROM_ADDRESS is not configured — SendGrid adapter will fail at send time',
+        { step: 'init_config_warning' },
       );
     });
   });
 
   describe('send', () => {
-    it('should send email successfully with SendGrid.send', async () => {
-      (SendGrid.send as jest.Mock).mockResolvedValueOnce([{}]);
+    it('should post email payload via HttpClientService with masked recipient logging', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 202,
+        headers: { 'x-message-id': 'sg_msg_123' },
+      });
 
-      await adapter.send({
+      const result = await adapter.send({
         to: 'recipient@example.com',
         subject: 'Hello',
         html: '<p>Hello world</p>',
       });
 
-      expect(SendGrid.send).toHaveBeenCalledWith({
-        to: 'recipient@example.com',
-        from: {
-          email: 'no-reply@breathaway.com',
-          name: 'BreathAway',
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://api.sendgrid.com/v3/mail/send',
+        {
+          personalizations: [{ to: [{ email: 'recipient@example.com' }] }],
+          from: {
+            email: 'no-reply@breathaway.com',
+            name: 'BreathAway',
+          },
+          subject: 'Hello',
+          content: [{ type: 'text/html', value: '<p>Hello world</p>' }],
         },
-        subject: 'Hello',
-        html: '<p>Hello world</p>',
+        {
+          headers: {
+            Authorization: 'Bearer SG.test-api-key',
+            'Content-Type': 'application/json',
+          },
+          timeout: 10000,
+        },
+      );
+      expect(result).toEqual({
+        messageId: 'sg_msg_123',
+        httpStatus: 202,
+        fromAddress: 'no-reply@breathaway.com',
       });
       expect(contextualLogger.log).toHaveBeenCalledWith(
-        '[SendGrid] Email sent successfully to: recipient@example.com',
+        'Email sent successfully',
+        {
+          provider: 'sendgrid',
+          recipient: 'r••••t@example.com',
+          step: 'complete',
+        },
       );
     });
 
-    it('should log error and rethrow when SendGrid.send fails', async () => {
-      const error = new Error('SendGrid API quota exceeded');
-      (SendGrid.send as jest.Mock).mockRejectedValueOnce(error);
+    it('should isolate apiKeyOverride and timeoutMs per request', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 202,
+        headers: {},
+      });
+
+      await adapter.send({
+        to: 'ops@breathaway.app',
+        subject: 'Verify',
+        html: '<p>Verify</p>',
+        apiKeyOverride: 'SG.live-override',
+        timeoutMs: 2500,
+      });
+
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://api.sendgrid.com/v3/mail/send',
+        expect.anything(),
+        {
+          headers: {
+            Authorization: 'Bearer SG.live-override',
+            'Content-Type': 'application/json',
+          },
+          timeout: 2500,
+        },
+      );
+    });
+
+    it('should throw when recipient, API key, or sender address is missing', async () => {
+      await expect(
+        adapter.send({
+          to: '',
+          subject: 'Test',
+          html: '<p>Test</p>',
+        }),
+      ).rejects.toThrow(
+        '[SendGrid] Cannot send email: recipient address is missing',
+      );
+
+      mockConfigService.get.mockReturnValue('');
+      const noSenderModule = await Test.createTestingModule({
+        providers: [
+          { provide: ClsService, useValue: { get: jest.fn() } },
+          { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+          SendGridEmailAdapter,
+          { provide: LoggerService, useValue: mockLogger },
+          { provide: ConfigService, useValue: mockConfigService },
+          { provide: HttpClientService, useValue: mockHttpClient },
+        ],
+      }).compile();
+      const noKeyAdapter =
+        noSenderModule.get<SendGridEmailAdapter>(SendGridEmailAdapter);
+
+      await expect(
+        noKeyAdapter.send({
+          to: 'user@example.com',
+          subject: 'Test',
+          html: '<p>Test</p>',
+        }),
+      ).rejects.toThrow(
+        '[SendGrid] Cannot send email: SENDGRID_API_KEY is not configured',
+      );
+
+      await expect(
+        noKeyAdapter.send({
+          to: 'user@example.com',
+          subject: 'Test',
+          html: '<p>Test</p>',
+          apiKeyOverride: 'SG.override',
+        }),
+      ).rejects.toThrow(
+        '[SendGrid] Cannot send email: sender address is missing. Configure EMAIL_FROM_ADDRESS.',
+      );
+    });
+
+    it('should log masked recipient, serialize error, and throw EmailAdapterError on HTTP failure', async () => {
+      mockHttpClient.post.mockRejectedValueOnce({
+        isAxiosError: true,
+        message: 'Request failed with status code 403',
+        response: {
+          status: 403,
+          data: { message: 'Sender identity not verified' },
+        },
+      });
 
       await expect(
         adapter.send({
@@ -123,11 +228,15 @@ describe('SendGridEmailAdapter', () => {
           subject: 'Hello',
           html: '<p>Hello world</p>',
         }),
-      ).rejects.toThrow(error);
+      ).rejects.toThrow(EmailAdapterError);
 
       expect(contextualLogger.error).toHaveBeenCalledWith(
-        '[SendGrid] Failed to send email to recipient@example.com:',
-        expect.objectContaining({ error: 'SendGrid API quota exceeded' }),
+        'Email send failed',
+        expect.objectContaining({
+          provider: 'sendgrid',
+          recipient: 'r••••t@example.com',
+          step: 'send',
+        }),
       );
     });
   });

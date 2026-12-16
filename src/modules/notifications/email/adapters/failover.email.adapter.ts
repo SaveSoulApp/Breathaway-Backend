@@ -6,10 +6,35 @@ import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 
 import { BrevoEmailAdapter } from './brevo.email.adapter';
-import { EmailPayload, IEmailAdapter } from './email-adapter.interface';
+import {
+  EmailPayload,
+  EmailProviderName,
+  EmailSendResult,
+  IEmailAdapter,
+} from './email-adapter.interface';
+import { extractEmailErrorMetadata } from './email-error.util';
 import { MailgunEmailAdapter } from './mailgun.email.adapter';
 import { ResendEmailAdapter } from './resend.email.adapter';
 import { SendGridEmailAdapter } from './sendgrid.email.adapter';
+
+export interface EmailProviderAttempt {
+  provider: EmailProviderName;
+  success: boolean;
+  error?: string;
+  fromAddress?: string;
+  httpStatus?: number;
+  messageId?: string;
+}
+
+export interface EmailDeliveryDiagnostics {
+  success: boolean;
+  providerUsed?: EmailProviderName;
+  fromAddress?: string;
+  httpStatus?: number;
+  messageId?: string;
+  attempts: EmailProviderAttempt[];
+  errorMessage?: string;
+}
 
 /**
  * Composite email adapter implementing dynamic priority failover across multiple email providers.
@@ -165,5 +190,147 @@ export class FailoverEmailAdapter extends BaseService implements IEmailAdapter {
         .map((f) => `[${f.provider}] ${f.error}`)
         .join('; ')}`,
     );
+  }
+
+  /**
+   * Dispatches an email with per-provider diagnostic reporting and optional
+   * single-provider targeting or runtime Secret Manager API key overrides.
+   *
+   * Used by admin verification endpoints; never throws on downstream provider
+   * errors so callers receive full attempt telemetry.
+   */
+  async sendWithDiagnostics(
+    payload: EmailPayload,
+    options?: {
+      provider?: EmailProviderName;
+      apiKeyOverrides?: Partial<Record<EmailProviderName, string>>;
+      timeoutMs?: number;
+    },
+  ): Promise<EmailDeliveryDiagnostics> {
+    const targets: ReadonlyArray<{ name: string; adapter: IEmailAdapter }> =
+      options?.provider
+        ? (() => {
+            const selected = this.adapterRegistry.get(options.provider);
+            return selected
+              ? [{ name: options.provider, adapter: selected }]
+              : [];
+          })()
+        : this.orderedAdapters;
+
+    if (targets.length === 0) {
+      return {
+        success: false,
+        attempts: [],
+        errorMessage: `Unsupported email provider: ${options?.provider ?? 'none'}`,
+      };
+    }
+
+    const attempts: EmailProviderAttempt[] = [];
+
+    for (const { name, adapter } of targets) {
+      const providerName = name as EmailProviderName;
+      const apiKeyOverride = options?.apiKeyOverrides?.[providerName];
+      const attemptPayload: EmailPayload = {
+        ...payload,
+        ...(apiKeyOverride ? { apiKeyOverride } : {}),
+        ...(options?.timeoutMs !== undefined
+          ? { timeoutMs: options.timeoutMs }
+          : {}),
+      };
+
+      try {
+        const result: EmailSendResult | void = await this.executeWithTimeout(
+          adapter.send(attemptPayload),
+          providerName,
+          options?.timeoutMs,
+        );
+        const attempt: EmailProviderAttempt = {
+          provider: providerName,
+          success: true,
+          ...(result?.fromAddress !== undefined
+            ? { fromAddress: result.fromAddress }
+            : {}),
+          ...(result?.httpStatus !== undefined
+            ? { httpStatus: result.httpStatus }
+            : {}),
+          ...(result?.messageId !== undefined
+            ? { messageId: result.messageId }
+            : {}),
+        };
+        attempts.push(attempt);
+        return {
+          success: true,
+          providerUsed: providerName,
+          ...(attempt.fromAddress !== undefined
+            ? { fromAddress: attempt.fromAddress }
+            : {}),
+          ...(attempt.httpStatus !== undefined
+            ? { httpStatus: attempt.httpStatus }
+            : {}),
+          ...(attempt.messageId !== undefined
+            ? { messageId: attempt.messageId }
+            : {}),
+          attempts,
+        };
+      } catch (error) {
+        const metadata = extractEmailErrorMetadata(error);
+        attempts.push({
+          provider: providerName,
+          success: false,
+          error: metadata.message,
+          ...(metadata.fromAddress !== undefined
+            ? { fromAddress: metadata.fromAddress }
+            : {}),
+          ...(metadata.httpStatus !== undefined
+            ? { httpStatus: metadata.httpStatus }
+            : {}),
+        });
+      }
+    }
+
+    const lastAttempt = attempts[attempts.length - 1];
+    return {
+      success: false,
+      ...(lastAttempt?.fromAddress !== undefined
+        ? { fromAddress: lastAttempt.fromAddress }
+        : {}),
+      ...(lastAttempt?.httpStatus !== undefined
+        ? { httpStatus: lastAttempt.httpStatus }
+        : {}),
+      attempts,
+      errorMessage: attempts
+        .map((a) => `[${a.provider}] ${a.error ?? 'Unknown error'}`)
+        .join('; '),
+    };
+  }
+
+  private async executeWithTimeout<T>(
+    promise: Promise<T>,
+    provider: EmailProviderName,
+    timeoutMs?: number,
+  ): Promise<T> {
+    if (timeoutMs === undefined || timeoutMs <= 0) {
+      return promise;
+    }
+
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(
+                `Email delivery timed out after ${timeoutMs}ms for provider ${provider}`,
+              ),
+            );
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
   }
 }

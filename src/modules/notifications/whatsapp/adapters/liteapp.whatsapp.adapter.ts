@@ -120,7 +120,8 @@ export class LiteAppWhatsAppAdapter
    * - All other errors: Logged loudly and thrown as `WhatsAppSendError` (`retryKind: 'PERMANENT'`).
    */
   async send(payload: WhatsAppSendPayload): Promise<WhatsAppSendResult> {
-    if (!this.apiKey) {
+    const effectiveApiKey = payload.apiKey?.trim() || this.apiKey;
+    if (!effectiveApiKey) {
       this.logger.error(
         'Cannot send WhatsApp message: LITEAPP_WHATSAPP_KEY is not configured',
         {
@@ -163,7 +164,7 @@ export class LiteAppWhatsAppAdapter
     };
 
     const headers = {
-      Authorization: `Bearer ${this.apiKey}`,
+      Authorization: `Bearer ${effectiveApiKey}`,
       'Content-Type': 'application/json',
     };
 
@@ -179,6 +180,18 @@ export class LiteAppWhatsAppAdapter
         this.httpClient.isAxiosError(error) &&
         error.response?.status === 429
       ) {
+        if (payload.skipRateLimitRetries) {
+          throw new WhatsAppSendError(
+            'LiteApp WhatsApp delivery failed: rate limited (429)',
+            {
+              retryKind: 'RATE_LIMIT',
+              httpStatus: 429,
+              errorCode: '429',
+              errorMessage: 'Rate limited (429)',
+            },
+          );
+        }
+
         return this.handleRateLimitRetries(
           endpoint,
           requestBody,

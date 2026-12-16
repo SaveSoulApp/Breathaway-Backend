@@ -192,6 +192,92 @@ describe('GcpSecretManagerService', () => {
 
       expect(mockGetProjectId).toHaveBeenCalledTimes(1);
     });
+
+    it('should return cached secret within TTL without invoking accessSecretVersion again', async () => {
+      mockGetProjectId.mockResolvedValue('test-project-123');
+      mockAccessSecretVersion.mockResolvedValue([
+        {
+          payload: {
+            data: Buffer.from('cached-secret-val', 'utf8'),
+          },
+        },
+      ]);
+
+      const first = await service.getSecret('cached-secret');
+      const second = await service.getSecret('cached-secret');
+
+      expect(first).toBe('cached-secret-val');
+      expect(second).toBe('cached-secret-val');
+      expect(mockAccessSecretVersion).toHaveBeenCalledTimes(1);
+    });
+
+    it('should deduplicate concurrent getSecret calls for the same secret (singleflight)', async () => {
+      mockGetProjectId.mockResolvedValue('test-project-123');
+      let resolveSecret!: (val: unknown) => void;
+      mockAccessSecretVersion.mockReturnValueOnce(
+        new Promise((res) => {
+          resolveSecret = res;
+        }),
+      );
+
+      const p1 = service.getSecret('concurrent-secret');
+      const p2 = service.getSecret('concurrent-secret');
+
+      resolveSecret([
+        {
+          payload: {
+            data: Buffer.from('singleflight-val', 'utf8'),
+          },
+        },
+      ]);
+
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1).toBe('singleflight-val');
+      expect(r2).toBe('singleflight-val');
+      expect(mockAccessSecretVersion).toHaveBeenCalledTimes(1);
+    });
+
+    it('should refresh cached secret after TTL expires', async () => {
+      mockGetProjectId.mockResolvedValue('test-project-123');
+      mockAccessSecretVersion
+        .mockResolvedValueOnce([
+          { payload: { data: Buffer.from('v1', 'utf8') } },
+        ])
+        .mockResolvedValueOnce([
+          { payload: { data: Buffer.from('v2', 'utf8') } },
+        ]);
+
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      expect(await service.getSecret('rotating-secret')).toBe('v1');
+
+      nowSpy.mockReturnValue(1_061_000);
+      expect(await service.getSecret('rotating-secret')).toBe('v2');
+      expect(mockAccessSecretVersion).toHaveBeenCalledTimes(2);
+      nowSpy.mockRestore();
+    });
+
+    it('should update cached secret when upsertSecret succeeds and bypass cache when requested', async () => {
+      mockGetProjectId.mockResolvedValue('test-project-123');
+      mockAccessSecretVersion
+        .mockResolvedValueOnce([
+          { payload: { data: Buffer.from('initial-val', 'utf8') } },
+        ])
+        .mockResolvedValueOnce([
+          { payload: { data: Buffer.from('live-val', 'utf8') } },
+        ]);
+      mockAddSecretVersion.mockResolvedValue([{}]);
+
+      expect(await service.getSecret('my-secret')).toBe('initial-val');
+
+      await service.upsertSecret('my-secret', 'updated-val');
+      expect(await service.getSecret('my-secret')).toBe('updated-val');
+      expect(mockAccessSecretVersion).toHaveBeenCalledTimes(1);
+
+      expect(await service.getSecret('my-secret', { bypassCache: true })).toBe(
+        'live-val',
+      );
+      expect(mockAccessSecretVersion).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('onModuleDestroy', () => {

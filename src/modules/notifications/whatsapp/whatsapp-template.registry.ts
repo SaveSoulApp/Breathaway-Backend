@@ -1,6 +1,7 @@
 import { IdentityType } from '@prisma/client';
 
 import { NotificationType } from '../enums/notification-type.enum';
+import type { TemplatePlaceholderDefinition } from '../interfaces/template-placeholder.interface';
 
 /**
  * LiteApp WhatsApp API Template Configuration & Contract
@@ -34,6 +35,10 @@ export interface WhatsAppTemplateConfig {
   template: string;
   /** The template language code (e.g., 'en') */
   language: string;
+  /** Human-readable summary of when this template is triggered */
+  description: string;
+  /** Structured metadata describing placeholders accepted by this template */
+  placeholders: readonly TemplatePlaceholderDefinition[];
   /**
    * Transforms raw domain notification data into LiteApp's expected payload format.
    * Returns an object that is spread directly into the LiteApp POST request body.
@@ -54,6 +59,20 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
   [NotificationType.NEW_MATCH]: {
     template: 'breathaway_new_match_v2',
     language: 'en',
+    description:
+      'Sent to both users when a mutual match occurs, with a dynamic CTA button URL.',
+    placeholders: [
+      {
+        key: 'buttonUrlVariable',
+        label: 'CTA Button URL Path',
+        type: 'string',
+        required: false,
+        description:
+          'Dynamic path suffix appended to https://www.breathaway.app/ for the CTA button.',
+        example: 'matches',
+        defaultValue: 'matches',
+      },
+    ],
     buildPayload: (data) => ({
       ...data,
       buttonUrlVariable:
@@ -71,6 +90,9 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
   [NotificationType.WELCOME]: {
     template: 'breathaway_new_user_login',
     language: 'en',
+    description:
+      'Static welcome message sent on a user first login (no dynamic placeholders).',
+    placeholders: [],
   },
 
   /**
@@ -80,6 +102,20 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
   [NotificationType.LIKE_SENT]: {
     template: 'breathaway_like_sent',
     language: 'en',
+    description:
+      'Sent to a user confirming their secret like was recorded, with a dynamic CTA button URL.',
+    placeholders: [
+      {
+        key: 'buttonUrlVariable',
+        label: 'CTA Button URL Path',
+        type: 'string',
+        required: false,
+        description:
+          'Dynamic path suffix appended to https://www.breathaway.app/ for the CTA button.',
+        example: 'alerts',
+        defaultValue: 'alerts',
+      },
+    ],
     buildPayload: (data) => ({
       ...(typeof data.buttonUrlVariable === 'string'
         ? { buttonUrlVariable: data.buttonUrlVariable }
@@ -95,6 +131,29 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
   [NotificationType.LIKE_RECEIVED]: {
     template: 'breathaway_someone_liked_you_v3',
     language: 'en',
+    description:
+      'Notifies a recipient that someone liked them on BreathAway without a masked sender clue.',
+    placeholders: [
+      {
+        key: 'name',
+        label: 'Recipient First Name',
+        type: 'string',
+        required: false,
+        description:
+          'Recipient first name injected into body {{1}} (falls back to "there" if omitted).',
+        example: 'Priya',
+        defaultValue: 'there',
+      },
+      {
+        key: 'buttonUrlVariable',
+        label: 'CTA Button URL Path',
+        type: 'string',
+        required: false,
+        description:
+          'Optional dynamic path suffix for the template URL button when applicable.',
+        example: 'alerts',
+      },
+    ],
     buildPayload: (data) => buildLikeReceivedPayload(data, false),
   },
 
@@ -111,6 +170,48 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
   [NotificationType.LIKE_RECEIVED_WITH_HINT]: {
     template: 'breathaway_someone_liked_you_hint_v1',
     language: 'en',
+    description:
+      'Notifies a recipient that someone liked them and includes a masked phone or Instagram clue.',
+    placeholders: [
+      {
+        key: 'name',
+        label: 'Recipient First Name',
+        type: 'string',
+        required: false,
+        description:
+          'Recipient first name injected into body {{1}} (falls back to "there" if omitted).',
+        example: 'Priya',
+        defaultValue: 'there',
+      },
+      {
+        key: 'maskedHint',
+        label: 'Masked Identity Hint',
+        type: 'string',
+        required: true,
+        description:
+          'Masked phone number or Instagram handle formatted into body {{2}}.',
+        example: '+91 •8•••4••1•',
+      },
+      {
+        key: 'hintIdentityType',
+        label: 'Hint Identity Type',
+        type: 'string',
+        required: false,
+        description:
+          'Determines clue phrasing (number vs. Instagram handle); auto-detected from @ prefix when omitted.',
+        example: 'PHONE',
+        allowedValues: ['PHONE', 'INSTAGRAM'],
+      },
+      {
+        key: 'buttonUrlVariable',
+        label: 'CTA Button URL Path',
+        type: 'string',
+        required: false,
+        description:
+          'Optional dynamic path suffix for the template URL button when applicable.',
+        example: 'alerts',
+      },
+    ],
     buildPayload: (data) => buildLikeReceivedPayload(data, true),
   },
 };

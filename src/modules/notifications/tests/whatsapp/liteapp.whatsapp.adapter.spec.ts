@@ -199,6 +199,36 @@ describe('LiteAppWhatsAppAdapter', () => {
       expect(mockHttpClient.post).toHaveBeenCalledTimes(2);
     });
 
+    it('should fail fast on HTTP 429 without sleeping when skipRateLimitRetries is true', async () => {
+      await setupModule({
+        LITEAPP_WHATSAPP_URL: 'https://dev.liteapp.store',
+        LITEAPP_WHATSAPP_KEY: 'test-secret-key',
+      });
+
+      mockHttpClient.post.mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 429,
+          headers: { 'retry-after': '8' },
+          data: { error: 'Too many requests' },
+        },
+      });
+
+      await expect(
+        adapter.send({
+          to: '919876543210',
+          template: 'breathaway_new_match',
+          skipRateLimitRetries: true,
+        }),
+      ).rejects.toMatchObject({
+        retryKind: 'RATE_LIMIT',
+        httpStatus: 429,
+        errorCode: '429',
+      });
+
+      expect(mockHttpClient.post).toHaveBeenCalledTimes(1);
+    });
+
     it('should retry once when receiving HTTP 429 with title-cased Retry-After header or header getter', async () => {
       await setupModule({
         LITEAPP_WHATSAPP_URL: 'https://dev.liteapp.store',
@@ -528,6 +558,54 @@ describe('LiteAppWhatsAppAdapter', () => {
         httpStatus: 404,
         errorCode: 'message_not_found',
       });
+    });
+  });
+
+  describe('per-call apiKey override', () => {
+    it('uses payload.apiKey override instead of startup ConfigService key when provided', async () => {
+      await setupModule({
+        LITEAPP_WHATSAPP_URL: 'https://www.liteapp.store',
+        LITEAPP_WHATSAPP_KEY: 'startup-key',
+      });
+
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 200,
+        data: {
+          success: true,
+          data: {
+            messageId: 'wamid.override',
+            status: 'accepted',
+            final: false,
+          },
+        },
+      });
+
+      const result = await adapter.send({
+        to: '919876543210',
+        template: 'breathaway_new_user_login',
+        language: 'en',
+        apiKey: 'live-secret-manager-key',
+      });
+
+      expect(result).toEqual({
+        messageId: 'wamid.override',
+        status: 'accepted',
+        final: false,
+      });
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://www.liteapp.store/api/routes/plugins/whatsapp/send',
+        {
+          to: '919876543210',
+          template: 'breathaway_new_user_login',
+          language: 'en',
+        },
+        expect.objectContaining({
+          headers: {
+            Authorization: 'Bearer live-secret-manager-key',
+            'Content-Type': 'application/json',
+          },
+        }),
+      );
     });
   });
 });

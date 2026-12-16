@@ -84,6 +84,7 @@ import { WhatsAppRetryEligibilityService } from './whatsapp/whatsapp-retry-eligi
     WhatsAppDeliveryRetryService,
     WhatsAppRetryEligibilityService,
     NotificationRecipientResolverService,
+    WHATSAPP_ADAPTER_TOKEN,
   ],
 })
 export class NotificationsModule {}

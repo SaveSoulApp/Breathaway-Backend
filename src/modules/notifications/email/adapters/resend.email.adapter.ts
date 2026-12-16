@@ -6,7 +6,12 @@ import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { HttpClientService } from '@infrastructure/http';
 
-import { EmailPayload, IEmailAdapter } from './email-adapter.interface';
+import {
+  EmailPayload,
+  EmailSendResult,
+  IEmailAdapter,
+} from './email-adapter.interface';
+import { buildEmailDeliveryError } from './email-error.util';
 
 /**
  * Resend email adapter for dispatching transactional emails via the Resend REST API.
@@ -52,8 +57,9 @@ export class ResendEmailAdapter extends BaseService implements IEmailAdapter {
    * @param payload - Validated recipient, subject, HTML content, and optional sender overrides.
    * @throws Error if RESEND_API_KEY, recipient, or sender address is missing, or if delivery fails.
    */
-  async send(payload: EmailPayload): Promise<void> {
-    if (!this.apiKey) {
+  async send(payload: EmailPayload): Promise<EmailSendResult> {
+    const effectiveApiKey = payload.apiKeyOverride?.trim() || this.apiKey;
+    if (!effectiveApiKey) {
       throw new Error(
         '[Resend] Cannot send email: RESEND_API_KEY is not configured',
       );
@@ -76,7 +82,7 @@ export class ResendEmailAdapter extends BaseService implements IEmailAdapter {
     const from = senderName ? `${senderName} <${senderEmail}>` : senderEmail;
 
     try {
-      await this.httpClient.post(
+      const response = await this.httpClient.post<{ id?: string }>(
         'https://api.resend.com/emails',
         {
           from,
@@ -86,10 +92,10 @@ export class ResendEmailAdapter extends BaseService implements IEmailAdapter {
         },
         {
           headers: {
-            Authorization: `Bearer ${this.apiKey}`,
+            Authorization: `Bearer ${effectiveApiKey}`,
             'Content-Type': 'application/json',
           },
-          timeout: 10000,
+          timeout: payload.timeoutMs ?? 10000,
         },
       );
 
@@ -97,17 +103,19 @@ export class ResendEmailAdapter extends BaseService implements IEmailAdapter {
         provider: 'resend',
         step: 'complete',
       });
+
+      return {
+        messageId: response?.data?.id,
+        httpStatus: response?.status,
+        fromAddress: senderEmail,
+      };
     } catch (error) {
       this.logger.error('Email send failed', {
         provider: 'resend',
         step: 'send',
         err: serializeError(error),
       });
-      throw new Error(
-        `Email delivery failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+      throw buildEmailDeliveryError(error, senderEmail);
     }
   }
 }

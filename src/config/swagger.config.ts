@@ -7,6 +7,7 @@ import * as express from 'express';
 import redoc from 'redoc-express';
 
 import { AdminModule } from '@modules/admin/admin.module';
+import { StatusModule } from '@modules/admin/status/status.module';
 import { AuthModule } from '@modules/auth/auth.module';
 import { BlocksModule } from '@modules/blocks/blocks.module';
 import { ChatsModule } from '@modules/chats/chats.module';
@@ -274,6 +275,7 @@ function adminApiDocumentation(app: INestApplication): void {
     NotificationsModule,
     ReportsModule,
     SocialIdentitiesModule,
+    StatusModule,
     TransactionsModule,
   ];
   const adminConfig = new DocumentBuilder()

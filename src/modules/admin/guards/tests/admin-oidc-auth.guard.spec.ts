@@ -147,6 +147,122 @@ describe('AdminOidcAuthGuard', () => {
         UnauthorizedException,
       );
     });
+
+    it('should merge GCP_ADMIN_OIDC_AUDIENCE, GCP_OIDC_AUDIENCE, and gcloud CLI client ID', async () => {
+      // Arrange
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'GCP_ADMIN_OIDC_AUDIENCE') {
+          return 'web-client-id.apps.googleusercontent.com, https://api.breathaway.com';
+        }
+        if (key === 'GCP_OIDC_AUDIENCE') {
+          return 'https://api.breathaway.com, https://maint.breathaway.com';
+        }
+        if (key === 'GCP_PROJECT_ID') return 'test-gcp-project';
+        return undefined;
+      });
+
+      const verifySpy = jest
+        .spyOn(guard['oAuth2Client'] as any, 'verifyIdToken')
+        .mockResolvedValue({
+          getPayload: () =>
+            ({
+              iss: 'https://accounts.google.com',
+              email: defaultUserEmail,
+              email_verified: true,
+              sub: defaultUserSub,
+            }) as any,
+        } as any);
+
+      jest.spyOn(guard['googleAuth'], 'getClient').mockResolvedValue({
+        request: jest.fn().mockResolvedValue({
+          data: {
+            bindings: [
+              { role: 'roles/owner', members: [`user:${defaultUserEmail}`] },
+            ],
+          },
+        }),
+      } as any);
+
+      const context = createMockExecutionContext({
+        headers: { authorization: 'Bearer valid.google.token' },
+        originalUrl: '/api/v1/admin/status/email/templates',
+        method: 'GET',
+      });
+
+      // Act
+      const result = await guard.canActivate(context);
+
+      // Assert
+      expect(result).toBe(true);
+      expect(verifySpy).toHaveBeenCalledWith({
+        idToken: 'valid.google.token',
+        audience: [
+          'web-client-id.apps.googleusercontent.com',
+          'https://api.breathaway.com',
+          'https://maint.breathaway.com',
+          '32555940559.apps.googleusercontent.com',
+        ],
+      });
+    });
+
+    it('should ignore REPLACE_WITH_* placeholders and exclude end-user OAuth client IDs', async () => {
+      // Arrange
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'GCP_ADMIN_OIDC_AUDIENCE') {
+          return 'REPLACE_WITH_PROD_WEB_OAUTH_CLIENT_ID.apps.googleusercontent.com, user-app-client.apps.googleusercontent.com, admin-portal.apps.googleusercontent.com';
+        }
+        if (key === 'GCP_OIDC_AUDIENCE') {
+          return 'https://api.breathaway.com';
+        }
+        if (key === 'GOOGLE_CLIENT_ID') {
+          return 'user-app-client.apps.googleusercontent.com';
+        }
+        if (key === 'GCP_PROJECT_ID') return 'test-gcp-project';
+        return undefined;
+      });
+
+      const verifySpy = jest
+        .spyOn(guard['oAuth2Client'] as any, 'verifyIdToken')
+        .mockResolvedValue({
+          getPayload: () =>
+            ({
+              iss: 'https://accounts.google.com',
+              email: defaultUserEmail,
+              email_verified: true,
+              sub: defaultUserSub,
+            }) as any,
+        } as any);
+
+      jest.spyOn(guard['googleAuth'], 'getClient').mockResolvedValue({
+        request: jest.fn().mockResolvedValue({
+          data: {
+            bindings: [
+              { role: 'roles/owner', members: [`user:${defaultUserEmail}`] },
+            ],
+          },
+        }),
+      } as any);
+
+      const context = createMockExecutionContext({
+        headers: { authorization: 'Bearer valid.google.token' },
+        originalUrl: '/api/v1/admin/status/email/templates',
+        method: 'GET',
+      });
+
+      // Act
+      const result = await guard.canActivate(context);
+
+      // Assert
+      expect(result).toBe(true);
+      expect(verifySpy).toHaveBeenCalledWith({
+        idToken: 'valid.google.token',
+        audience: [
+          'admin-portal.apps.googleusercontent.com',
+          'https://api.breathaway.com',
+          '32555940559.apps.googleusercontent.com',
+        ],
+      });
+    });
   });
 
   describe('Authorization checks', () => {

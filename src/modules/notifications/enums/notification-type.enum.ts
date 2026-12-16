@@ -3,6 +3,10 @@
  *
  * Stored as varchar strings in PostgreSQL to allow new notification types
  * to be added in code without requiring database schema DDL migrations.
+ *
+ * NOTE: WhatsApp-enabled types must stay coordinated with `WHATSAPP_TEMPLATE_MAP`
+ * (`src/modules/notifications/whatsapp/whatsapp-template.registry.ts`) and its
+ * placeholder schemas exposed by `StatusService`.
  */
 export enum NotificationType {
   WELCOME = 'WELCOME',

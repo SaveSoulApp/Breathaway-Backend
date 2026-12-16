@@ -385,7 +385,9 @@ describe('EmailService', () => {
       expect(call.to).toBe('target@example.com');
       expect(call.subject).toBe('Your BreathAway verification code is here 🔒');
       expect(call.html).toContain('Charlie');
-      expect(call.html).toContain('breathaway-wordmark.png');
+      expect(call.html).toContain(
+        'https://jxnkxtuewseugvgmikes.supabase.co/storage/v1/object/public/public-assets/logo/breathaway-wordmark.png',
+      );
     });
 
     it('should gracefully abort when recipient address is empty', async () => {
@@ -789,6 +791,77 @@ describe('EmailService', () => {
       // Assert
       const Handlebars = require('handlebars');
       expect(Handlebars.partials['header']).toBeDefined();
+    });
+  });
+
+  describe('sendDirectWithDiagnostics', () => {
+    it('returns success diagnostics when adapter succeeds', async () => {
+      mockAdapter.send.mockResolvedValue(undefined);
+
+      const result = await service.sendDirectWithDiagnostics({
+        to: 'target@example.com',
+        emailType: EmailType.WELCOME,
+        templateData: { name: 'Charlie' },
+        provider: 'resend',
+        apiKeyOverrides: { resend: 're_live_override' },
+      });
+
+      expect(result).toEqual({
+        success: true,
+        providerUsed: 'resend',
+        attempts: [{ provider: 'resend', success: true }],
+      });
+      expect(mockAdapter.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'target@example.com',
+          apiKeyOverride: 're_live_override',
+        }),
+      );
+    });
+
+    it('returns failure diagnostics instead of throwing when adapter rejects', async () => {
+      mockAdapter.send.mockRejectedValue(new Error('Resend 401'));
+
+      const result = await service.sendDirectWithDiagnostics({
+        to: 'target@example.com',
+        emailType: EmailType.WELCOME,
+        templateData: {},
+        provider: 'resend',
+      });
+
+      expect(result).toEqual({
+        success: false,
+        attempts: [{ provider: 'resend', success: false, error: 'Resend 401' }],
+        errorMessage: 'Resend 401',
+      });
+    });
+
+    it('sets providerUsed to fallbackProvider when provider option is omitted on non-failover adapter', async () => {
+      mockAdapter.send.mockResolvedValue({
+        httpStatus: 200,
+        messageId: 'msg-fallback-1',
+      });
+
+      const result = await service.sendDirectWithDiagnostics({
+        to: 'target@example.com',
+        emailType: EmailType.WELCOME,
+        templateData: { name: 'Charlie' },
+      });
+
+      expect(result).toEqual({
+        success: true,
+        providerUsed: 'resend',
+        httpStatus: 200,
+        messageId: 'msg-fallback-1',
+        attempts: [
+          {
+            provider: 'resend',
+            success: true,
+            httpStatus: 200,
+            messageId: 'msg-fallback-1',
+          },
+        ],
+      });
     });
   });
 });
