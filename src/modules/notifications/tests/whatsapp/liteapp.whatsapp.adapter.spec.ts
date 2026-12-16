@@ -199,6 +199,36 @@ describe('LiteAppWhatsAppAdapter', () => {
       expect(mockHttpClient.post).toHaveBeenCalledTimes(2);
     });
 
+    it('should fail fast on HTTP 429 without sleeping when skipRateLimitRetries is true', async () => {
+      await setupModule({
+        LITEAPP_WHATSAPP_URL: 'https://dev.liteapp.store',
+        LITEAPP_WHATSAPP_KEY: 'test-secret-key',
+      });
+
+      mockHttpClient.post.mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 429,
+          headers: { 'retry-after': '8' },
+          data: { error: 'Too many requests' },
+        },
+      });
+
+      await expect(
+        adapter.send({
+          to: '919876543210',
+          template: 'breathaway_new_match',
+          skipRateLimitRetries: true,
+        }),
+      ).rejects.toMatchObject({
+        retryKind: 'RATE_LIMIT',
+        httpStatus: 429,
+        errorCode: '429',
+      });
+
+      expect(mockHttpClient.post).toHaveBeenCalledTimes(1);
+    });
+
     it('should retry once when receiving HTTP 429 with title-cased Retry-After header or header getter', async () => {
       await setupModule({
         LITEAPP_WHATSAPP_URL: 'https://dev.liteapp.store',

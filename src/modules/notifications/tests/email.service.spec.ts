@@ -835,5 +835,33 @@ describe('EmailService', () => {
         errorMessage: 'Resend 401',
       });
     });
+
+    it('sets providerUsed to fallbackProvider when provider option is omitted on non-failover adapter', async () => {
+      mockAdapter.send.mockResolvedValue({
+        httpStatus: 200,
+        messageId: 'msg-fallback-1',
+      });
+
+      const result = await service.sendDirectWithDiagnostics({
+        to: 'target@example.com',
+        emailType: EmailType.WELCOME,
+        templateData: { name: 'Charlie' },
+      });
+
+      expect(result).toEqual({
+        success: true,
+        providerUsed: 'resend',
+        httpStatus: 200,
+        messageId: 'msg-fallback-1',
+        attempts: [
+          {
+            provider: 'resend',
+            success: true,
+            httpStatus: 200,
+            messageId: 'msg-fallback-1',
+          },
+        ],
+      });
+    });
   });
 });

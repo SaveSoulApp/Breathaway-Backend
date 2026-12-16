@@ -191,6 +191,7 @@ describe('StatusService', () => {
           ],
         },
         apiKey: 'live-liteapp-secret',
+        skipRateLimitRetries: true,
       });
       expect(result).toEqual({
         success: true,
@@ -320,6 +321,29 @@ describe('StatusService', () => {
       expect(result.errorMessage).not.toContain('liteapp_secret_xyz');
       expect(result.errorMessage).toContain('[REDACTED]');
       expect(result.errorMessage).toContain('... [TRUNCATED]');
+    });
+
+    it('bypasses Secret Manager cache when refreshCredentials is true', async () => {
+      // Arrange
+      mockSecretManager.getSecret.mockResolvedValue('rotated-wa-secret');
+      mockWhatsAppAdapter.send.mockResolvedValue({
+        messageId: 'wamid.rotated',
+        status: 'accepted',
+        final: false,
+      });
+
+      // Act
+      await service.verifyWhatsApp({
+        phoneNumber: '+919876543210',
+        templateId: NotificationType.WELCOME,
+        refreshCredentials: true,
+      });
+
+      // Assert
+      expect(mockSecretManager.getSecret).toHaveBeenCalledWith(
+        GcpSecretName.LITEAPP_WHATSAPP_KEY,
+        { bypassCache: true },
+      );
     });
   });
 
@@ -754,6 +778,30 @@ describe('StatusService', () => {
         success: false,
         httpStatus: 503,
       });
+    });
+
+    it('bypasses Secret Manager cache when refreshCredentials is true on verifyEmail', async () => {
+      // Arrange
+      mockSecretManager.getSecret.mockResolvedValue('re_rotated_key');
+      mockEmailService.sendDirectWithDiagnostics.mockResolvedValue({
+        success: true,
+        providerUsed: 'resend',
+        attempts: [{ provider: 'resend', success: true }],
+      });
+
+      // Act
+      await service.verifyEmail({
+        email: 'ops@breathaway.app',
+        templateId: EmailType.WELCOME,
+        provider: EmailVerificationProvider.RESEND,
+        refreshCredentials: true,
+      });
+
+      // Assert
+      expect(mockSecretManager.getSecret).toHaveBeenCalledWith(
+        GcpSecretName.RESEND_API_KEY,
+        { bypassCache: true },
+      );
     });
   });
 });

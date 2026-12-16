@@ -101,6 +101,12 @@ export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
     }
 
     const senderEmail = payload.from ?? this.fromAddress;
+    if (!senderEmail) {
+      throw new Error(
+        '[Mailgun] Cannot send email: sender address is missing. Configure EMAIL_FROM_ADDRESS.',
+      );
+    }
+
     const from = `${payload.fromName ?? this.fromName} <${senderEmail}>`;
 
     // Mailgun's /messages endpoint accepts multipart/form-data

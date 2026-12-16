@@ -17,6 +17,7 @@ import { InvalidPlaceholderPayloadException } from '../application/exceptions';
 
 type PlaceholderSchemaConstructor = new () => Record<string, unknown>;
 
+// Keyed by static registry `placeholders` array references (EMAIL_TEMPLATE_MAP / WHATSAPP_TEMPLATE_MAP)
 const schemaCache = new WeakMap<
   readonly TemplatePlaceholderDefinition[],
   PlaceholderSchemaConstructor

@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsEmail,
   IsEnum,
   IsInt,
@@ -70,4 +71,13 @@ export class VerifyEmailStatusRequestDto {
   @Max(30000)
   @IsOptional()
   timeoutMs?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'When true, bypasses the in-memory Secret Manager cache to force a live read of newly rotated credentials.',
+    example: false,
+  })
+  @IsBoolean()
+  @IsOptional()
+  refreshCredentials?: boolean;
 }

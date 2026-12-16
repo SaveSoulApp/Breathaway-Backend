@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
+  IsBoolean,
   IsEnum,
   IsNotEmpty,
   IsObject,
@@ -45,4 +46,13 @@ export class VerifyWhatsAppStatusRequestDto {
   @IsObject()
   @IsOptional()
   placeholders?: Record<string, unknown>;
+
+  @ApiPropertyOptional({
+    description:
+      'When true, bypasses the in-memory Secret Manager cache to force a live read of newly rotated credentials.',
+    example: false,
+  })
+  @IsBoolean()
+  @IsOptional()
+  refreshCredentials?: boolean;
 }

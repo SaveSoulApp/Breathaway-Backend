@@ -5,6 +5,7 @@ import { Inject, Injectable, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as Handlebars from 'handlebars';
 
+import { maskEmail } from '@common/utils/email.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
@@ -241,7 +242,7 @@ export class EmailService extends BaseService implements OnModuleInit {
    */
   async sendDirect(options: SendDirectEmailOptions): Promise<void> {
     const { to, emailType, templateData } = options;
-    const ctx = { emailType, recipientEmail: this.maskEmail(to) };
+    const ctx = { emailType, recipientEmail: maskEmail(to) };
 
     this.logger.log('Direct email sending started', { ...ctx, step: 'init' });
 
@@ -301,7 +302,7 @@ export class EmailService extends BaseService implements OnModuleInit {
     } = options;
     const ctx = {
       emailType,
-      recipientEmail: this.maskEmail(to),
+      recipientEmail: maskEmail(to),
       provider: provider ?? 'failover',
     };
 
@@ -370,7 +371,7 @@ export class EmailService extends BaseService implements OnModuleInit {
       };
       return {
         success: true,
-        providerUsed: provider,
+        providerUsed: fallbackProvider,
         ...(attempt.fromAddress !== undefined
           ? { fromAddress: attempt.fromAddress }
           : {}),
@@ -412,13 +413,6 @@ export class EmailService extends BaseService implements OnModuleInit {
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
-
-  private maskEmail(email: string): string {
-    const [name, domain] = email.split('@');
-    if (!domain) return '••••';
-    const maskedName = name.charAt(0) + '••••' + name.charAt(name.length - 1);
-    return `${maskedName}@${domain}`;
-  }
 
   private async renderAndSend(
     to: string,

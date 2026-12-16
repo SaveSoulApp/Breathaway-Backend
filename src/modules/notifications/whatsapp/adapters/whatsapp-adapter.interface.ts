@@ -31,6 +31,12 @@ export interface WhatsAppSendPayload {
    * to test live Secret Manager credentials without restarting the container).
    */
   apiKey?: string;
+
+  /**
+   * When true, skips inline HTTP 429 retry sleeps and fails fast with
+   * `WhatsAppSendError` (`retryKind: 'RATE_LIMIT'`). Used by interactive admin checks.
+   */
+  skipRateLimitRetries?: boolean;
 }
 
 /**

@@ -1,16 +1,24 @@
-import { BaseService } from '@core/base';
-import { LoggerService } from '@core/logger';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import SendGrid from '@sendgrid/mail';
+
+import { maskEmail } from '@common/utils/email.utils';
+import { serializeError } from '@common/utils/error.utils';
+import { BaseService } from '@core/base';
+import { LoggerService } from '@core/logger';
+import { HttpClientService } from '@infrastructure/http';
+
 import {
   EmailPayload,
   EmailSendResult,
   IEmailAdapter,
 } from './email-adapter.interface';
+import { buildEmailDeliveryError } from './email-error.util';
+
+const SENDGRID_MAIL_SEND_URL = 'https://api.sendgrid.com/v3/mail/send';
 
 /**
- * SendGrid `@sendgrid/mail` SDK adapter used inside the cascading email failover chain.
+ * SendGrid HTTP REST email adapter (`POST /v3/mail/send`) routed through `HttpClientService`
+ * for per-request API key isolation, bounded timeouts, and Cloud Trace header propagation.
  */
 @Injectable()
 export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
@@ -21,6 +29,7 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
   constructor(
     loggerService: LoggerService,
     private readonly configService: ConfigService,
+    private readonly httpClient: HttpClientService,
   ) {
     super(loggerService);
 
@@ -28,101 +37,92 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
     if (!this.apiKey) {
       this.logger.warn(
         'SENDGRID_API_KEY is not configured — SendGrid adapter will fail at send time',
+        { step: 'init_config_warning' },
       );
-    } else {
-      SendGrid.setApiKey(this.apiKey);
     }
 
     this.fromAddress =
       this.configService.get<string>('EMAIL_FROM_ADDRESS') ?? '';
+    if (!this.fromAddress) {
+      this.logger.warn(
+        'EMAIL_FROM_ADDRESS is not configured — SendGrid adapter will fail at send time',
+        { step: 'init_config_warning' },
+      );
+    }
+
     this.fromName =
       this.configService.get<string>('EMAIL_FROM_NAME') ?? 'BreathAway';
   }
 
   /**
-   * Sends a rendered HTML email through the configured SendGrid API client.
+   * Sends a rendered HTML email through SendGrid's v3 Mail Send REST API.
    *
    * @param payload - Normalized recipient, sender override, subject, and HTML body.
    */
   async send(payload: EmailPayload): Promise<EmailSendResult> {
-    const overrideKey = payload.apiKeyOverride?.trim();
-    const effectiveApiKey = overrideKey || this.apiKey;
+    const effectiveApiKey = payload.apiKeyOverride?.trim() || this.apiKey;
     if (!effectiveApiKey) {
       throw new Error(
         '[SendGrid] Cannot send email: SENDGRID_API_KEY is not configured',
       );
     }
 
-    const senderEmail = payload.from ?? this.fromAddress;
-    const from = {
-      email: senderEmail,
-      name: payload.fromName ?? this.fromName,
-    };
-
-    if (overrideKey) {
-      SendGrid.setApiKey(overrideKey);
+    if (!payload.to) {
+      throw new Error(
+        '[SendGrid] Cannot send email: recipient address is missing',
+      );
     }
 
-    try {
-      const sendPromise = SendGrid.send({
-        to: payload.to,
-        from,
-        subject: payload.subject,
-        html: payload.html,
-      });
+    const senderEmail = payload.from ?? this.fromAddress;
+    if (!senderEmail) {
+      throw new Error(
+        '[SendGrid] Cannot send email: sender address is missing. Configure EMAIL_FROM_ADDRESS.',
+      );
+    }
 
-      const [response] = await this.awaitWithTimeout(
-        sendPromise,
-        payload.timeoutMs,
+    const senderName = payload.fromName ?? this.fromName;
+
+    try {
+      const response = await this.httpClient.post<unknown>(
+        SENDGRID_MAIL_SEND_URL,
+        {
+          personalizations: [{ to: [{ email: payload.to }] }],
+          from: senderName
+            ? { email: senderEmail, name: senderName }
+            : { email: senderEmail },
+          subject: payload.subject,
+          content: [{ type: 'text/html', value: payload.html }],
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${effectiveApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          timeout: payload.timeoutMs ?? 10000,
+        },
       );
 
-      this.logger.log(`[SendGrid] Email sent successfully to: ${payload.to}`);
+      this.logger.log('Email sent successfully', {
+        provider: 'sendgrid',
+        recipient: maskEmail(payload.to),
+        step: 'complete',
+      });
 
       const headers = response?.headers as Record<string, unknown> | undefined;
       const rawMessageId = headers?.['x-message-id'];
       return {
         messageId: typeof rawMessageId === 'string' ? rawMessageId : undefined,
-        httpStatus: response?.statusCode,
+        httpStatus: response?.status,
         fromAddress: senderEmail,
       };
     } catch (error) {
-      this.logger.error(`[SendGrid] Failed to send email to ${payload.to}:`, {
-        error: error instanceof Error ? error.message : String(error),
+      this.logger.error('Email send failed', {
+        provider: 'sendgrid',
+        recipient: maskEmail(payload.to),
+        step: 'send',
+        err: serializeError(error),
       });
-      throw error;
-    } finally {
-      if (overrideKey && this.apiKey) {
-        SendGrid.setApiKey(this.apiKey);
-      }
-    }
-  }
-
-  private async awaitWithTimeout<T>(
-    promise: Promise<T>,
-    timeoutMs?: number,
-  ): Promise<T> {
-    if (timeoutMs === undefined || timeoutMs <= 0) {
-      return promise;
-    }
-
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => {
-            reject(
-              new Error(
-                `[SendGrid] Email delivery timed out after ${timeoutMs}ms`,
-              ),
-            );
-          }, timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-      }
+      throw buildEmailDeliveryError(error, senderEmail);
     }
   }
 }

@@ -4,6 +4,7 @@ import { parsePhoneNumberWithError } from 'libphonenumber-js';
 
 import { GcpSecretName } from '@common/enums';
 import { DateUtil } from '@common/utils/date.utils';
+import { maskEmail } from '@common/utils/email.utils';
 import { scrubPii, serializeError } from '@common/utils/error.utils';
 import { maskPhoneNumber } from '@common/utils/phone.utils';
 import { BaseService } from '@core/base';
@@ -189,6 +190,7 @@ export class StatusService extends BaseService {
       GcpSecretName.LITEAPP_WHATSAPP_KEY,
       'LITEAPP_WHATSAPP_KEY',
       { ...ctx, recipient: maskedRecipient },
+      dto.refreshCredentials === true,
     );
 
     try {
@@ -198,6 +200,7 @@ export class StatusService extends BaseService {
         language: config.language,
         params,
         apiKey: credential.value,
+        skipRateLimitRetries: true,
       });
 
       this.logger.log('WhatsApp status verification succeeded', {
@@ -264,7 +267,7 @@ export class StatusService extends BaseService {
   async verifyEmail(
     dto: VerifyEmailStatusRequestDto,
   ): Promise<VerifyEmailStatusResponseDto> {
-    const maskedRecipient = this.maskEmail(dto.email);
+    const maskedRecipient = maskEmail(dto.email);
     const ctx = {
       templateId: dto.templateId,
       recipient: maskedRecipient,
@@ -287,7 +290,11 @@ export class StatusService extends BaseService {
     );
 
     const { apiKeyOverrides, credentialSource } =
-      await this.resolveEmailCredentials(dto.provider, ctx);
+      await this.resolveEmailCredentials(
+        dto.provider,
+        ctx,
+        dto.refreshCredentials === true,
+      );
     const timeoutMs =
       dto.timeoutMs ?? this.resolveVerificationEmailTimeoutMs(dto.provider);
 
@@ -482,6 +489,7 @@ export class StatusService extends BaseService {
   private async resolveEmailCredentials(
     provider: EmailVerificationProvider | undefined,
     ctx: Record<string, unknown>,
+    bypassCache = false,
   ): Promise<{
     apiKeyOverrides: Partial<Record<EmailProviderName, string>>;
     credentialSource: CredentialSource;
@@ -501,6 +509,7 @@ export class StatusService extends BaseService {
           mapping.secretName,
           mapping.envKey,
           { ...ctx, targetProvider: target },
+          bypassCache,
         );
         if (resolved.value) {
           apiKeyOverrides[target as EmailProviderName] = resolved.value;
@@ -545,10 +554,15 @@ export class StatusService extends BaseService {
     secretName: GcpSecretName | undefined,
     envKey: string,
     ctx: Record<string, unknown>,
+    bypassCache = false,
   ): Promise<{ value?: string; source: CredentialSource }> {
     if (secretName) {
       try {
-        const secretValue = await this.gcpSecretManager.getSecret(secretName);
+        const secretValue = bypassCache
+          ? await this.gcpSecretManager.getSecret(secretName, {
+              bypassCache: true,
+            })
+          : await this.gcpSecretManager.getSecret(secretName);
         const trimmed = secretValue?.trim();
         if (trimmed) {
           return {
@@ -579,15 +593,5 @@ export class StatusService extends BaseService {
     }
 
     return { source: CredentialSource.NONE };
-  }
-
-  private maskEmail(email: string): string {
-    const [name, domain] = email.split('@');
-    if (!domain) return '••••';
-    const maskedName =
-      name.length <= 1
-        ? '••••'
-        : name.charAt(0) + '••••' + name.charAt(name.length - 1);
-    return `${maskedName}@${domain}`;
   }
 }

@@ -180,6 +180,18 @@ export class LiteAppWhatsAppAdapter
         this.httpClient.isAxiosError(error) &&
         error.response?.status === 429
       ) {
+        if (payload.skipRateLimitRetries) {
+          throw new WhatsAppSendError(
+            'LiteApp WhatsApp delivery failed: rate limited (429)',
+            {
+              retryKind: 'RATE_LIMIT',
+              httpStatus: 429,
+              errorCode: '429',
+              errorMessage: 'Rate limited (429)',
+            },
+          );
+        }
+
         return this.handleRateLimitRetries(
           endpoint,
           requestBody,

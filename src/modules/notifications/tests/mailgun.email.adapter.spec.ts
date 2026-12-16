@@ -138,6 +138,40 @@ describe('MailgunEmailAdapter', () => {
       expect(mockHttpClient.post).not.toHaveBeenCalled();
     });
 
+    it('should throw when sender address is missing', async () => {
+      mockConfigService.get.mockImplementation((key: string) => {
+        if (key === 'MAILGUN_API_KEY') return 'test-mailgun-api-key';
+        if (key === 'MAILGUN_DOMAIN') return 'mg.breathaway.com';
+        if (key === 'EMAIL_FROM_ADDRESS') return '';
+        return undefined;
+      });
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          { provide: ClsService, useValue: { get: jest.fn() } },
+          { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+          MailgunEmailAdapter,
+          { provide: LoggerService, useValue: mockLogger },
+          { provide: ConfigService, useValue: mockConfigService },
+          { provide: HttpClientService, useValue: mockHttpClient },
+        ],
+      }).compile();
+
+      const noSenderAdapter =
+        module.get<MailgunEmailAdapter>(MailgunEmailAdapter);
+
+      await expect(
+        noSenderAdapter.send({
+          to: 'user@example.com',
+          subject: 'Test',
+          html: '<p>Test</p>',
+        }),
+      ).rejects.toThrow(
+        '[Mailgun] Cannot send email: sender address is missing. Configure EMAIL_FROM_ADDRESS.',
+      );
+      expect(mockHttpClient.post).not.toHaveBeenCalled();
+    });
+
     it('should throw when html body is missing', async () => {
       await expect(
         adapter.send({
