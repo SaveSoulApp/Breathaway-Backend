@@ -5,6 +5,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import {
   CreditSource,
   CurrencyCode,
+  Prisma,
   StorePlatform,
   SubscriptionEventType,
   SubscriptionStatus,
@@ -592,6 +593,55 @@ describe('SubscriptionsService', () => {
           service.verifyAndCreateSubscription(userId, googleDto),
         ).rejects.toThrow(InvalidSubscriptionDatesException);
       });
+
+      it('should reject Google Play purchase when authoritative lineItem productId mismatches dto.productId', async () => {
+        googleSubscriptionService.verifyPurchase.mockResolvedValue({
+          ...validGooglePurchaseDetails,
+          subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+          lineItems: [
+            {
+              productId: 'cheap_monthly_plan',
+              expiryTime: '2026-07-28T00:00:00Z',
+            },
+          ],
+        });
+
+        await expect(
+          service.verifyAndCreateSubscription(userId, {
+            ...googleDto,
+            productId: 'expensive_yearly_plan',
+          }),
+        ).rejects.toThrow(InvalidGooglePurchaseException);
+        expect(prisma.userSubscription.create).not.toHaveBeenCalled();
+      });
+
+      it('should reject Google Play purchase when subscriptionState is not active', async () => {
+        googleSubscriptionService.verifyPurchase.mockResolvedValue({
+          ...validGooglePurchaseDetails,
+          subscriptionState: 'SUBSCRIPTION_STATE_EXPIRED',
+        });
+
+        await expect(
+          service.verifyAndCreateSubscription(userId, googleDto),
+        ).rejects.toThrow(InvalidGooglePurchaseException);
+      });
+
+      it('should reject Google Play testPurchase in production', async () => {
+        const configService = (
+          service as unknown as { configService: { get: jest.Mock } }
+        ).configService;
+        configService.get.mockImplementation((key: string) =>
+          key === 'NODE_ENV' ? 'production' : undefined,
+        );
+        googleSubscriptionService.verifyPurchase.mockResolvedValue({
+          ...validGooglePurchaseDetails,
+          testPurchase: {},
+        });
+
+        await expect(
+          service.verifyAndCreateSubscription(userId, googleDto),
+        ).rejects.toThrow(InvalidGooglePurchaseException);
+      });
     });
   });
 
@@ -680,6 +730,21 @@ describe('SubscriptionsService', () => {
       );
       expect(result).toEqual(mockSubscription);
     });
+
+    it('should handle concurrent P2002 on UserSubscription creation idempotently for same user', async () => {
+      const p2002 = new Prisma.PrismaClientKnownRequestError(
+        'Unique constraint failed',
+        { code: 'P2002', clientVersion: '7.8.0' },
+      );
+      prisma.userSubscription.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(mockSubscription);
+      prisma.userSubscription.create.mockRejectedValueOnce(p2002);
+
+      const result = await service.handleInitialPurchase(params);
+
+      expect(result).toEqual(mockSubscription);
+    });
   });
 
   describe('handleRenewal', () => {
@@ -758,6 +823,22 @@ describe('SubscriptionsService', () => {
         }),
       );
       expect(result).toBeDefined();
+    });
+
+    it('should return undefined idempotently if concurrent renewal hits P2002 on SubscriptionEvent', async () => {
+      const p2002 = new Prisma.PrismaClientKnownRequestError(
+        'Unique constraint failed',
+        { code: 'P2002', clientVersion: '7.8.0' },
+      );
+      prisma.subscriptionEvent.findFirst.mockResolvedValue(null);
+      prisma.userSubscription.findFirst.mockResolvedValue(mockSubscription);
+      prisma.userSubscription.update.mockResolvedValue(mockSubscription);
+      prisma.subscriptionEvent.create.mockRejectedValueOnce(p2002);
+
+      const result = await service.handleRenewal(params);
+
+      expect(result).toBeUndefined();
+      expect(creditsService.grantCredits).not.toHaveBeenCalled();
     });
   });
 

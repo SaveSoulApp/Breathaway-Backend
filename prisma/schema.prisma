@@ -855,6 +855,7 @@ model UserSubscription {
   createdAt DateTime @default(now()) @db.Timestamptz
   updatedAt DateTime @updatedAt @db.Timestamptz
 
+  @@unique([storePlatform, storeTransactionId])
   @@index([userId])
   @@index([status])
   @@index([storeTransactionId])
@@ -875,6 +876,7 @@ model SubscriptionEvent {
 
   createdAt DateTime @default(now()) @db.Timestamptz
 
+  @@unique([storePlatform, storeEventId])
   @@index([subscriptionId])
   @@index([eventType])
   @@index([storeEventId])

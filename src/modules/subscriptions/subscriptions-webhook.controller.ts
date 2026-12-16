@@ -194,16 +194,21 @@ export class SubscriptionsWebhookController extends BaseController {
         ? Number(purchaseDetails.priceAmountMicros) / 1_000_000
         : undefined;
 
+      const lineItem = purchaseDetails.lineItems?.[0];
+      const authoritativeExpiry =
+        lineItem?.expiryTime ?? purchaseDetails.expiryTime;
+
       await this.routeSubscriptionEvent({
         eventType,
         storePlatform: StorePlatform.GOOGLE,
         storeTransactionId: subscriptionNotification.purchaseToken,
-        storeProductId: subscriptionNotification.subscriptionId,
+        storeProductId:
+          lineItem?.productId ?? subscriptionNotification.subscriptionId,
         purchaseDate: new Date(purchaseDetails.startTime),
-        expiresDate: new Date(purchaseDetails.expiryTime),
+        expiresDate: new Date(authoritativeExpiry ?? ''),
         currencyCode,
         pricePaid,
-        countryCode: purchaseDetails.countryCode,
+        countryCode: purchaseDetails.regionCode ?? purchaseDetails.countryCode,
         rawPayload: notification as unknown as Record<string, unknown>,
         storeEventId: dto.message.messageId,
       });

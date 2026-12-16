@@ -162,10 +162,7 @@ export class PaymentsReconciliationService extends BaseService {
               order.gatewayOrderId,
             );
 
-            if (
-              gatewayStatus === GatewayOrderStatus.CAPTURED ||
-              gatewayStatus === GatewayOrderStatus.AUTHORIZED
-            ) {
+            if (gatewayStatus === GatewayOrderStatus.CAPTURED) {
               await this.fulfilFromReconciliation(order, ctx);
               return 'settled' as const;
             } else if (

@@ -1,6 +1,10 @@
 import { createHmac } from 'crypto';
 
-import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import {
+  ExecutionContext,
+  InternalServerErrorException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { RazorpayWebhookGuard } from '../../guards/razorpay-webhook.guard';
@@ -91,7 +95,7 @@ describe('RazorpayWebhookGuard', () => {
       expect(result).toBe(true);
     });
 
-    it('should return true when signature matches object body when rawBody is undefined', () => {
+    it('should throw InternalServerErrorException when rawBody is missing and body is a parsed object', () => {
       // Arrange
       const payloadObj = { event: 'payment.captured' };
       const signature = generateSignature(JSON.stringify(payloadObj));
@@ -101,11 +105,26 @@ describe('RazorpayWebhookGuard', () => {
         payloadObj,
       );
 
-      // Act
-      const result = guard.canActivate(context);
+      // Act & Assert
+      expect(() => guard.canActivate(context)).toThrow(
+        InternalServerErrorException,
+      );
+    });
 
-      // Assert
-      expect(result).toBe(true);
+    it('should throw InternalServerErrorException when RAZORPAY_WEBHOOK_SECRET is empty', () => {
+      configService.getOrThrow.mockReturnValue('   ');
+      const rawBody = Buffer.from(
+        JSON.stringify({ event: 'payment.captured' }),
+      );
+      const context = createMockContext(
+        { 'x-razorpay-signature': 'sig' },
+        {},
+        rawBody,
+      );
+
+      expect(() => guard.canActivate(context)).toThrow(
+        InternalServerErrorException,
+      );
     });
 
     it('should throw UnauthorizedException when X-Razorpay-Signature header is missing', () => {

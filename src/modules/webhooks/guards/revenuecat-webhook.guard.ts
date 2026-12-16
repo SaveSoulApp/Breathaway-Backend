@@ -4,6 +4,7 @@ import {
   CanActivate,
   ExecutionContext,
   Injectable,
+  InternalServerErrorException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -76,16 +77,27 @@ export class RevenueCatWebhookGuard implements CanActivate {
       );
     }
 
-    const secret = this.configService.getOrThrow<string>(
-      'REVENUECAT_WEBHOOK_SECRET',
-    );
+    const secret = this.configService
+      .getOrThrow<string>('REVENUECAT_WEBHOOK_SECRET')
+      .trim();
+    if (!secret) {
+      throw new InternalServerErrorException(
+        'REVENUECAT_WEBHOOK_SECRET configuration is empty',
+      );
+    }
 
-    const rawBody = (request as Request & { rawBody?: Buffer }).rawBody;
-    const payloadStr = rawBody
-      ? rawBody.toString('utf8')
+    const rawBodyBuffer = (request as Request & { rawBody?: Buffer }).rawBody;
+    const payloadStr = rawBodyBuffer
+      ? rawBodyBuffer.toString('utf8')
       : typeof request.body === 'string'
         ? request.body
-        : JSON.stringify(request.body);
+        : undefined;
+
+    if (payloadStr === undefined) {
+      throw new InternalServerErrorException(
+        'Raw body buffering is required for RevenueCat webhook signature verification',
+      );
+    }
 
     const signedPayload = `${timestamp}.${payloadStr}`;
     const computedSig = createHmac('sha256', secret)

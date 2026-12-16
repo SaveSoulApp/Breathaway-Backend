@@ -1,6 +1,10 @@
 import { createHmac } from 'crypto';
 
-import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import {
+  ExecutionContext,
+  InternalServerErrorException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { CashfreeWebhookGuard } from '../../guards/cashfree-webhook.guard';
@@ -140,6 +144,56 @@ describe('CashfreeWebhookGuard', () => {
       );
 
       expect(() => guard.canActivate(context)).toThrow(UnauthorizedException);
+    });
+
+    it('should throw UnauthorizedException when x-webhook-timestamp is non-numeric', () => {
+      const payloadStr = JSON.stringify({
+        event_type: 'PAYMENT_SUCCESS_WEBHOOK',
+      });
+      const rawBody = Buffer.from(payloadStr, 'utf8');
+      const context = createMockContext(
+        {
+          'x-webhook-signature': 'some_sig',
+          'x-webhook-timestamp': 'not-a-timestamp',
+        },
+        JSON.parse(payloadStr),
+        rawBody,
+      );
+
+      expect(() => guard.canActivate(context)).toThrow(UnauthorizedException);
+    });
+
+    it('should throw InternalServerErrorException when rawBody is missing on parsed body', () => {
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const context = createMockContext(
+        {
+          'x-webhook-signature': 'some_sig',
+          'x-webhook-timestamp': timestamp,
+        },
+        { event_type: 'PAYMENT_SUCCESS_WEBHOOK' },
+      );
+
+      expect(() => guard.canActivate(context)).toThrow(
+        InternalServerErrorException,
+      );
+    });
+
+    it('should throw InternalServerErrorException when CASHFREE_SECRET_KEY is empty', () => {
+      configService.getOrThrow.mockReturnValue('  ');
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const rawBody = Buffer.from('{}', 'utf8');
+      const context = createMockContext(
+        {
+          'x-webhook-signature': 'some_sig',
+          'x-webhook-timestamp': timestamp,
+        },
+        {},
+        rawBody,
+      );
+
+      expect(() => guard.canActivate(context)).toThrow(
+        InternalServerErrorException,
+      );
     });
   });
 });

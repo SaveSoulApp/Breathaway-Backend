@@ -1,6 +1,10 @@
 import { createHmac } from 'crypto';
 
-import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import {
+  ExecutionContext,
+  InternalServerErrorException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { RevenueCatWebhookGuard } from '../../guards/revenuecat-webhook.guard';
@@ -138,6 +142,36 @@ describe('RevenueCatWebhookGuard', () => {
       );
     });
 
+    it('should throw InternalServerErrorException when rawBody is missing on parsed body', () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const rawPayload = JSON.stringify({ event: { id: 'evt-1' } });
+      const header = generateSignatureHeader(nowSec, rawPayload);
+      const context = createMockContext(
+        { 'x-revenuecat-webhook-signature': header },
+        JSON.parse(rawPayload),
+      );
+
+      expect(() => guard.canActivate(context)).toThrow(
+        InternalServerErrorException,
+      );
+    });
+
+    it('should throw InternalServerErrorException when REVENUECAT_WEBHOOK_SECRET is empty', () => {
+      configService.getOrThrow.mockReturnValue('   ');
+      const nowSec = Math.floor(Date.now() / 1000);
+      const rawPayload = JSON.stringify({ event: { id: 'evt-1' } });
+      const header = generateSignatureHeader(nowSec, rawPayload);
+      const context = createMockContext(
+        { 'x-revenuecat-webhook-signature': header },
+        JSON.parse(rawPayload),
+        Buffer.from(rawPayload, 'utf8'),
+      );
+
+      expect(() => guard.canActivate(context)).toThrow(
+        InternalServerErrorException,
+      );
+    });
+
     it('should throw UnauthorizedException when signature hash does not match', () => {
       // Arrange — signed with a different secret
       const nowSec = Math.floor(Date.now() / 1000);
@@ -150,6 +184,7 @@ describe('RevenueCatWebhookGuard', () => {
       const context = createMockContext(
         { 'x-revenuecat-webhook-signature': forgedHeader },
         JSON.parse(rawPayload),
+        Buffer.from(rawPayload, 'utf8'),
       );
 
       // Act & Assert

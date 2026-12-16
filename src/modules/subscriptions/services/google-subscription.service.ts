@@ -32,11 +32,23 @@ interface GoogleNotificationPayload {
   subscriptionNotification: GoogleSubscriptionNotification;
 }
 
+export interface GoogleSubscriptionLineItem {
+  productId?: string;
+  expiryTime?: string;
+  autoRenewingPlan?: {
+    autoRenewEnabled?: boolean;
+  };
+}
+
 export interface GooglePurchaseDetails {
   kind: string;
   startTime: string;
-  expiryTime: string;
-  autoRenewing: boolean;
+  expiryTime?: string;
+  autoRenewing?: boolean;
+  subscriptionState?: string;
+  regionCode?: string;
+  testPurchase?: Record<string, unknown>;
+  lineItems?: GoogleSubscriptionLineItem[];
   priceCurrencyCode?: string;
   priceAmountMicros?: string;
   countryCode?: string;
@@ -112,8 +124,8 @@ export class GoogleSubscriptionService extends BaseService {
 
       const url =
         `https://androidpublisher.googleapis.com/androidpublisher/v3` +
-        `/applications/${packageName}` +
-        `/purchases/subscriptionsv2/tokens/${purchaseToken}`;
+        `/applications/${encodeURIComponent(packageName)}` +
+        `/purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`;
 
       const response = await this.httpClient.get<GooglePurchaseDetails>(url, {
         headers: {

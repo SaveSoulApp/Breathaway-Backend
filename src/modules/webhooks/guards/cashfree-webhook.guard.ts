@@ -4,6 +4,7 @@ import {
   CanActivate,
   ExecutionContext,
   Injectable,
+  InternalServerErrorException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -65,29 +66,47 @@ export class CashfreeWebhookGuard implements CanActivate {
       );
     }
 
-    // Replay attack protection: verify timestamp within 5 minutes tolerance window
-    const tsNum = parseInt(timestamp, 10);
-    if (!Number.isNaN(tsNum)) {
-      const tsSec = tsNum > 1e11 ? Math.floor(tsNum / 1000) : tsNum;
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (Math.abs(nowSec - tsSec) > this.toleranceSeconds) {
-        throw new UnauthorizedException(
-          'Cashfree webhook signature timestamp outside tolerance window',
-        );
-      }
+    // Replay attack protection: require numeric timestamp within 5 minutes tolerance window
+    const trimmedTimestamp = timestamp.trim();
+    if (!/^\d+$/.test(trimmedTimestamp)) {
+      throw new UnauthorizedException(
+        'Invalid x-webhook-timestamp header format',
+      );
     }
 
-    const secret = this.configService.getOrThrow<string>('CASHFREE_SECRET_KEY');
+    const tsNum = Number(trimmedTimestamp);
+    const tsSec = tsNum > 1e11 ? Math.floor(tsNum / 1000) : tsNum;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (Math.abs(nowSec - tsSec) > this.toleranceSeconds) {
+      throw new UnauthorizedException(
+        'Cashfree webhook signature timestamp outside tolerance window',
+      );
+    }
 
-    // The raw body Buffer is attached to the request by the global rawBody middleware
-    const rawBody = (request as Request & { rawBody?: Buffer }).rawBody;
-    const payloadStr = rawBody
-      ? rawBody.toString('utf8')
+    const secret = this.configService
+      .getOrThrow<string>('CASHFREE_SECRET_KEY')
+      .trim();
+    if (!secret) {
+      throw new InternalServerErrorException(
+        'CASHFREE_SECRET_KEY configuration is empty',
+      );
+    }
+
+    // Require raw body bytes (global rawBody middleware in main.ts)
+    const rawBodyBuffer = (request as Request & { rawBody?: Buffer }).rawBody;
+    const payloadStr = rawBodyBuffer
+      ? rawBodyBuffer.toString('utf8')
       : typeof request.body === 'string'
         ? request.body
-        : JSON.stringify(request.body ?? {});
+        : undefined;
 
-    const signedPayload = `${timestamp}${payloadStr}`;
+    if (payloadStr === undefined) {
+      throw new InternalServerErrorException(
+        'Raw body buffering is required for Cashfree webhook signature verification',
+      );
+    }
+
+    const signedPayload = `${trimmedTimestamp}${payloadStr}`;
     const computedSig = createHmac('sha256', secret)
       .update(signedPayload)
       .digest('base64');

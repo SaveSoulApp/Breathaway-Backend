@@ -1,6 +1,10 @@
 import { randomBytes } from 'crypto';
 
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   CreditSource,
@@ -350,10 +354,7 @@ export class PaymentsService extends BaseService {
         order.gatewayOrderId,
       );
 
-      if (
-        gatewayStatus === GatewayOrderStatus.CAPTURED ||
-        gatewayStatus === GatewayOrderStatus.AUTHORIZED
-      ) {
+      if (gatewayStatus === GatewayOrderStatus.CAPTURED) {
         const capturedPaymentId =
           (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ||
           order.gatewayOrderId;
@@ -457,6 +458,17 @@ export class PaymentsService extends BaseService {
       };
     }
 
+    if (order.status !== PaymentOrderStatus.PENDING) {
+      this.logger.warn('Verify payment: order is not pending', {
+        ...ctx,
+        status: order.status,
+        step: 'validate_order_status',
+      });
+      throw new BadRequestException(
+        `Order cannot be verified in status ${order.status}`,
+      );
+    }
+
     // 3. Verify signature or gateway status.
     const adapter = this.gatewayMap.get(order.gateway);
     if (!adapter) {
@@ -502,8 +514,18 @@ export class PaymentsService extends BaseService {
       );
     }
 
+    if (dto.razorpay_order_id !== order.gatewayOrderId) {
+      this.logger.warn('Verify payment: gateway order ID mismatch', {
+        ...ctx,
+        expectedOrderId: order.gatewayOrderId,
+        providedOrderId: dto.razorpay_order_id,
+        step: 'verify_order_binding',
+      });
+      throw new UnauthorizedException('Invalid payment order reference');
+    }
+
     const signatureValid = adapter.verifySignature({
-      gatewayOrderId: dto.razorpay_order_id,
+      gatewayOrderId: order.gatewayOrderId,
       gatewayPaymentId: dto.razorpay_payment_id,
       signature: dto.razorpay_signature,
     });
@@ -521,7 +543,7 @@ export class PaymentsService extends BaseService {
     const creditsGranted = await this.fulfil({
       order,
       gatewayPaymentId: dto.razorpay_payment_id,
-      gatewayOrderId: dto.razorpay_order_id,
+      gatewayOrderId: order.gatewayOrderId,
       ctx,
       rawPayload: dto as unknown as Record<string, unknown>,
     });

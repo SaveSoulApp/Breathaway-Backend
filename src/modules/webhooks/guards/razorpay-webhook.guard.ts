@@ -4,6 +4,7 @@ import {
   CanActivate,
   ExecutionContext,
   Injectable,
+  InternalServerErrorException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -53,20 +54,28 @@ export class RazorpayWebhookGuard implements CanActivate {
       );
     }
 
-    const secret = this.configService.getOrThrow<string>(
-      'RAZORPAY_WEBHOOK_SECRET',
-    );
-
-    // The raw body Buffer is attached to the request by the global rawBody middleware
-    // (same mechanism used by RevenueCatWebhookGuard — already configured in main.ts).
-    const rawBody =
-      (request as Request & { rawBody?: Buffer }).rawBody ??
-      Buffer.from(
-        typeof request.body === 'string'
-          ? request.body
-          : JSON.stringify(request.body ?? {}),
-        'utf8',
+    const secret = this.configService
+      .getOrThrow<string>('RAZORPAY_WEBHOOK_SECRET')
+      .trim();
+    if (!secret) {
+      throw new InternalServerErrorException(
+        'RAZORPAY_WEBHOOK_SECRET configuration is empty',
       );
+    }
+
+    // Require raw body bytes (global rawBody middleware in main.ts)
+    const rawBodyBuffer = (request as Request & { rawBody?: Buffer }).rawBody;
+    const rawBody =
+      rawBodyBuffer ??
+      (typeof request.body === 'string'
+        ? Buffer.from(request.body, 'utf8')
+        : undefined);
+
+    if (!rawBody) {
+      throw new InternalServerErrorException(
+        'Raw body buffering is required for Razorpay webhook signature verification',
+      );
+    }
 
     const computedSig = createHmac('sha256', secret)
       .update(rawBody)
