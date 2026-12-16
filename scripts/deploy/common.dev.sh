@@ -25,6 +25,9 @@ export GCP_ADMIN_OIDC_AUDIENCE='707990195739-kmfi2dl8843sh4rvgstr22frjsehql9s.ap
 # Swagger UI Access Control (Enabled for dev)
 export SWAGGER_ENABLED='true'
 
+# Distributed Redis Rate Limiting
+export IS_THROTTLING_ENABLED_VIA_REDIS='true'
+
 # Cloud Run Scaling Limits (Public Backend Service)
 export BACKEND_MAX_INSTANCES='10'
 export MAX_INSTANCES="${BACKEND_MAX_INSTANCES}"

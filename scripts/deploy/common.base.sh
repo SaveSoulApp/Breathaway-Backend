@@ -32,10 +32,9 @@ export APP_URL="${APP_URL:-https://breathaway.app/app}"
 export DEPLOYMENT_ENV="${DEPLOYMENT_ENV:-gcp}"
 export LOG_LEVEL="${LOG_LEVEL:-info}"
 export SHOULD_LOG_RESPONSE="${SHOULD_LOG_RESPONSE:-false}"
-export IS_THROTTLING_ENABLED_VIA_REDIS="${IS_THROTTLING_ENABLED_VIA_REDIS:-false}"
-export REQUIRED_PLATFORMS="${REQUIRED_PLATFORMS:-[\"ios\",\"android\",\"web\"]}"
+export IS_THROTTLING_ENABLED_VIA_REDIS="${IS_THROTTLING_ENABLED_VIA_REDIS:-true}"
+export REQUIRED_PLATFORMS="${REQUIRED_PLATFORMS:-[\"web\"]}"
 export MIN_APP_VERSION="${MIN_APP_VERSION:-1.0.0}"
-export META_VERIFY_TOKEN="${META_VERIFY_TOKEN:-my_meta_verification_token}"
 
 # Firebase Admin SDK Configuration
 export FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-${PROJECT_ID:-breathaway-development}}"

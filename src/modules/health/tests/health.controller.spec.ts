@@ -159,21 +159,31 @@ describe('HealthController', () => {
     });
   });
 
-  describe('Rate Limiting Bypass Verification', () => {
-    it('should bypass all throttler tiers on HealthController', () => {
+  describe('Rate Limiting Verification', () => {
+    it('should bypass all throttler tiers on checkHealth liveness probe only', () => {
       const reflector = new Reflector();
-      expect(reflector.get(THROTTLER_SKIP + 'default', HealthController)).toBe(
+      const checkHealthHandler = HealthController.prototype.checkHealth;
+      const checkReadyHandler = HealthController.prototype.checkReady;
+
+      expect(
+        reflector.get(THROTTLER_SKIP + 'default', checkHealthHandler),
+      ).toBe(true);
+      expect(reflector.get(THROTTLER_SKIP + 'short', checkHealthHandler)).toBe(
         true,
       );
-      expect(reflector.get(THROTTLER_SKIP + 'short', HealthController)).toBe(
+      expect(reflector.get(THROTTLER_SKIP + 'medium', checkHealthHandler)).toBe(
         true,
       );
-      expect(reflector.get(THROTTLER_SKIP + 'medium', HealthController)).toBe(
+      expect(reflector.get(THROTTLER_SKIP + 'long', checkHealthHandler)).toBe(
         true,
       );
-      expect(reflector.get(THROTTLER_SKIP + 'long', HealthController)).toBe(
-        true,
-      );
+
+      expect(
+        reflector.get(THROTTLER_SKIP + 'default', checkReadyHandler),
+      ).toBeUndefined();
+      expect(
+        reflector.get(THROTTLER_SKIP + 'short', checkReadyHandler),
+      ).toBeUndefined();
     });
   });
 });

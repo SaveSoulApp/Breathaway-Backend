@@ -6,6 +6,8 @@ import {
   HealthCheckService,
   MemoryHealthIndicator,
 } from '@nestjs/terminus';
+import { Throttle, seconds } from '@nestjs/throttler';
+
 import { SkipAllThrottles } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { BaseController } from '@core/base';
@@ -17,7 +19,6 @@ import { RedisHealthIndicator } from './indicators/redis.health';
 
 @ApiTags('Health')
 @SkipClientIdentity()
-@SkipAllThrottles()
 @Controller({
   version: VERSION_NEUTRAL,
 })
@@ -45,6 +46,7 @@ export class HealthController extends BaseController {
    * @returns 200 OK with Terminus health details when alive.
    */
   @Get('health')
+  @SkipAllThrottles()
   @HealthCheck()
   @ApiOperation({ summary: 'Liveness probe' })
   @ApiResponse({
@@ -76,6 +78,11 @@ export class HealthController extends BaseController {
    * @throws {ServiceUnavailableException} When any required dependency is unreachable.
    */
   @Get('ready')
+  @Throttle({
+    short: { limit: 10, ttl: seconds(1) },
+    medium: { limit: 30, ttl: seconds(10) },
+    long: { limit: 100, ttl: seconds(60) },
+  })
   @HealthCheck()
   @ApiOperation({ summary: 'Readiness probe' })
   @ApiResponse({

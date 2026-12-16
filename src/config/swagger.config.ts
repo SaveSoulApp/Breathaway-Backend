@@ -54,6 +54,14 @@ export function setupSwagger(
   app: INestApplication,
   configService: ConfigService,
 ): void {
+  const isProduction =
+    configService.get<string>('NODE_ENV') === 'production' ||
+    configService.get<string>('DEPLOYMENT_ENV') === 'production';
+
+  if (isProduction) {
+    return;
+  }
+
   const isSwaggerEnabled =
     configService.get<string>('SWAGGER_ENABLED') === 'true';
 

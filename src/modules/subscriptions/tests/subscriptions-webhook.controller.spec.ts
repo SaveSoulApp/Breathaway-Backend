@@ -441,27 +441,29 @@ describe('SubscriptionsWebhookController', () => {
     });
   });
 
-  describe('Rate Limiting Bypass Verification', () => {
-    it('should bypass all throttler tiers on SubscriptionsWebhookController', () => {
+  describe('Rate Limiting Verification', () => {
+    it('should bypass throttlers on OIDC-guarded Google RTDN webhook and throttle Apple JWS webhook', () => {
       const reflector = new Reflector();
+      const googleHandler =
+        SubscriptionsWebhookController.prototype.handleGoogleNotification;
+      const appleHandler =
+        SubscriptionsWebhookController.prototype.handleAppleNotification;
+
+      expect(reflector.get(THROTTLER_SKIP + 'default', googleHandler)).toBe(
+        true,
+      );
+      expect(reflector.get(THROTTLER_SKIP + 'short', googleHandler)).toBe(true);
+      expect(reflector.get(THROTTLER_SKIP + 'medium', googleHandler)).toBe(
+        true,
+      );
+      expect(reflector.get(THROTTLER_SKIP + 'long', googleHandler)).toBe(true);
+
       expect(
-        reflector.get(
-          THROTTLER_SKIP + 'default',
-          SubscriptionsWebhookController,
-        ),
-      ).toBe(true);
+        reflector.get(THROTTLER_SKIP + 'default', appleHandler),
+      ).toBeUndefined();
       expect(
-        reflector.get(THROTTLER_SKIP + 'short', SubscriptionsWebhookController),
-      ).toBe(true);
-      expect(
-        reflector.get(
-          THROTTLER_SKIP + 'medium',
-          SubscriptionsWebhookController,
-        ),
-      ).toBe(true);
-      expect(
-        reflector.get(THROTTLER_SKIP + 'long', SubscriptionsWebhookController),
-      ).toBe(true);
+        reflector.get(THROTTLER_SKIP + 'short', appleHandler),
+      ).toBeUndefined();
     });
   });
 });

@@ -110,4 +110,25 @@ describe('applySwaggerBasicAuth', () => {
     expect(res.writeHead).toHaveBeenCalledWith(401, expect.any(Object));
     expect(res.end).toHaveBeenCalledWith('Unauthorized');
   });
+
+  it('should enforce basic auth on case-variant, trailing-slash, and percent-encoded doc paths', () => {
+    for (const url of [
+      '/API/admin-json',
+      '/api/admin-json/',
+      '/api/%61dmin-json',
+      '/DOCS/intro',
+    ]) {
+      const nextMock = jest.fn();
+      const req = { url, headers: {} } as IncomingMessage;
+      const res = {
+        writeHead: jest.fn(),
+        end: jest.fn(),
+      } as unknown as ServerResponse;
+
+      middleware(req, res, nextMock);
+
+      expect(nextMock).not.toHaveBeenCalled();
+      expect(res.writeHead).toHaveBeenCalledWith(401, expect.any(Object));
+    }
+  });
 });

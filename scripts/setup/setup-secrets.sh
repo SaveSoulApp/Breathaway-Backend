@@ -71,6 +71,7 @@ SECRETS_SPEC=(
     "${SECRET_INSTAGRAM_ACCESS_TOKEN}|integrations|${ENV_LABEL}|manual"
     "${SECRET_IPINFO_TOKEN}|integrations|${ENV_LABEL}|manual"
     "${SECRET_META_APP_SECRET}|integrations|${ENV_LABEL}|manual"
+    "${SECRET_META_VERIFY_TOKEN}|integrations|${ENV_LABEL}|manual"
 
     # --- Authentication & Client Security ---
     "${SECRET_API_KEYS}|auth|${ENV_LABEL}|manual"

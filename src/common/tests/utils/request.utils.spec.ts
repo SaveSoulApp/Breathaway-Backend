@@ -5,7 +5,7 @@ describe('extractClientIp', () => {
     expect(extractClientIp(undefined as unknown as any)).toBeUndefined();
   });
 
-  it('should prioritize CF-Connecting-IP when present', () => {
+  it('should ignore spoofable CF-Connecting-IP and X-Real-IP headers and prefer X-Forwarded-For', () => {
     const req = {
       headers: {
         'cf-connecting-ip': '49.43.243.125',
@@ -14,53 +14,65 @@ describe('extractClientIp', () => {
       },
       ip: '10.0.0.1',
     };
-    expect(extractClientIp(req)).toBe('49.43.243.125');
+    expect(extractClientIp(req)).toBe('203.0.113.195');
   });
 
-  it('should prioritize X-Real-IP over X-Forwarded-For when CF-Connecting-IP is absent', () => {
+  it('should ignore CF-Connecting-IP and X-Real-IP and fallback to req.ip when X-Forwarded-For is absent', () => {
     const req = {
       headers: {
-        'x-real-ip': '49.43.243.125',
-        'x-forwarded-for': '203.0.113.195, 44.192.105.200',
+        'cf-connecting-ip': '49.43.243.125',
+        'x-real-ip': '198.51.100.1',
       },
+      ip: '203.0.113.50',
     };
-    expect(extractClientIp(req)).toBe('49.43.243.125');
+    expect(extractClientIp(req)).toBe('203.0.113.50');
   });
 
-  it('should extract originating client IP (first public IP) from multi-hop X-Forwarded-For chain (Vercel to Cloud Run scenario)', () => {
+  it('should extract rightmost public IP from multi-hop X-Forwarded-For chain (resistant to spoofed leftmost header)', () => {
     const req = {
       headers: {
         'x-forwarded-for': '49.43.243.125, 44.192.105.200',
       },
     };
-    expect(extractClientIp(req)).toBe('49.43.243.125');
+    expect(extractClientIp(req)).toBe('44.192.105.200');
   });
 
-  it('should skip internal link-local or loopback proxy hops at the front of X-Forwarded-For', () => {
+  it('should skip trailing internal link-local or loopback proxy hops at the right of X-Forwarded-For', () => {
     const req = {
       headers: {
-        'x-forwarded-for': '169.254.1.1, 49.43.243.125, 44.192.105.200',
+        'x-forwarded-for': '198.51.100.99, 49.43.243.125, 169.254.1.1',
       },
     };
     expect(extractClientIp(req)).toBe('49.43.243.125');
   });
 
-  it('should extract client IP from array X-Forwarded-For header', () => {
+  it('should extract rightmost public IP from array X-Forwarded-For header', () => {
     const req = {
       headers: {
         'x-forwarded-for': ['49.43.243.125, 44.192.105.200'],
       },
     };
-    expect(extractClientIp(req)).toBe('49.43.243.125');
+    expect(extractClientIp(req)).toBe('44.192.105.200');
   });
 
-  it('should fallback to first entry when all entries in X-Forwarded-For are internal (e.g. local dev / testing)', () => {
+  it('should fallback to rightmost entry when all entries in X-Forwarded-For are internal (e.g. local dev / testing)', () => {
     const req = {
       headers: {
         'x-forwarded-for': '127.0.0.1, 10.0.0.1',
       },
     };
-    expect(extractClientIp(req)).toBe('127.0.0.1');
+    expect(extractClientIp(req)).toBe('10.0.0.1');
+  });
+
+  it('should reject invalid non-IP strings in forwarding headers and req.ip', () => {
+    const req = {
+      headers: {
+        'x-forwarded-for': '../../batch?foo=bar, user:123:evil',
+      },
+      ip: 'not-an-ip',
+      socket: { remoteAddress: '203.0.113.10' },
+    };
+    expect(extractClientIp(req)).toBe('203.0.113.10');
   });
 
   it('should fallback to req.ip when headers are missing', () => {
@@ -85,7 +97,7 @@ describe('extractClientIp', () => {
         'x-forwarded-for': '49.43.243.125:443, 44.192.105.200:8080',
       },
     };
-    expect(extractClientIp(req)).toBe('49.43.243.125');
+    expect(extractClientIp(req)).toBe('44.192.105.200');
   });
 
   it('should strip IPv4 port numbers from req.ip', () => {

@@ -79,7 +79,7 @@ async function bootstrap(): Promise<void> {
 
   // 2. HTTP Security, CORS & Interceptors
   configureCors(app, configService);
-  configureSecurity(app);
+  configureSecurity(app, configService);
   configureInterceptors(app);
   configureFilters(app, logger, configService);
 

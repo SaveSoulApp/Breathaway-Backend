@@ -30,17 +30,14 @@ export class RedisHealthIndicator {
     if (!this.redisService.isConfigured) {
       return this.healthIndicatorService.check(key).up({
         enabled: false,
-        message: 'Redis is not configured',
       });
     }
 
     try {
       await this.redisService.ping();
       return this.healthIndicatorService.check(key).up();
-    } catch (error) {
-      return this.healthIndicatorService.check(key).down({
-        message: (error as Error).message,
-      });
+    } catch {
+      return this.healthIndicatorService.check(key).down();
     }
   }
 }

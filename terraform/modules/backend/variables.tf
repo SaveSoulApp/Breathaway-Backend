@@ -35,3 +35,15 @@ variable "enable_instagram_token_rotation" {
   type        = bool
   default     = false
 }
+
+variable "enable_load_balancer" {
+  description = "Whether to provision the External HTTPS Application Load Balancer + Cloud Armor WAF in front of Cloud Run"
+  type        = bool
+  default     = false
+}
+
+variable "api_domain" {
+  description = "Public API hostname for the managed SSL certificate on the External HTTPS Load Balancer (e.g. api.breathaway.app)"
+  type        = string
+  default     = ""
+}

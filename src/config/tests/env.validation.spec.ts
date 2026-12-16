@@ -93,8 +93,9 @@ describe('envValidationSchema', () => {
       expect(value.WHATSAPP_RETRY_BATCH_SIZE).toBe(50);
       expect(value.WHATSAPP_RETRY_CONCURRENCY).toBe(3);
 
-      // Swagger defaults
-      expect(value.SWAGGER_ENABLED).toBe('true');
+      // Swagger & proxy defaults
+      expect(value.SWAGGER_ENABLED).toBe('false');
+      expect(value.TRUST_PROXY_HOPS).toBe(1);
 
       // Batch & Retention defaults
       expect(value.CREDIT_EXPIRY_BATCH_SIZE).toBe(500);

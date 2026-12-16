@@ -38,7 +38,8 @@ export const envValidationSchema = Joi.object({
   CORS_ORIGINS: Joi.string().default(
     '["http://localhost:3000","http://localhost:5173"]',
   ),
-  SWAGGER_ENABLED: Joi.string().valid('true', 'false').default('true'),
+  TRUST_PROXY_HOPS: Joi.number().integer().min(0).max(10).default(1),
+  SWAGGER_ENABLED: Joi.string().valid('true', 'false').default('false'),
 
   // ============================================================================
   // 2. Database & Connection Pool Management (Cloud SQL PostgreSQL)

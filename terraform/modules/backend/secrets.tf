@@ -35,6 +35,7 @@ locals {
     cashfree_secret_key         = "cashfree-secret-key"
     liteapp_whatsapp_key        = "liteapp-whatsapp-key"
     meta_app_secret             = "meta-app-secret"
+    meta_verify_token           = "meta-verify-token"
     gcp_secret_chat_master_keys = "gcp-secret-chat-master-keys"
     active_chat_master_key_id   = "active-chat-master-key-id"
   }

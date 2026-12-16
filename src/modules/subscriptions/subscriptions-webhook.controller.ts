@@ -12,6 +12,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { Throttle, seconds } from '@nestjs/throttler';
 import {
   CurrencyCode,
   StorePlatform,
@@ -43,7 +44,6 @@ import { SubscriptionsService } from './services/subscriptions.service';
  */
 @ApiTags('Subscriptions Webhooks')
 @SkipClientIdentity()
-@SkipAllThrottles()
 @Controller({
   path: 'subscriptions/webhooks',
   version: ['1'],
@@ -69,6 +69,11 @@ export class SubscriptionsWebhookController extends BaseController {
    * @returns Acknowledgement object (`{ status }`).
    */
   @Post('apple')
+  @Throttle({
+    short: { limit: 20, ttl: seconds(1) },
+    medium: { limit: 60, ttl: seconds(10) },
+    long: { limit: 200, ttl: seconds(60) },
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Apple App Store Server-to-Server webhook' })
   @ApiResponse({ status: HttpStatus.OK })
@@ -132,6 +137,7 @@ export class SubscriptionsWebhookController extends BaseController {
    * @returns An object acknowledging receipt.
    */
   @Post('google')
+  @SkipAllThrottles()
   @HttpCode(HttpStatus.OK)
   @UseGuards(GcpOidcAuthGuard)
   @ApiBearerAuth('gcp-oidc')

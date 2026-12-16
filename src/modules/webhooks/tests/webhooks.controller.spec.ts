@@ -334,21 +334,28 @@ describe('WebhooksController', () => {
     });
   });
 
-  describe('Rate Limiting Bypass Verification', () => {
-    it('should bypass all throttler tiers on WebhooksController', () => {
+  describe('Rate Limiting Verification', () => {
+    it('should bypass throttlers only on signature-guarded POST webhooks and enforce throttling on GET /webhooks/meta', () => {
       const reflector = new Reflector();
+
       expect(
-        reflector.get(THROTTLER_SKIP + 'default', WebhooksController),
-      ).toBe(true);
-      expect(reflector.get(THROTTLER_SKIP + 'short', WebhooksController)).toBe(
-        true,
-      );
-      expect(reflector.get(THROTTLER_SKIP + 'medium', WebhooksController)).toBe(
-        true,
-      );
-      expect(reflector.get(THROTTLER_SKIP + 'long', WebhooksController)).toBe(
-        true,
-      );
+        reflector.get(
+          THROTTLER_SKIP + 'default',
+          WebhooksController.prototype.verifyWebhook,
+        ),
+      ).toBeUndefined();
+
+      for (const handler of [
+        WebhooksController.prototype.handleMetaWebhook,
+        WebhooksController.prototype.handleRevenueCatWebhook,
+        WebhooksController.prototype.handleRazorpayWebhook,
+        WebhooksController.prototype.handleCashfreeWebhook,
+      ]) {
+        expect(reflector.get(THROTTLER_SKIP + 'default', handler)).toBe(true);
+        expect(reflector.get(THROTTLER_SKIP + 'short', handler)).toBe(true);
+        expect(reflector.get(THROTTLER_SKIP + 'medium', handler)).toBe(true);
+        expect(reflector.get(THROTTLER_SKIP + 'long', handler)).toBe(true);
+      }
     });
   });
 });

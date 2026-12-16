@@ -45,19 +45,11 @@ describe('DatabaseHealthIndicator', () => {
     jest.clearAllMocks();
   });
 
-  it('should return up status with pool telemetry when prisma $queryRaw succeeds', async () => {
+  it('should return up status without pool telemetry when prisma $queryRaw succeeds', async () => {
     mockPrisma.$queryRaw.mockResolvedValue([{ 1: 1 }]);
     const mockUpResult = {
       database: {
         status: 'up',
-        pool: {
-          totalCount: 2,
-          idleCount: 2,
-          activeCount: 0,
-          waitingCount: 0,
-          max: 4,
-          utilizationPercent: 0,
-        },
       },
     };
     const upMock = jest.fn().mockReturnValue(mockUpResult);
@@ -69,36 +61,29 @@ describe('DatabaseHealthIndicator', () => {
     const result = await indicator.isHealthy('database');
 
     expect(mockPrisma.$queryRaw).toHaveBeenCalled();
-    expect(mockPrisma.getPoolStatus).toHaveBeenCalled();
+    expect(mockPrisma.getPoolStatus).not.toHaveBeenCalled();
     expect(mockHealthIndicatorService.check).toHaveBeenCalledWith('database');
-    expect(upMock).toHaveBeenCalledWith({
-      pool: {
-        totalCount: 2,
-        idleCount: 2,
-        activeCount: 0,
-        waitingCount: 0,
-        max: 4,
-        utilizationPercent: 0,
-      },
-    });
+    expect(upMock).toHaveBeenCalledWith();
     expect(result).toEqual(mockUpResult);
   });
 
-  it('should return down status with error message when prisma $queryRaw fails', async () => {
+  it('should return sanitized down status without internal error message when prisma $queryRaw fails', async () => {
     const dbError = new Error('Connection pool exhausted');
     mockPrisma.$queryRaw.mockRejectedValue(dbError);
     const mockDownResult = {
-      database: { status: 'down', message: 'Connection pool exhausted' },
+      database: { status: 'down' },
     };
+    const downMock = jest.fn().mockReturnValue(mockDownResult);
     mockHealthIndicatorService.check.mockReturnValue({
       up: jest.fn(),
-      down: jest.fn().mockReturnValue(mockDownResult),
+      down: downMock,
     });
 
     const result = await indicator.isHealthy('database');
 
     expect(mockPrisma.$queryRaw).toHaveBeenCalled();
     expect(mockHealthIndicatorService.check).toHaveBeenCalledWith('database');
+    expect(downMock).toHaveBeenCalledWith();
     expect(result).toEqual(mockDownResult);
   });
 });

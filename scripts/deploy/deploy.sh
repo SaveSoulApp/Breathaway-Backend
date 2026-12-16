@@ -229,7 +229,6 @@ build_env_vars_string() {
         "GCP_PROJECT_ID=${GCP_PROJECT_ID}"
         "GCP_BUCKET_NAME=${GCP_BUCKET_NAME}"
         "DSAR_EXPORT_BUCKET_NAME=${DSAR_EXPORT_BUCKET_NAME}"
-        "META_VERIFY_TOKEN=${META_VERIFY_TOKEN}"
         "INSTAGRAM_ACCOUNT_ID=${INSTAGRAM_ACCOUNT_ID:-}"
         "FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID}"
         "JWT_EXPIRES_IN=${JWT_EXPIRES_IN}"
@@ -255,6 +254,7 @@ build_env_vars_string() {
         "WHATSAPP_RETRY_BATCH_SIZE=${WHATSAPP_RETRY_BATCH_SIZE}"
         "WHATSAPP_RETRY_CONCURRENCY=${WHATSAPP_RETRY_CONCURRENCY}"
         "SWAGGER_ENABLED=${swagger_enabled}"
+        "TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1}"
         "GCP_OIDC_AUDIENCE=${GCP_OIDC_AUDIENCE}"
         "AUDIT_PUBSUB_TOPIC=${AUDIT_PUBSUB_TOPIC}"
         "CREDIT_EXPIRY_DAYS=${CREDIT_EXPIRY_DAYS}"
@@ -372,7 +372,7 @@ deploy_public_service() {
     deploy_cloud_run_service \
         "${SERVICE_NAME}" \
         "${backend_sa}" \
-        "all" \
+        "${BACKEND_INGRESS:-all}" \
         "true" \
         "${BACKEND_CPU:-${CPU:-2}}" \
         "${BACKEND_MEMORY:-${MEMORY:-2Gi}}" \
