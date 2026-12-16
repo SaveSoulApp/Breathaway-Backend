@@ -6,7 +6,7 @@ import {
   BlockNotFoundException,
 } from '../application/exceptions';
 import { Test, TestingModule } from '@nestjs/testing';
-import { User } from '@prisma/client';
+import { MatchStatus, User } from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
@@ -99,6 +99,9 @@ describe('BlocksService', () => {
 
     service = module.get<BlocksService>(BlocksService);
     prisma = module.get(PrismaService);
+    (prisma.$transaction as jest.Mock).mockImplementation(async (cb) =>
+      cb(prisma),
+    );
   });
 
   afterEach(() => {
@@ -220,6 +223,16 @@ describe('BlocksService', () => {
             },
           },
         },
+      });
+      const [userOneId, userTwoId] = [userId, blockedUserId].sort();
+      expect(prisma.match.updateMany).toHaveBeenCalledWith({
+        where: {
+          userOneId,
+          userTwoId,
+          status: MatchStatus.ACTIVE,
+          deletedAt: null,
+        },
+        data: { status: MatchStatus.BLOCKED },
       });
       expect(result).toEqual(mockResponseData);
     });

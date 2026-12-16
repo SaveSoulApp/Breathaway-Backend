@@ -16,6 +16,7 @@ import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.ser
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { AuditActionType } from '@modules/audit/dto';
+import { BlocksService } from '@modules/blocks/blocks.service';
 
 import { MatchNotFoundException } from './application/exceptions';
 import { MatchListQueryRequestDto } from './dto';
@@ -91,6 +92,7 @@ export class MatchesService extends BaseService {
     logger: LoggerService,
     private readonly prisma: PrismaService,
     private readonly identityCryptoService: IdentityCryptoService,
+    private readonly blocksService: BlocksService,
   ) {
     super(logger);
   }
@@ -119,12 +121,19 @@ export class MatchesService extends BaseService {
       step: 'fetch_many',
     });
 
-    const where = {
+    const blockedPartnerIds =
+      await this.blocksService.getBlockedPartnerIds(userId);
+
+    const where: Prisma.MatchWhereInput = {
       OR: [{ userOneId: userId }, { userTwoId: userId }],
       status: MatchStatus.ACTIVE,
       deletedAt: null,
       userOne: { deletedAt: null },
       userTwo: { deletedAt: null },
+      ...(blockedPartnerIds.length > 0 && {
+        userOneId: { notIn: blockedPartnerIds },
+        userTwoId: { notIn: blockedPartnerIds },
+      }),
     };
 
     const [total, matches] = await Promise.all([
@@ -255,6 +264,7 @@ export class MatchesService extends BaseService {
       where: {
         id: matchId,
         OR: [{ userOneId: userId }, { userTwoId: userId }],
+        status: { not: MatchStatus.BLOCKED },
         deletedAt: null,
         userOne: { deletedAt: null },
         userTwo: { deletedAt: null },
@@ -333,6 +343,17 @@ export class MatchesService extends BaseService {
       throw new MatchNotFoundException('Match not found');
     }
 
+    if (await this.blocksService.isBlocked(match.userOneId, match.userTwoId)) {
+      this.logger.warn(
+        'Match hidden due to active block between participants',
+        {
+          ...ctx,
+          step: 'block_check',
+        },
+      );
+      throw new MatchNotFoundException('Match not found');
+    }
+
     this.logger.debug('Match details fetched successfully', {
       ...ctx,
       step: 'complete',
@@ -395,6 +416,14 @@ export class MatchesService extends BaseService {
         ...ctx,
         step: 'existence_check',
       });
+      throw new MatchNotFoundException('Match not found or already inactive');
+    }
+
+    if (await this.blocksService.isBlocked(match.userOneId, match.userTwoId)) {
+      this.logger.warn(
+        'Match acknowledgment rejected due to active block between participants',
+        { ...ctx, step: 'block_check' },
+      );
       throw new MatchNotFoundException('Match not found or already inactive');
     }
 
@@ -531,6 +560,14 @@ export class MatchesService extends BaseService {
         ...ctx,
         step: 'existence_check',
       });
+      throw new MatchNotFoundException('Match not found or already inactive');
+    }
+
+    if (await this.blocksService.isBlocked(match.userOneId, match.userTwoId)) {
+      this.logger.warn(
+        'Unmatch rejected due to active block between participants',
+        { ...ctx, step: 'block_check' },
+      );
       throw new MatchNotFoundException('Match not found or already inactive');
     }
 

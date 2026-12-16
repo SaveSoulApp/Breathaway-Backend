@@ -19,6 +19,7 @@ import {
   createPrismaMock,
   MockPrismaService,
 } from '@infrastructure/database/tests/mocks/prisma.mock';
+import { BlocksService } from '@modules/blocks/blocks.service';
 import { CreditsService } from '@modules/credits/credits.service';
 import { IdentitiesService } from '@modules/identities/identities.service';
 import { MatchResolverService } from '@modules/match-resolver/match-resolver.service';
@@ -30,6 +31,7 @@ import {
   InsufficientCreditsException,
   InvalidLikeStateException,
   InvalidMaskedHintException,
+  LikeBlockedException,
   LikeNotFoundException,
   MissingTargetIdentityException,
   SelfLikeException,
@@ -49,6 +51,7 @@ describe('LikesService', () => {
   >;
   let matchResolverServiceMock: jest.Mocked<MatchResolverService>;
   let creditsServiceMock: jest.Mocked<CreditsService>;
+  let blocksServiceMock: { isBlocked: jest.Mock };
   let eventEmitterMock: { emit: jest.Mock };
   let loggerServiceMock: jest.Mocked<LoggerService>;
 
@@ -151,6 +154,10 @@ describe('LikesService', () => {
       resolveFromLike: jest.fn().mockResolvedValue(null),
     } as unknown as jest.Mocked<MatchResolverService>;
 
+    blocksServiceMock = {
+      isBlocked: jest.fn().mockResolvedValue(false),
+    };
+
     loggerServiceMock = {
       forContext: jest.fn().mockReturnValue({
         log: jest.fn(),
@@ -171,6 +178,7 @@ describe('LikesService', () => {
         { provide: IdentityCryptoService, useValue: identityCryptoServiceMock },
         { provide: IdentitiesService, useValue: identitiesServiceMock },
         { provide: MatchResolverService, useValue: matchResolverServiceMock },
+        { provide: BlocksService, useValue: blocksServiceMock },
         {
           provide: CreditsService,
           useValue: {
@@ -1271,6 +1279,26 @@ describe('LikesService', () => {
       await expect(
         service.updateLabel(likeId, userId, updateDto),
       ).rejects.toThrow(dbError);
+    });
+  });
+
+  describe('block enforcement', () => {
+    it('should throw LikeBlockedException in canCreate when an active block exists', async () => {
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      blocksServiceMock.isBlocked.mockResolvedValueOnce(true);
+
+      await expect(service.canCreate(userId, dtoWithId)).rejects.toThrow(
+        LikeBlockedException,
+      );
+    });
+
+    it('should throw LikeBlockedException in create when an active block exists', async () => {
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      blocksServiceMock.isBlocked.mockResolvedValueOnce(true);
+
+      await expect(service.create(userId, dtoWithId)).rejects.toThrow(
+        LikeBlockedException,
+      );
     });
   });
 });

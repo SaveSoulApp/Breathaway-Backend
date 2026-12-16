@@ -12,6 +12,7 @@ export const DOMAIN_EXCEPTION_HTTP_MAP: Record<string, HttpStatus> = {
   LikeNotFoundException: HttpStatus.NOT_FOUND,
   InvalidLikeStateException: HttpStatus.BAD_REQUEST,
   InvalidMaskedHintException: HttpStatus.BAD_REQUEST,
+  LikeBlockedException: HttpStatus.FORBIDDEN,
   MessageNotFoundException: HttpStatus.NOT_FOUND,
   ChatRoomNotFoundException: HttpStatus.NOT_FOUND,
   ChatRoomAccessForbiddenException: HttpStatus.FORBIDDEN,

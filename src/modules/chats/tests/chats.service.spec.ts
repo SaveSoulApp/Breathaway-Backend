@@ -311,6 +311,24 @@ describe('ChatsService', () => {
         InternalServerErrorException,
       );
     });
+
+    it('should throw UserBlockedException when an active block exists', async () => {
+      mockChatRoomQuery.single.mockResolvedValueOnce({
+        data: {
+          id: 'room-1',
+          userOneId: 'user-1',
+          userTwoId: 'user-2',
+          wrappedRoomKey: 'mock-wrapped-key',
+          roomKeyId: 'chat-v1',
+        },
+        error: null,
+      });
+      blocksService.isBlocked.mockResolvedValueOnce(true);
+
+      await expect(service.getMessages('user-1', 'room-1', {})).rejects.toThrow(
+        UserBlockedException,
+      );
+    });
   });
 
   describe('getMessages', () => {
@@ -404,6 +422,24 @@ describe('ChatsService', () => {
 
       await expect(service.getMessages('user-1', 'room-1', {})).rejects.toThrow(
         InternalServerErrorException,
+      );
+    });
+
+    it('should throw UserBlockedException when an active block exists', async () => {
+      mockChatRoomQuery.single.mockResolvedValueOnce({
+        data: {
+          id: 'room-1',
+          userOneId: 'user-1',
+          userTwoId: 'user-2',
+          wrappedRoomKey: 'mock-wrapped-key',
+          roomKeyId: 'chat-v1',
+        },
+        error: null,
+      });
+      blocksService.isBlocked.mockResolvedValueOnce(true);
+
+      await expect(service.getMessages('user-1', 'room-1', {})).rejects.toThrow(
+        UserBlockedException,
       );
     });
   });
@@ -777,6 +813,18 @@ describe('ChatsService', () => {
         service.markMessageRead('user-1', 'room-1', { messageId: 'msg-1' }),
       ).rejects.toThrow(InternalServerErrorException);
     });
+
+    it('should throw UserBlockedException when an active block exists', async () => {
+      mockChatRoomQuery.single.mockResolvedValueOnce({
+        data: { id: 'room-1', userOneId: 'user-1', userTwoId: 'user-2' },
+        error: null,
+      });
+      blocksService.isBlocked.mockResolvedValueOnce(true);
+
+      await expect(
+        service.markMessageRead('user-1', 'room-1', { messageId: 'msg-1' }),
+      ).rejects.toThrow(UserBlockedException);
+    });
   });
 
   describe('deleteMessages', () => {
@@ -969,6 +1017,26 @@ describe('ChatsService', () => {
       ).rejects.toThrow(MessageNotFoundException);
     });
 
+    it('should throw UserBlockedException when an active block exists on deleteMessages', async () => {
+      mockChatRoomQuery.single.mockResolvedValueOnce({
+        data: {
+          id: 'room-1',
+          userOneId: 'user-1',
+          userTwoId: 'user-2',
+          wrappedRoomKey: 'key',
+          roomKeyId: 'chat_v1',
+        },
+        error: null,
+      });
+      blocksService.isBlocked.mockResolvedValueOnce(true);
+
+      await expect(
+        service.deleteMessages('user-1', 'room-1', {
+          messageIds: ['msg-1'],
+        }),
+      ).rejects.toThrow(UserBlockedException);
+    });
+
     it('should throw MessageNotFoundException if one message in batch is missing', async () => {
       mockChatRoomQuery.single.mockResolvedValueOnce({
         data: {
@@ -1140,6 +1208,23 @@ describe('ChatsService', () => {
         data: null,
         error: { message: 'Database error' },
       });
+
+      await expect(service.getRooms('user-1', { limit: 20 })).rejects.toThrow(
+        InternalServerErrorException,
+      );
+    });
+
+    it('should fail closed and throw InternalServerErrorException if block lookup fails during getRooms', async () => {
+      const mockRooms = [
+        { id: 'room-1', userOneId: 'user-1', userTwoId: 'user-2' },
+      ];
+      mockChatRoomQuery.limit.mockResolvedValueOnce({
+        data: mockRooms,
+        error: null,
+      });
+      (prisma.block.findMany as jest.Mock).mockRejectedValueOnce(
+        new Error('Prisma failure'),
+      );
 
       await expect(service.getRooms('user-1', { limit: 20 })).rejects.toThrow(
         InternalServerErrorException,

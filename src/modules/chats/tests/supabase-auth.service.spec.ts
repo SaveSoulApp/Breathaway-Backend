@@ -101,7 +101,8 @@ describe('SupabaseAuthService', () => {
         {
           secret: mockPrivateKey.replace(/\\n/g, '\n'),
           algorithm: 'ES256',
-          expiresIn: '1h',
+          expiresIn: '15m',
+          issuer: 'https://breathaway.app',
           keyid: mockKeyId,
         },
       );
@@ -136,7 +137,8 @@ describe('SupabaseAuthService', () => {
         {
           secret: mockPrivateKey.replace(/\\n/g, '\n'),
           algorithm: 'ES256',
-          expiresIn: '1h',
+          expiresIn: '15m',
+          issuer: 'https://breathaway.app',
         },
       );
       expect(result).toBe(mockToken);

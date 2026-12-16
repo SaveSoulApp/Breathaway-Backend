@@ -12,6 +12,7 @@ import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.ser
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { AuditActionType } from '@modules/audit/dto';
+import { BlocksService } from '@modules/blocks/blocks.service';
 import { CreditsService } from '@modules/credits/credits.service';
 import { IdentitiesService } from '@modules/identities/identities.service';
 import { MatchResolverService } from '@modules/match-resolver/match-resolver.service';
@@ -23,6 +24,7 @@ import {
   InsufficientCreditsException,
   InvalidLikeStateException,
   InvalidMaskedHintException,
+  LikeBlockedException,
   LikeNotFoundException,
   MissingTargetIdentityException,
   SelfLikeException,
@@ -67,6 +69,7 @@ export class LikesService extends BaseService {
     private readonly identitiesService: IdentitiesService,
     private readonly matchResolverService: MatchResolverService,
     private readonly creditsService: CreditsService,
+    private readonly blocksService: BlocksService,
   ) {
     super(logger);
   }
@@ -131,6 +134,13 @@ export class LikesService extends BaseService {
 
     if (targetIdentity.userId === userId) {
       throw new SelfLikeException();
+    }
+
+    if (
+      targetIdentity.userId &&
+      (await this.blocksService.isBlocked(userId, targetIdentity.userId))
+    ) {
+      throw new LikeBlockedException();
     }
 
     const existingLike = await this.prisma.like.findFirst({
@@ -335,6 +345,18 @@ export class LikesService extends BaseService {
         targetIdentityId,
       });
       throw new SelfLikeException();
+    }
+
+    if (
+      targetIdentity.userId &&
+      (await this.blocksService.isBlocked(userId, targetIdentity.userId))
+    ) {
+      this.logger.warn('Like creation failed: active block exists', {
+        ...ctx,
+        step: 'block_validation',
+        targetIdentityId,
+      });
+      throw new LikeBlockedException();
     }
 
     this.logger.debug('Target identity validated', {

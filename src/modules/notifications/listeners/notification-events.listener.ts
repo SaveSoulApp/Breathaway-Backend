@@ -350,8 +350,38 @@ export class NotificationEventsListener extends BaseService {
       return;
     }
 
-    // Check notification preferences if recipient is a registered user
+    // Skip notification if an active block exists between sender and target user
     if (targetIdentity.userId) {
+      const activeBlock = await this.prisma.block.findFirst({
+        where: {
+          deletedAt: null,
+          OR: [
+            {
+              blockerUserId: event.userId,
+              blockedUserId: targetIdentity.userId,
+            },
+            {
+              blockerUserId: targetIdentity.userId,
+              blockedUserId: event.userId,
+            },
+          ],
+        },
+        select: { id: true },
+      });
+
+      if (activeBlock) {
+        this.logger.debug(
+          'Active block exists between sender and target user; skipping WhatsApp like notification',
+          {
+            senderUserId: event.userId,
+            targetUserId: targetIdentity.userId,
+            targetIdentityId: targetIdentity.id,
+            step: 'skip_blocked_users',
+          },
+        );
+        return;
+      }
+
       const preferences = await this.preferencesService.getPreferences(
         targetIdentity.userId,
       );
