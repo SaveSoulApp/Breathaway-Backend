@@ -45,14 +45,18 @@ BreathAway has split OpenAPI configurations to keep documentation lean and tailo
 
 ---
 
-## 🔒 Accessing Swagger in Local Development
+## 🔒 Accessing Swagger in Local & Non-Production Environments
+
+Swagger, ReDoc, and the static `/docs` bundle are **disabled by default (`SWAGGER_ENABLED=false`)** and are **hard-blocked in production** (`NODE_ENV === 'production'` or `DEPLOYMENT_ENV === 'production'`) by `setupSwagger()` in `src/config/swagger.config.ts`.
 
 To view the Swagger documents locally:
 
 1. Ensure the application is started: `pnpm run start:dev`
-2. Make sure Swagger is enabled in your `.env` file:
+2. Enable Swagger explicitly in your `.env` file alongside Basic Auth credentials:
    ```env
    SWAGGER_ENABLED=true
+   SWAGGER_USERNAME=<local-username>
+   SWAGGER_PASSWORD=<local-password>
    ```
 3. Open your browser and visit:
    - **Public APIs**:
@@ -63,4 +67,4 @@ To view the Swagger documents locally:
      - ReDoc UI: [http://localhost:3000/api/admin/redoc](http://localhost:3000/api/admin/redoc)
 
 > [!NOTE]
-> Swagger endpoints may be protected with basic authentication in staging/production environments to prevent leaking API specifications. Use the configured Swagger username and password retrieved from environment variables (or GCP Secret Manager) to authenticate.
+> Whenever `SWAGGER_ENABLED=true` (local or staging/dev), all documentation routes (`/api/public`, `/api/admin`, `/docs`, and OpenAPI JSON/YAML specs) are gated by HTTP Basic Auth (`applySwaggerBasicAuth()` using `crypto.timingSafeEqual`). Path matching (`isDocumentationPath()` in `src/config/swagger.constants.ts`) normalizes percent-encoding, repeated slashes, trailing slashes, and case to prevent auth bypasses.
