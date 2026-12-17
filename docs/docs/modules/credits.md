@@ -400,13 +400,13 @@ To guarantee 100% financial consistency across all layers:
 
 ## 🏗 Architecture Decisions
 
-| Decision                                                | Rationale                                                                                                                                                 |
-| :------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| FIFO in `getBalance`, not aggregate                     | Aggregate is bundle-blind: cannot determine which debit was charged against which bundle, producing wrong results when some bundles have expired          |
-| `getBalance` is cron-independent                        | The Pub/Sub fan-out pipeline can be delayed hours by backlog or misconfiguration; balance correctness must not depend on it                               |
-| `EXPIRED` DEBITs excluded from `getBalance`             | Including them would double-deduct: the expired bundle's CREDIT is already excluded; subtracting the EXPIRED DEBIT again would produce a negative balance |
-| Cron includes `EXPIRED` DEBITs in its own `totalDebits` | How idempotency works: existing EXPIRED rows inflate `totalDebits`, making bundles appear fully consumed → `unusedAmount = 0` → no duplicate row          |
-| `getExpiringCredits` powers `handleExpiryWarningBatch`  | Guarantees warning notifications match the app UI and `getBalance()` with single-source-of-truth FIFO allocation, eliminating `EXPIRED` double-deduction  |
+| Decision                                                | Rationale                                                                                                                                                                    |
+| :------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FIFO in `getBalance`, not aggregate                     | Aggregate is bundle-blind: cannot determine which debit was charged against which bundle, producing wrong results when some bundles have expired                             |
+| `getBalance` is cron-independent                        | The Pub/Sub fan-out pipeline can be delayed hours by backlog or misconfiguration; balance correctness must not depend on it                                                  |
+| `EXPIRED` DEBITs excluded from `getBalance`             | Including them would double-deduct: the expired bundle's CREDIT is already excluded; subtracting the EXPIRED DEBIT again would produce a negative balance                    |
+| Cron includes `EXPIRED` DEBITs in its own `totalDebits` | How idempotency works: existing EXPIRED rows inflate `totalDebits`, making bundles appear fully consumed → `unusedAmount = 0` → no duplicate row                             |
+| `getExpiringCredits` powers `handleExpiryWarningBatch`  | Guarantees warning notifications match the app UI and `getBalance()` with single-source-of-truth FIFO allocation, eliminating `EXPIRED` double-deduction                     |
 | Per-user `SELECT ... FOR UPDATE` row lock               | Serializes concurrent `consumeCredits()` calls inside `$transaction` (`SELECT id FROM "User" WHERE id = $1 FOR UPDATE`) to eliminate `READ COMMITTED` TOCTOU double-spending |
-| Fan-out via Pub/Sub                                     | Synchronous processing of all users at once would block the API and timeout on large user bases                                                           |
-| Append-only ledger                                      | Immutable audit trail; balances are always fully derivable from history; no risk of cached balance drift                                                  |
+| Fan-out via Pub/Sub                                     | Synchronous processing of all users at once would block the API and timeout on large user bases                                                                              |
+| Append-only ledger                                      | Immutable audit trail; balances are always fully derivable from history; no risk of cached balance drift                                                                     |

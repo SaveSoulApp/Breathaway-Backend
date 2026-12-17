@@ -94,7 +94,6 @@ flowchart TD
 
 2. **Resolution Layer (`src/common/utils/request.utils.ts`)**:
    All internal services, guards, interceptors, and decorators call `extractClientIp(req)`:
-
    - **Step 1 — `X-Forwarded-For` (Right-to-Left Public Hop)**: Splits comma-separated entries, normalizes and validates each via `cleanIp()` (which strips ports, strips `::ffff:` IPv4-mapped prefixes, and requires `net.isIP(candidate) !== 0`), and scans **from right to left** for the first entry where `!isInternalOrLinkLocal(ip)`. If all valid entries are internal (e.g. local dev), falls back to the rightmost valid entry.
    - **Step 2 — `req.ip`**: Uses Express's hop-bounded `req.ip` validated through `cleanIp()`.
    - **Step 3 — `req.socket.remoteAddress`**: Direct TCP socket fallback validated through `cleanIp()`.
@@ -120,14 +119,14 @@ flowchart TD
 
 This architecture is verified by 14 unit tests in `src/common/tests/utils/request.utils.spec.ts`:
 
-| Scenario Tested | Verified Outcome |
-| :--- | :--- |
-| Spoofable `CF-Connecting-IP` and `X-Real-IP` present | Ignored; prefers `X-Forwarded-For` or falls back to `req.ip` |
-| Multi-hop `X-Forwarded-For` with spoofed leftmost IP | Selects rightmost public IP (`44.192.105.200`) |
-| Trailing internal link-local / loopback hops on right | Skips `169.254.1.1` and selects rightmost public IP (`49.43.243.125`) |
-| All `X-Forwarded-For` entries internal (local dev) | Falls back gracefully to rightmost valid entry (`10.0.0.1`) |
+| Scenario Tested                                          | Verified Outcome                                                         |
+| :------------------------------------------------------- | :----------------------------------------------------------------------- |
+| Spoofable `CF-Connecting-IP` and `X-Real-IP` present     | Ignored; prefers `X-Forwarded-For` or falls back to `req.ip`             |
+| Multi-hop `X-Forwarded-For` with spoofed leftmost IP     | Selects rightmost public IP (`44.192.105.200`)                           |
+| Trailing internal link-local / loopback hops on right    | Skips `169.254.1.1` and selects rightmost public IP (`49.43.243.125`)    |
+| All `X-Forwarded-For` entries internal (local dev)       | Falls back gracefully to rightmost valid entry (`10.0.0.1`)              |
 | Non-IP header injection (`../../batch`, `user:123:evil`) | Rejected by `net.isIP()`; falls back to valid `req.socket.remoteAddress` |
-| Port number & bracketed IPv6 sanitization | Strips IPv4 ports and `[2001:db8::1]:8080` brackets cleanly |
+| Port number & bracketed IPv6 sanitization                | Strips IPv4 ports and `[2001:db8::1]:8080` brackets cleanly              |
 
 ---
 

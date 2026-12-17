@@ -62,7 +62,7 @@ Every issued refresh token is persisted in PostgreSQL as a `UserSession` record:
 | **`familyId`**  | String (`@@index`)          | Lineage identifier (24-character nanoid) shared across all tokens generated in a continuous rotation chain on a single device.            |
 | **`deviceId`**  | String?                     | Hardware or installation identifier passed via client headers (`x-device-id`).                                                            |
 | **`userAgent`** | String?                     | Client application and OS string recorded from `x-user-agent` or standard `user-agent`.                                                   |
-| **`ipAddress`** | String?                     | Client IP address resolved via bounded `TRUST_PROXY_HOPS` and rightmost public `X-Forwarded-For` hop (`extractClientIp`).              |
+| **`ipAddress`** | String?                     | Client IP address resolved via bounded `TRUST_PROXY_HOPS` and rightmost public `X-Forwarded-For` hop (`extractClientIp`).                 |
 | **`expiresAt`** | DateTime (`@@index`)        | Expiration timestamp matching the token's JWT `exp` claim.                                                                                |
 | **`revokedAt`** | DateTime?                   | Timestamp marking when this session was rotated, signed out, or invalidated.                                                              |
 
