@@ -113,7 +113,7 @@ export const envValidationSchema = Joi.object({
   SUPABASE_URL: Joi.string().uri().optional(),
   SUPABASE_SERVICE_ROLE_KEY: Joi.string().optional(),
   SUPABASE_JWT_PRIVATE_KEY: Joi.string().optional(),
-  SUPABASE_JWT_KEY_ID: Joi.string().optional(),
+  SUPABASE_JWT_KEY_ID: Joi.string().empty('').optional(),
 
   // ============================================================================
   // 7. Payments & Subscriptions (Gateways & In-App Purchases)
@@ -161,10 +161,10 @@ export const envValidationSchema = Joi.object({
   EMAIL_FROM_NAME: Joi.string().default('BreathAway'),
   BREVO_API_KEY: Joi.string().optional(),
   RESEND_API_KEY: Joi.string().optional(),
-  MAILGUN_API_KEY: Joi.string().optional(),
-  MAILGUN_DOMAIN: Joi.string().optional(),
-  MAILGUN_HOST: Joi.string().optional(),
-  SENDGRID_API_KEY: Joi.string().optional(),
+  MAILGUN_API_KEY: Joi.string().empty('').optional(),
+  MAILGUN_DOMAIN: Joi.string().empty('').optional(),
+  MAILGUN_HOST: Joi.string().empty('').optional(),
+  SENDGRID_API_KEY: Joi.string().empty('').optional(),
   WHATSAPP_PROVIDER: Joi.string().valid('liteapp', 'meta').default('liteapp'),
   LITEAPP_WHATSAPP_URL: Joi.string().uri().default('https://www.liteapp.store'),
   LITEAPP_WHATSAPP_KEY: Joi.string().optional(),
@@ -217,8 +217,8 @@ export const envValidationSchema = Joi.object({
   }),
   GCP_BUCKET_NAME: Joi.string().default('breathaway-documents'),
   GCP_SECRET_CACHE_TTL_MS: Joi.number().integer().min(0).default(60000),
-  GCP_OIDC_AUDIENCE: Joi.string().optional(),
-  GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS: Joi.string().optional(),
+  GCP_OIDC_AUDIENCE: Joi.string().empty('').optional(),
+  GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS: Joi.string().empty('').optional(),
   GCP_ADMIN_OIDC_AUDIENCE: Joi.string().optional(),
   GCP_ADMIN_IAM_ROLES: Joi.string().optional(),
 

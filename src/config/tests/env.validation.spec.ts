@@ -425,6 +425,31 @@ describe('envValidationSchema', () => {
       );
     });
 
+    it('should treat empty string optional deploy variables as undefined', () => {
+      const { error, value } = envValidationSchema.validate(
+        {
+          ...baseValidEnv,
+          MAILGUN_API_KEY: '',
+          MAILGUN_DOMAIN: '',
+          MAILGUN_HOST: '',
+          SENDGRID_API_KEY: '',
+          SUPABASE_JWT_KEY_ID: '',
+          GCP_OIDC_AUDIENCE: '',
+          GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS: '',
+        },
+        envValidationOptions,
+      );
+
+      expect(error).toBeUndefined();
+      expect(value.MAILGUN_API_KEY).toBeUndefined();
+      expect(value.MAILGUN_DOMAIN).toBeUndefined();
+      expect(value.MAILGUN_HOST).toBeUndefined();
+      expect(value.SENDGRID_API_KEY).toBeUndefined();
+      expect(value.SUPABASE_JWT_KEY_ID).toBeUndefined();
+      expect(value.GCP_OIDC_AUDIENCE).toBeUndefined();
+      expect(value.GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS).toBeUndefined();
+    });
+
     it('should validate and accept Cashfree payment gateway credentials when provided', () => {
       const { error, value } = envValidationSchema.validate(
         {
