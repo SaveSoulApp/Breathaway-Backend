@@ -49,31 +49,29 @@ flowchart TD
     Client["Client Application (Mobile / Web)"] -->|"Bearer <access_token>"| API["Google Cloud Run (backend-service)"]
 
     subgraph AuthPipeline["JwtAuthGuard / JwtStrategy Validation Pipeline"]
-        Crypto["1. Passport JWT Verify<br/>• Cryptographic signature<br/>• Audience (breathaway-api)<br/>• Expiration (exp)"]
-        CacheCheck{"2. Redis Set Check<br/>SISMEMBER user:active:userId jti"}
-        RevokeCheck{"3. Blacklist Check<br/>EXISTS auth:revoked:jti"}
-        DBFallback["4. Cloud SQL Fallback<br/>prisma.user.findUnique"]
-        WarmPipeline["5. Atomic Pipeline<br/>saddWithExpire (TTL 300s)"]
+        Crypto["1. Passport JWT Verify<br/>• HS256 alg pinned<br/>• Audience & Issuer<br/>• Reject token_type claim"]
+        RevokeCheck{"2a. Blacklist MGET<br/>JTI / familyId / user cutoff"}
+        CacheCheck{"2b. Redis Set Check<br/>SISMEMBER user:active:userId jti"}
+        DBFallback["3. Cloud SQL Fallback<br/>User (deletedAt: null) &<br/>active UserSession (familyId)"]
+        WarmPipeline["4. Atomic Pipeline<br/>saddWithExpire (TTL 300s)"]
     end
 
     subgraph Storage["Infrastructure Layer"]
-        Redis[("Upstash Redis Cache<br/>In-Memory Sets")]
+        Redis[("Upstash Redis Cache<br/>TLS rediss:// in prod")]
         Postgres[("Cloud SQL PostgreSQL<br/>Primary ACID Store")]
     end
 
     API --> Crypto
+    Crypto --> RevokeCheck
     Crypto --> CacheCheck
+    RevokeCheck -- "Revoked" --> Revoked401["401 Unauthorized: Session Revoked<br/>(Zero DB Queries)"]
+    RevokeCheck -- "Not Revoked" --> CacheCheck
     CacheCheck -- "Set Hit (1)<br/>~1.16ms" --> Authorized["200 OK: Controller Invoked"]
-    CacheCheck -- "Set Miss (0)" --> RevokeCheck
-    RevokeCheck -- "Revoked (1)" --> Revoked401["401 Unauthorized: Session Revoked<br/>(Zero DB Queries)"]
-    RevokeCheck -- "Not Revoked (0)" --> DBFallback
+    CacheCheck -- "Set Miss (0)" --> DBFallback
     DBFallback --> Postgres
     Postgres --> WarmPipeline
     WarmPipeline --> Redis
     WarmPipeline --> Authorized
-
-    CacheCheck -.-> Redis
-    RevokeCheck -.-> Redis
 ```
 
 ---
@@ -159,31 +157,17 @@ flowchart TD
 When a user logs out from one device (e.g., logging out of a shared tablet while remaining logged in on their phone):
 
 1. The client invokes `POST /api/v1/auth/signout` with its `refreshToken`.
-2. `AuthController` extracts the active access token's `jti` via the `@CurrentJti()` route parameter decorator:
-   ```typescript
-   @Post('signout')
-   async signout(
-     @CurrentUserId() userId: string,
-     @CurrentJti() accessJti?: string,
-     @Body() dto?: SignoutRequestDto,
-   ): Promise<void> {
-     await this.authService.signout(userId, dto, accessJti);
-   }
-   ```
-3. `JwtAuthCacheService.removeToken(userId, accessJti)` executes `SREM user:active:<userId> <accessJti>`.
-4. `JwtAuthCacheService.revokeAccessToken(accessJti)` creates an immediate blacklist marker:
-   - **Key**: `auth:revoked:<accessJti>`
-   - **Value**: `'1'`
-   - **TTL**: 15 minutes (`REVOKED_TOKEN_TTL_SECONDS = 900`, matching access token lifespan).
-5. **Outcome**: The user's other devices remain untouched and warm in Redis. The signed-out device is rejected immediately if it attempts to reuse its access token.
+2. `AuthTokenService.revokeSession(userId, refreshToken)` cryptographically verifies the `refreshToken` signature, `${JWT_AUDIENCE}:refresh` audience, `issuer`, and `sub === userId`, then marks matching `UserSession` rows (`familyId`) as `revokedAt = now()`.
+3. `JwtAuthCacheService.revokeFamily(familyId)` stamps `auth:revoked:family:<familyId> = 1` (`REVOKED_TOKEN_TTL_SECONDS = 900`) and `revokeUser(userId)` clears `user:active:<userId>`.
+4. **Outcome**: All access tokens belonging to that `familyId` are rejected immediately even before expiration, while sessions on the user's other devices remain valid.
 
 ### 2. Global Signout
 
 When `POST /api/v1/auth/signout` is called without a `refreshToken`:
 
-1. `AuthTokenService` invalidates all database refresh sessions for that user.
-2. `JwtAuthCacheService.revokeUser(userId)` executes `DEL user:active:<userId>`.
-3. All devices are immediately evicted from the warm cache. Any subsequent request from any device triggers a database lookup, which detects that sessions are revoked.
+1. `AuthTokenService` invalidates all active database refresh sessions for `userId`.
+2. `JwtAuthCacheService.revokeAllBefore(userId)` records `auth:revoked:user:<userId>` (epoch seconds cutoff, TTL 900s) and `revokeUser(userId)` deletes `user:active:<userId>`.
+3. All devices are immediately rejected in Redis (any access token with `iat < revokedBefore`) and at the database layer.
 
 ### 3. Account Deletion & Soft-Delete Synchronization
 
@@ -195,9 +179,9 @@ When an account is deleted via `DELETE /api/v1/auth/me` or soft-deleted by an ad
 
 ---
 
-## 6. The 4-Step `JwtStrategy` Verification Sequence
+## 6. The `JwtStrategy` Verification Sequence
 
-The complete verification sequence executed on every authenticated request is illustrated below:
+`JwtStrategy` pins `algorithms: ['HS256']`, requires non-empty `sub` and `familyId`, and rejects any token carrying a `token_type` claim (blocking refresh tokens from access-protected endpoints). It then checks `isTokenRevoked` (`mget` over `auth:revoked:<jti>`, `auth:revoked:family:<familyId>`, and `auth:revoked:user:<userId>`) in parallel with `isUserActive` (`SISMEMBER`), falling back to PostgreSQL (`user` + active `userSession` for `familyId`) on cache miss:
 
 ```mermaid
 sequenceDiagram
@@ -365,13 +349,13 @@ The initial cold request pays the standard 11.5 ms PostgreSQL lookup cost to ver
 
 ## 10. Configuration Reference
 
-| Environment Variable       | Type    | Default | Required | Description                                                                                                          |
-| :------------------------- | :------ | :-----: | :------: | :------------------------------------------------------------------------------------------------------------------- |
-| `JWT_CACHE_ENABLED`        | Boolean | `true`  |    No    | Feature flag to toggle Redis JWT active session caching. When `false`, all validations route directly to PostgreSQL. |
-| `JWT_CACHE_TTL_SECONDS`    | Number  |  `300`  |    No    | Sliding TTL for active session sets (in seconds). Defaults to 300 (5 minutes) if set to 0, negative, or `NaN`.       |
-| `REDIS_CONNECT_TIMEOUT_MS` | Number  | `5000`  |    No    | TCP connect timeout in milliseconds for the Redis client on Cloud Run.                                               |
-| `REDIS_COMMAND_TIMEOUT_MS` | Number  | `3000`  |    No    | Execution timeout in milliseconds for individual Redis read/write commands.                                          |
-| `REDIS_URL`                | String  |    —    |   Yes    | Full Redis connection URI (e.g., `redis://default:token@host:6379`).                                                 |
+| Environment Variable       | Type    | Default | Required | Description                                                                                                                                                                     |
+| :------------------------- | :------ | :-----: | :------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `JWT_CACHE_ENABLED`        | Boolean | `true`  |    No    | Feature flag to toggle Redis JWT active session caching. When `false`, all validations route directly to PostgreSQL.                                                            |
+| `JWT_CACHE_TTL_SECONDS`    | Number  |  `300`  |    No    | Sliding TTL for active session sets (in seconds). Defaults to 300 (5 minutes) if set to 0, negative, or `NaN`.                                                                  |
+| `REDIS_CONNECT_TIMEOUT_MS` | Number  | `5000`  |    No    | TCP connect timeout in milliseconds for the Redis client on Cloud Run.                                                                                                          |
+| `REDIS_COMMAND_TIMEOUT_MS` | Number  | `3000`  |    No    | Execution timeout in milliseconds for individual Redis read/write commands.                                                                                                     |
+| `REDIS_URL`                | String  |    —    |   Yes    | Full Redis connection URI. Must use TLS (`rediss://`, with `rejectUnauthorized: true`) when `NODE_ENV=production` (enforced by both `envValidationSchema` and `redisProvider`). |
 
 ---
 

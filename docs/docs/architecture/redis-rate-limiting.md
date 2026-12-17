@@ -17,8 +17,8 @@ Because BreathAway runs horizontally across stateless **Google Cloud Run** conta
 ```mermaid
 flowchart TD
     REQ[Incoming HTTP Request] --> SKIP{"@SkipAllThrottles()?"}
-    SKIP -- Yes --> ALLOW[Bypass ThrottlerGuard<br/>e.g. Health, Webhooks, PubSub]
-    SKIP -- No --> GUARD["ThrottlerGuard<br/>(IP via @ClientIp() / User key)"]
+    SKIP -- Yes --> ALLOW[Bypass ThrottlerGuard<br/>Only /health, PubSub, Internal Jobs, Signature-Guarded Webhooks]
+    SKIP -- No --> GUARD["ThrottlerGuard<br/>(Rightmost Public IP via @ClientIp() / User key)"]
     GUARD --> FLAG{"IS_THROTTLING_ENABLED_VIA_REDIS<br/>& REDIS_CLIENT active?"}
     FLAG -- "No / Redis Error" --> MEM["In-Memory Fallback<br/>(ThrottlerStorageService)"]
     FLAG -- Yes --> LUA["Redis EVAL: THROTTLER_INCREMENT_LUA_SCRIPT<br/>KEYS: [hitsKey, blockKey]"]
@@ -30,10 +30,10 @@ flowchart TD
 ### Key Design Guarantees
 
 1. **Atomic Check-Increment-Expire-Block**: `THROTTLER_INCREMENT_LUA_SCRIPT` executes `PTTL` (block check), `INCR`, `PEXPIRE` (with zombie-key `-1` protection), and optional lockout (`SET ... PX`) inside a single Redis Lua execution—eliminating race conditions across concurrent Cloud Run containers.
-2. **Feature Flag & Graceful Degradation**: Controlled by `IS_THROTTLING_ENABLED_VIA_REDIS` (defaults to `true`). If disabled or if Redis encounters a transient network error, `ThrottlerStorageRedisService` logs a warning (`step: 'redis_throttler_fallback'`) and degrades seamlessly to process-local `ThrottlerStorageService` without dropping user traffic.
-3. **Named Multi-Tier Policies & Exclusions**:
-   - **Global Bypass**: `@SkipAllThrottles()` (`src/common/decorators/skip-all-throttles.decorator.ts`) disables all throttler tiers (`short`, `medium`, `long`) on infrastructure ingress endpoints (health probes, Pub/Sub push ingestion, internal Cloud Scheduler jobs, and store webhooks).
-   - **Modular Domain Policies**: Endpoint-specific limits are isolated into dedicated constant files (`auth-throttle.constants.ts`, `otp-throttle.constants.ts`, `payments-throttle.constants.ts`, `legal-throttle.constants.ts`, `sessions-throttle.constants.ts`).
+2. **Feature Flag, TLS & Graceful Degradation**: Controlled by `IS_THROTTLING_ENABLED_VIA_REDIS` (defaults to `true` across `common.base.sh`, `common.dev.sh`, `common.prod.sh`, and `env.validation.ts`). Production deployments enforce `rediss://` TLS in `REDIS_URL`. If disabled or if Redis encounters a transient network error, `ThrottlerStorageRedisService` logs a warning (`step: 'redis_throttler_fallback'`) and degrades seamlessly to process-local `ThrottlerStorageService` without dropping user traffic.
+3. **Named Multi-Tier Policies & Restricted Exclusions**:
+   - **Global Bypass**: `@SkipAllThrottles()` (`src/common/decorators/skip-all-throttles.decorator.ts`) is strictly limited to liveness probes (`GET /health`), Pub/Sub push ingestion, internal Cloud Scheduler jobs, and signature-verified webhooks (`/api/v1/webhooks/*`, `/api/v1/subscriptions/webhooks/google`). Note that `/ready` enforces a dedicated `@Throttle` (`10/1s`, `30/10s`, `100/60s`) rather than bypassing throttling.
+   - **Modular Domain Policies**: Endpoint-specific limits are isolated into dedicated constant files (`auth-throttle.constants.ts`, `otp-throttle.constants.ts`, `payments-throttle.constants.ts`, `legal-throttle.constants.ts`, `sessions-throttle.constants.ts`), with `AUTH_STRICT_THROTTLE` also protecting `POST /api/v1/identities/lookup` and `POST /api/v1/users/me/export`.
 
 ---
 
