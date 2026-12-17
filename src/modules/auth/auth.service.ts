@@ -1,12 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
-import {
-  AuthCredentialType,
-  IdentityType,
-  LikeStatus,
-  User,
-} from '@prisma/client';
+import { AuthCredentialType, IdentityType, LikeStatus } from '@prisma/client';
 
-import { buildInitialConsentRecords } from '@common/utils/consent.utils';
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { extractCountryCodeFromPhone } from '@common/utils/phone.utils';
@@ -31,7 +25,6 @@ import {
   AccountNotFoundException,
   AuthTypeMismatchException,
   CredentialAlreadyLinkedException,
-  DeletedAccountReverificationException,
   RegistrationPendingException,
   SocialAccountAlreadyLinkedException,
   UnsupportedAuthMethodException,
@@ -45,7 +38,6 @@ import {
   DeleteAccountRequestDto,
   DevLoginRequestDto,
   RefreshTokenRequestDto,
-  SocialAuthRequestDto,
 } from './dto';
 import { USER_WELCOME_EVENT, UserWelcomeEvent } from './events';
 import { AuthCredentialService } from './services/auth-credential.service';
@@ -385,11 +377,22 @@ export class AuthService extends BaseService {
     });
 
     if (!credential) {
+      if (!authMethod.isVerified) {
+        this.logger.warn(
+          'Sign-in-or-sign-up failed: unverified Firebase credential for new user',
+          {
+            ...ctx,
+            step: 'create_user',
+          },
+        );
+        throw new UnverifiedAccountException();
+      }
+
       const { user, normalizedHash } =
         await this.authCredentialService.createUserWithCredential(
           value,
           authMethod.method,
-          true,
+          authMethod.isVerified,
           isPhoneAuthMethod(authMethod.method)
             ? extractCountryCodeFromPhone(value)
             : null,
@@ -507,228 +510,6 @@ export class AuthService extends BaseService {
       publicValueHash: CryptoUtils.toHex(valueHash),
       isNewUser: false,
       ...(metadata && metadata),
-    });
-  }
-
-  /**
-   * Authenticates or registers a user via a social media platform identity.
-   *
-   * Looks up the identity by hashed platform user ID. If found and owned, logs the user in.
-   * If a ghost identity exists (userId=null, created from prior likes activity), claims it
-   * and publishes an IDENTITY_CLAIMED Pub/Sub event for match resolution. No AuthCredential
-   * is stored for social identities — the platformIdHash is the authoritative lookup key.
-   *
-   * @deprecated Direct invocation via HTTP is disabled at the controller boundary
-   * (`POST /api/v1/auth/social` returns 410 Gone) to prevent unverified account takeover.
-   * This implementation is preserved for future reactivation when server-side OAuth
-   * access token verification is implemented.
-   *
-   * @param dto - Social platform type, platform user ID, and public handle.
-   * @returns The user's ID, signed JWT access token, and an `isNewUser` boolean.
-   * @throws {ConflictException} When the platform account is already linked to another active user.
-   * @throws {ConflictException} When the account has been deleted and requires re-verification.
-   */
-  async socialAuth(dto: SocialAuthRequestDto) {
-    const { type, platformUserId, handle } = dto;
-    const ctx: Record<string, unknown> = { type };
-    this.logger.log('Social auth started', { ...ctx, step: 'init' });
-
-    // Normalize and hash via the same helpers used everywhere else so that
-    // platformIdHash and publicValueHash are always canonical values.
-    const platformIdData =
-      await this.encryptionService.processPlatformId(platformUserId);
-
-    const platformIdHex = CryptoUtils.toHex(platformIdData.platformIdHash);
-    Object.assign(ctx, { platformIdHash: platformIdHex });
-    this.logger.debug('Platform ID hashed', {
-      ...ctx,
-      step: 'platform_id_hash',
-    });
-
-    const identity = await this.prisma.identity.findFirst({
-      where: { type, platformIdHash: platformIdData.platformIdHash },
-      select: { id: true, userId: true, isVerified: true },
-    });
-
-    if (identity) {
-      if (identity.userId === null) {
-        this.logger.warn(
-          'Social auth failed: deleted account requires reverification',
-          {
-            ...ctx,
-            step: 'identity_lookup',
-            identityId: identity.id,
-          },
-        );
-        throw new DeletedAccountReverificationException();
-      }
-      // User exists and is verified – log them in
-      this.logger.debug('Existing social user found', {
-        ...ctx,
-        step: 'identity_lookup',
-        identityId: identity.id,
-        userId: identity.userId,
-      });
-      const user = await this.prisma.user.findUniqueOrThrow({
-        where: { id: identity.userId },
-      });
-      this.logger.event(LOG_EVENT.USER_AUTHENTICATED, {
-        ...ctx,
-        userId: user.id,
-        isNewUser: false,
-      });
-      return this.authTokenService.generateAuthResponse(user, {
-        authMethod: type,
-        platformIdHash: platformIdHex,
-        isNewUser: false,
-      });
-    }
-
-    this.logger.debug(
-      'No existing identity — proceeding with new social registration',
-      {
-        ...ctx,
-        step: 'identity_lookup',
-      },
-    );
-
-    // processPublicValue normalizes handle (strips leading '@', lowercases) and
-    // encryptPublicValue before hashing – consistent with the likes flow.
-    const publicValueData = await this.encryptionService.processPublicValue(
-      handle,
-      type as IdentityType,
-    );
-    this.logger.debug('Public value hashed', {
-      ...ctx,
-      step: 'public_value_hash',
-    });
-
-    let user: User;
-    try {
-      user = await this.prisma.$transaction(async (tx) => {
-        const ipAddress = this.cls?.get<string | undefined>('ipAddress');
-        const userAgent = this.cls?.get<string | undefined>('userAgent');
-
-        // New social identity
-        const newUser = await tx.user.create({
-          data: {
-            notificationPreference: {
-              create: {},
-            },
-            consentLedger: {
-              create: buildInitialConsentRecords({ ipAddress, userAgent }),
-            },
-          },
-        });
-
-        const ghostIdentity = await tx.identity.findUnique({
-          where: {
-            type_publicValueHash: {
-              type,
-              publicValueHash: publicValueData.publicValueHash,
-            },
-          },
-        });
-
-        if (ghostIdentity) {
-          if (ghostIdentity.userId !== null) {
-            this.logger.warn(
-              'Social auth failed: handle already linked to another user',
-              {
-                ...ctx,
-                step: 'create_social_user',
-                existingUserId: ghostIdentity.userId,
-              },
-            );
-            throw new SocialAccountAlreadyLinkedException();
-          }
-
-          await tx.identity.update({
-            where: { id: ghostIdentity.id },
-            data: {
-              userId: newUser.id,
-              isVerified: true,
-              verifiedAt: DateUtil.now(),
-              ...publicValueData,
-              ...platformIdData,
-            },
-          });
-          this.logger.debug('Ghost identity claimed', {
-            ...ctx,
-            step: 'create_social_user',
-            identityId: ghostIdentity.id,
-            userId: newUser.id,
-          });
-        } else {
-          const newIdentity = await tx.identity.create({
-            data: {
-              type,
-              ...publicValueData,
-              ...platformIdData,
-              userId: newUser.id,
-              isVerified: true, // social accounts are pre‑verified
-              verifiedAt: DateUtil.now(),
-            },
-          });
-          this.logger.debug('New social identity created', {
-            ...ctx,
-            step: 'create_social_user',
-            identityId: newIdentity.id,
-            userId: newUser.id,
-          });
-        }
-
-        return newUser;
-      });
-    } catch (err) {
-      // Domain exceptions (e.g. SocialAccountAlreadyLinkedException) already have a
-      // warn log at the throw site — only log at error for unexpected infra failures.
-      if (err instanceof DomainException) throw err;
-      this.logger.error('Social auth transaction failed', {
-        ...ctx,
-        step: 'create_social_user',
-        err: serializeError(err),
-      });
-      throw err;
-    }
-
-    // A ghost identity was claimed — trigger match resolution so any pending
-    // likes that targeted this social handle are evaluated now that the
-    // identity has an owner.
-    this.pubSubPublisher
-      .publish(PubSubTopic.IDENTITY_WORKFLOWS, PubSubEvent.IDENTITY_CLAIMED, {
-        userId: user.id,
-      })
-      .catch((err: unknown) => {
-        this.logger.error('Failed to publish IDENTITY_CLAIMED event', {
-          ...ctx,
-          step: 'pubsub_publish',
-          userId: user.id,
-          err: serializeError(err),
-        });
-      });
-    this.logger.debug('IDENTITY_CLAIMED event dispatched', {
-      ...ctx,
-      step: 'pubsub_publish',
-      userId: user.id,
-    });
-
-    // No AuthCredential for social types.
-    this.emitAuditLog({
-      actionType: AuditActionType.USER_REGISTERED,
-      userId: user.id,
-      metadata: { method: type },
-    });
-
-    this.logger.event(LOG_EVENT.USER_REGISTERED, {
-      ...ctx,
-      userId: user.id,
-      isNewUser: true,
-    });
-    return this.authTokenService.generateAuthResponse(user, {
-      authMethod: type,
-      platformIdHash: platformIdHex,
-      isNewUser: true,
     });
   }
 
@@ -1133,6 +914,7 @@ export class AuthService extends BaseService {
     if (refreshToken && accessJti) {
       await this.jwtAuthCacheService?.revokeUser(userId, accessJti);
     } else {
+      await this.jwtAuthCacheService?.revokeAllBefore?.(userId);
       await this.jwtAuthCacheService?.revokeUser(userId);
     }
     this.emitAuditLog({
@@ -1411,6 +1193,7 @@ export class AuthService extends BaseService {
     }
 
     // Step 3: Supabase Realtime & External Teardown
+    await this.jwtAuthCacheService?.revokeAllBefore?.(userId);
     await this.jwtAuthCacheService?.revokeUser(userId);
     this.eventEmitter.emit(USER_DELETED_EVENT, new UserDeletedEvent(userId));
 

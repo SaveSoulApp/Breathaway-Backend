@@ -38,7 +38,8 @@ export const envValidationSchema = Joi.object({
   CORS_ORIGINS: Joi.string().default(
     '["http://localhost:3000","http://localhost:5173"]',
   ),
-  SWAGGER_ENABLED: Joi.string().valid('true', 'false').default('true'),
+  TRUST_PROXY_HOPS: Joi.number().integer().min(0).max(10).default(1),
+  SWAGGER_ENABLED: Joi.string().valid('true', 'false').default('false'),
 
   // ============================================================================
   // 2. Database & Connection Pool Management (Cloud SQL PostgreSQL)
@@ -55,7 +56,18 @@ export const envValidationSchema = Joi.object({
   // ============================================================================
   // 3. Redis Cache & Distributed Throttling
   // ============================================================================
-  REDIS_URL: Joi.string().optional(),
+  REDIS_URL: Joi.string()
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.string()
+        .pattern(/^rediss:\/\//i)
+        .messages({
+          'string.pattern.base':
+            'REDIS_URL must use rediss:// (TLS) in production',
+        }),
+      otherwise: Joi.string(),
+    })
+    .optional(),
   REDIS_CONNECT_TIMEOUT_MS: Joi.number().integer().positive().default(5000),
   REDIS_COMMAND_TIMEOUT_MS: Joi.number().integer().positive().default(3000),
   IS_THROTTLING_ENABLED_VIA_REDIS: Joi.boolean().default(true),
@@ -68,7 +80,7 @@ export const envValidationSchema = Joi.object({
   CLIENT_IDS: Joi.string().optional(),
   JWT_SECRET: Joi.string().when('NODE_ENV', {
     is: 'production',
-    then: Joi.required(),
+    then: Joi.string().min(32).required(),
     otherwise: Joi.optional(),
   }),
   JWT_EXPIRES_IN: Joi.string().default('15m'),
@@ -101,7 +113,7 @@ export const envValidationSchema = Joi.object({
   SUPABASE_URL: Joi.string().uri().optional(),
   SUPABASE_SERVICE_ROLE_KEY: Joi.string().optional(),
   SUPABASE_JWT_PRIVATE_KEY: Joi.string().optional(),
-  SUPABASE_JWT_KEY_ID: Joi.string().optional(),
+  SUPABASE_JWT_KEY_ID: Joi.string().empty('').optional(),
 
   // ============================================================================
   // 7. Payments & Subscriptions (Gateways & In-App Purchases)
@@ -149,10 +161,10 @@ export const envValidationSchema = Joi.object({
   EMAIL_FROM_NAME: Joi.string().default('BreathAway'),
   BREVO_API_KEY: Joi.string().optional(),
   RESEND_API_KEY: Joi.string().optional(),
-  MAILGUN_API_KEY: Joi.string().optional(),
-  MAILGUN_DOMAIN: Joi.string().optional(),
-  MAILGUN_HOST: Joi.string().optional(),
-  SENDGRID_API_KEY: Joi.string().optional(),
+  MAILGUN_API_KEY: Joi.string().empty('').optional(),
+  MAILGUN_DOMAIN: Joi.string().empty('').optional(),
+  MAILGUN_HOST: Joi.string().empty('').optional(),
+  SENDGRID_API_KEY: Joi.string().empty('').optional(),
   WHATSAPP_PROVIDER: Joi.string().valid('liteapp', 'meta').default('liteapp'),
   LITEAPP_WHATSAPP_URL: Joi.string().uri().default('https://www.liteapp.store'),
   LITEAPP_WHATSAPP_KEY: Joi.string().optional(),
@@ -198,10 +210,36 @@ export const envValidationSchema = Joi.object({
   // ============================================================================
   // 10. GCP Infrastructure & Cloud Run
   // ============================================================================
-  GCP_PROJECT_ID: Joi.string().default('breathaway-development'),
+  GCP_PROJECT_ID: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().required(),
+    otherwise: Joi.string().default('breathaway-development'),
+  }),
   GCP_BUCKET_NAME: Joi.string().default('breathaway-documents'),
   GCP_SECRET_CACHE_TTL_MS: Joi.number().integer().min(0).default(60000),
-  GCP_OIDC_AUDIENCE: Joi.string().optional(),
+  GCP_OIDC_AUDIENCE: Joi.string().empty('').optional(),
+  GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS: Joi.string()
+    .empty('')
+    .custom((value: string, helpers) => {
+      const entries = value
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      if (entries.length === 0) {
+        return helpers.error('any.invalid');
+      }
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      const invalidEntry = entries.find((entry) => !emailRegex.test(entry));
+      if (invalidEntry) {
+        return helpers.error('any.invalid');
+      }
+      return value;
+    }, 'comma-separated service account email validation')
+    .messages({
+      'any.invalid':
+        '"GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS" must be a comma-separated list of valid service account emails',
+    })
+    .optional(),
   GCP_ADMIN_OIDC_AUDIENCE: Joi.string().optional(),
   GCP_ADMIN_IAM_ROLES: Joi.string().optional(),
 

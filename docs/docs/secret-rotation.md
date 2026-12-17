@@ -26,8 +26,8 @@ echo -n "new-secret-value-here" | gcloud secrets versions add database-url --pro
 # 2. Deploy Cloud Run (deploy.sh auto-resolves and pins the new version number to the revision)
 ./scripts/deploy/deploy.sh --env=prod
 
-# 3. Verify health and Cloud Run logs
-curl -f https://api.breathaway.app/health/ready
+# 3. Verify health (returns 200 OK without exposing pool telemetry) and Cloud Run logs
+curl -f https://api.breathaway.app/ready
 gcloud logging read 'resource.type="cloud_run_revision" severity>=ERROR' --project=breathaway-prod --limit=20
 
 # 4. After 24-48h soak period, disable and destroy the old version (e.g., version 2)
@@ -107,13 +107,13 @@ flowchart TD
 
 Before touching Secret Manager, determine the secret category and its transition strategy:
 
-| Secret Category             | Examples                                                                  | Transition Strategy                                                    | Dual-Key Window Required?                        |
-| :-------------------------- | :------------------------------------------------------------------------ | :--------------------------------------------------------------------- | :----------------------------------------------- |
-| **Third-Party API Keys**    | `BREVO_API_KEY`, `RESEND_API_KEY`, `IPINFO_TOKEN`, `LITEAPP_WHATSAPP_KEY` | Generate new key in provider dashboard alongside existing key          | No (provider supports multiple keys)             |
-| **Webhook HMAC Secrets**    | `RAZORPAY_WEBHOOK_SECRET`, `META_APP_SECRET`                              | Add new secret version, then update webhook signing secret in provider | Yes (or instant transition)                      |
-| **Database Credentials**    | `DATABASE_URL` (PostgreSQL / Cloud SQL)                                   | Create secondary DB user or update password during maintenance         | Recommended (dual DB users)                      |
-| **Authentication & Tokens** | `JWT_SECRET`, `SUPABASE_JWT_PRIVATE_KEY`                                  | Deploy new key; consider session rollover                              | Yes (if instant logout is unacceptable)          |
-| **Symmetric Master Keys**   | `GCP_SECRET_MASTER_KEYS`, `GCP_SECRET_CHAT_MASTER_KEYS`                   | Add new key to JSON ring; update active ID pointer                     | Yes (key ring retains older keys for decryption) |
+| Secret Category                   | Examples                                                                  | Transition Strategy                                                    | Dual-Key Window Required?                        |
+| :-------------------------------- | :------------------------------------------------------------------------ | :--------------------------------------------------------------------- | :----------------------------------------------- |
+| **Third-Party API Keys**          | `BREVO_API_KEY`, `RESEND_API_KEY`, `IPINFO_TOKEN`, `LITEAPP_WHATSAPP_KEY` | Generate new key in provider dashboard alongside existing key          | No (provider supports multiple keys)             |
+| **Webhook HMAC & Verify Secrets** | `RAZORPAY_WEBHOOK_SECRET`, `META_APP_SECRET`, `META_VERIFY_TOKEN`         | Add new secret version, then update webhook secret / token in provider | Yes (or instant transition)                      |
+| **Database Credentials**          | `DATABASE_URL` (PostgreSQL / Cloud SQL)                                   | Create secondary DB user or update password during maintenance         | Recommended (dual DB users)                      |
+| **Authentication & Tokens**       | `JWT_SECRET`, `SUPABASE_JWT_PRIVATE_KEY`                                  | Deploy new key; consider session rollover                              | Yes (if instant logout is unacceptable)          |
+| **Symmetric Master Keys**         | `GCP_SECRET_MASTER_KEYS`, `GCP_SECRET_CHAT_MASTER_KEYS`                   | Add new key to JSON ring; update active ID pointer                     | Yes (key ring retains older keys for decryption) |
 
 #### Pre-Flight IAM Check:
 
@@ -243,7 +243,7 @@ Execute the deployment script for the target environment. The script automatical
    --update-secrets="DATABASE_URL=database-url:4,JWT_SECRET=jwt-secret:3,..."
    ```
 3. Cloud Run spins up fresh container instances for the new revision.
-4. Cloud Run executes the container startup check and hits `GET /health/ready`.
+4. Cloud Run executes the container startup check and hits `GET /ready`.
 5. Once healthy, Cloud Run migrates 100% of user traffic to the new revision.
 6. Cloud Run sends `SIGTERM` to the old revision container instances, drains in-flight requests, and destroys them.
 
@@ -259,8 +259,8 @@ Monitor the rollout to ensure the new secret version is functioning as expected:
 # Verify basic liveness
 curl -fsS "https://api.breathaway.app/health" | jq .
 
-# Verify readiness (validates DB pool, Redis, and KMS connectivity)
-curl -fsS "https://api.breathaway.app/health/ready" | jq .
+# Verify readiness (validates DB and Redis connectivity without exposing pool metrics)
+curl -fsS "https://api.breathaway.app/ready" | jq .
 ```
 
 #### 2. Monitor Cloud Run Live Traffic & Revision Status
@@ -600,7 +600,7 @@ Use this checklist during every secret rotation procedure:
 ### Verification & Monitoring
 
 - [ ] Verify `GET /health` returns `200 OK`.
-- [ ] Verify `GET /health/ready` returns `200 OK` (database & Redis pools connected).
+- [ ] Verify `GET /ready` returns `200 OK` (database & Redis connectivity verified).
 - [ ] Check Cloud Run console to confirm 100% traffic shifted to new revision.
 - [ ] Inspect Cloud Logging for 0 errors related to secrets or initialization.
 - [ ] Perform a business-critical smoke test (e.g. login, payment checkout, like resolution).

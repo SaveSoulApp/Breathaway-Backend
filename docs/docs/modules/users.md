@@ -20,7 +20,7 @@ Key responsibilities include:
 - **Passphrase-Protected Encryption**: Encrypting personal data archives end-to-end using AES-256 (`archiver-zip-encrypted`) with a user-supplied or cryptographically generated passphrase.
 - **Zero-Knowledge Architecture**: The decryption passphrase is never persisted in the database, audit logs, or storage metadata.
 - **Dynamic V4 Signed URLs**: Generating short-lived (1-hour TTL) Google Cloud Storage V4 signed URLs on-demand for downloading completed archives.
-- **Rate Limiting & Mutex**: Enforcing a 24-hour export cooldown window with an explicit `force` parameter to safely re-export if a passphrase was misplaced.
+- **Rate Limiting, Strict Throttling & Daily Forced-Export Cap**: Enforces `AUTH_STRICT_THROTTLE` (`1/1s`, `3/10s`, `5/60s`) on `POST /api/v1/users/me/export`, a 24-hour export cooldown window with an explicit `force` parameter to re-export if a passphrase was misplaced, and a Redis-backed cap of `3` forced exports per 24h (`dsar:force_daily:<userId>`) to prevent ZIP/GCS churn abuse.
 
 ---
 
@@ -75,6 +75,7 @@ Initiates an asynchronous personal data extraction job. The API validates accoun
 - **`401 Unauthorized`**: Missing or invalid JWT access token.
 - **`404 Not Found`**: User account does not exist or has been soft-deleted.
 - **`409 Conflict`**: An export job for this user is currently in `PENDING` or `PROCESSING` status.
+- **`429 Too Many Requests`**: `AUTH_STRICT_THROTTLE` exceeded or daily forced-export limit (`3` per 24h) exceeded.
 
 ---
 
@@ -118,7 +119,7 @@ Fetches the status and metadata of the latest export request for the authenticat
 
 ### 1. Zero-Knowledge Passphrase Architecture
 
-The passphrase used to encrypt the ZIP archive is **never persisted** to the database or written to structured application logs. The plaintext passphrase exists in memory only during the initial `POST` handler, travels securely through GCP Pub/Sub as an encrypted message payload, and is passed directly into the streaming archiver before being discarded.
+The passphrase used to encrypt the ZIP archive is **never persisted** to the database or written to structured application logs (Pino redacts both `passphrase` and `encryptedPassphrase`). In `DsarExportService.requestExport()`, the passphrase is envelope-encrypted via `IdentityCryptoService.encryptText(passphrase, CRYPTO_AAD.DSAR_PASSPHRASE)` before publishing `encryptedPassphrase` to GCP Pub/Sub (`DsarExportWorkerService` decrypts it in-memory with `CRYPTO_AAD.DSAR_PASSPHRASE` when building the encrypted ZIP stream).
 
 ### 2. Multi-Store Envelope Decryption
 

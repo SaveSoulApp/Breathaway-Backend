@@ -166,6 +166,22 @@ describe('RevenueCatPurchaseHandler', () => {
       );
     });
 
+    it('rejects SANDBOX purchase events when NODE_ENV is production without granting credits', async () => {
+      const configService = (
+        handler as unknown as { configService: { get: jest.Mock } }
+      ).configService;
+      configService.get.mockImplementation((key: string) =>
+        key === 'NODE_ENV' ? 'production' : undefined,
+      );
+
+      await handler.handle(
+        buildEvent({ environment: TransactionEnvironment.SANDBOX }),
+      );
+
+      expect(transactionsService.record).not.toHaveBeenCalled();
+      expect(creditsService.grantCredits).not.toHaveBeenCalled();
+    });
+
     it('grants PURCHASE credits as permanent (no expiryDays)', async () => {
       await handler.handle(buildEvent());
 

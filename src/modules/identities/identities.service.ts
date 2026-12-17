@@ -126,10 +126,9 @@ export class IdentitiesService extends BaseService {
     userId: string,
     context: 'create' | 'claim',
   ) {
-    if (
-      context === 'create' &&
-      (existing.userId === userId || this.isActivelyOwned(existing))
-    ) {
+    // Direct unverified POST /identities creation must never hijack another user's row
+    // (verified or unverified) or duplicate the caller's own row.
+    if (context === 'create' && existing.userId !== null) {
       throw new IdentityAlreadyExistsException();
     }
     if (
@@ -486,8 +485,9 @@ export class IdentitiesService extends BaseService {
    *
    * If neither field is provided the existing record is returned unchanged without a DB write.
    * Before writing, duplicate detection checks all other active identities of the same type.
-   * Changing `publicValue` does NOT automatically reset `isVerified` here — the caller is
-   * responsible for triggering re-verification if required by product policy. If another
+   * Whenever `publicValue` or `platformId` changes, verification state is forcibly cleared
+   * (`isVerified = false`, `verifiedAt = null`) so an already-verified identity cannot be
+   * reassigned to an unverified value without re-verification. If another
    * non-actively-owned duplicate matches the new hash, that duplicate is soft-deleted,
    * unbound (`userId = null`), and hash-mangled (`SHA-256(hash || duplicate.id)`) inside
    * the transaction to release composite unique constraints.
@@ -527,6 +527,13 @@ export class IdentitiesService extends BaseService {
       orConditions.push({ platformIdHash: platformIdData.platformIdHash });
       updateData = { ...updateData, ...platformIdData };
     }
+
+    // Mutating publicValue or platformId invalidates prior verification proof.
+    updateData = {
+      ...updateData,
+      isVerified: false,
+      verifiedAt: null,
+    };
 
     let updated: Identity;
     try {

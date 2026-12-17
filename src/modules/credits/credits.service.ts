@@ -546,7 +546,24 @@ export class CreditsService extends BaseService {
     dto: ConsumeCreditsRequestDto,
     tx?: Prisma.TransactionClient,
   ) {
-    const client = tx ?? this.prisma;
+    if (tx) {
+      return this.executeConsumeCredits(dto, tx);
+    }
+
+    return this.prisma.$transaction((innerTx) =>
+      this.executeConsumeCredits(dto, innerTx),
+    );
+  }
+
+  private async executeConsumeCredits(
+    dto: ConsumeCreditsRequestDto,
+    client: Prisma.TransactionClient,
+  ) {
+    // Acquire a per-user row lock inside the transaction to serialize concurrent
+    // credit debits and prevent READ COMMITTED TOCTOU double-spending.
+    if (typeof (client as { $queryRaw?: unknown }).$queryRaw === 'function') {
+      await client.$queryRaw`SELECT id FROM "User" WHERE id = ${dto.userId} FOR UPDATE`;
+    }
 
     const hasSufficient = await this.hasSufficientCredits(
       dto.userId,

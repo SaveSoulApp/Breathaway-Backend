@@ -45,10 +45,14 @@ export class SupabaseAuthService extends BaseService {
     // Support both actual newlines and escaped newlines from .env
     const formattedPrivateKey = privateKey.replace(/\\n/g, '\n');
 
+    const issuer =
+      this.configService.get<string>('JWT_ISSUER') || 'https://breathaway.app';
+
     const signOptions: JwtSignOptions = {
       secret: formattedPrivateKey,
       algorithm: 'ES256',
-      expiresIn: '1h',
+      expiresIn: '15m',
+      issuer,
     };
 
     if (keyId) {

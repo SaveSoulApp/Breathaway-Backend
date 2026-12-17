@@ -82,9 +82,9 @@ describe('RazorpayPaymentHandler', () => {
       expect(handler.canHandle(mockWebhookDto('payment.captured'))).toBe(true);
     });
 
-    it('should return true for payment.authorized', () => {
+    it('should return false for payment.authorized (wait for payment.captured)', () => {
       expect(handler.canHandle(mockWebhookDto('payment.authorized'))).toBe(
-        true,
+        false,
       );
     });
 

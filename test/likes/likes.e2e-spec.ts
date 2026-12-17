@@ -40,6 +40,7 @@ describe('LikesController (e2e)', () => {
     let seededUserId: string;
     let validJwt: string;
     let targetIdentityId: string;
+    let targetEmail: string;
 
     beforeAll(async () => {
       // Seed current user
@@ -68,6 +69,7 @@ describe('LikesController (e2e)', () => {
       allCreatedUserIds.push(user2.id);
 
       const uniqueEmail = `test-likes-${user2.id}@e2e.test`;
+      targetEmail = uniqueEmail;
       const publicValueData = await crypto.processPublicValue(
         uniqueEmail,
         IdentityType.EMAIL,
@@ -84,12 +86,27 @@ describe('LikesController (e2e)', () => {
       targetIdentityId = identity.id;
     });
 
+    it('POST /api/v1/likes - rejects arbitrary unowned targetIdentityId (404)', async () => {
+      const res = await authedRequest(app)
+        .post('/api/v1/likes')
+        .set('authorization', `Bearer ${validJwt}`)
+        .send({
+          targetIdentityId: targetIdentityId,
+          intent: IntentType.RELATIONSHIP,
+        });
+
+      expect(res.status).toBe(404);
+    });
+
     it('POST /api/v1/likes/can-create - checks if like can be created', async () => {
       const res = await authedRequest(app)
         .post('/api/v1/likes/can-create')
         .set('authorization', `Bearer ${validJwt}`)
         .send({
-          targetIdentityId: targetIdentityId,
+          targetIdentity: {
+            type: IdentityType.EMAIL,
+            publicValue: targetEmail,
+          },
           intent: IntentType.RELATIONSHIP,
         });
 
@@ -97,12 +114,15 @@ describe('LikesController (e2e)', () => {
       expect(res.body).toMatchObject({ canCreate: true });
     });
 
-    it('POST /api/v1/likes - creates a like using existing targetIdentityId', async () => {
+    it('POST /api/v1/likes - creates a like using targetIdentity', async () => {
       const res = await authedRequest(app)
         .post('/api/v1/likes')
         .set('authorization', `Bearer ${validJwt}`)
         .send({
-          targetIdentityId: targetIdentityId,
+          targetIdentity: {
+            type: IdentityType.EMAIL,
+            publicValue: targetEmail,
+          },
           intent: IntentType.RELATIONSHIP,
         });
 

@@ -175,7 +175,7 @@ Returns the current status of an order. The web app polls this endpoint after th
 - **Endpoint**: `GET /api/v1/payments/orders/:orderId`
 - **Authentication**: Bearer JWT (Owner verification: returns 404 if order does not belong to user)
 - **Self-Heal Fallback**: If the order is still `PENDING` and more than **15 seconds** have elapsed since creation or the last poll check (`SELF_HEAL_COOLDOWN_SECONDS = 15`), the service atomically claims the cooldown window via `updateMany` and polls the gateway's `fetchOrderStatus` API:
-  - **`CAPTURED` / `AUTHORIZED`**: Resolves the gateway payment ID and atomically fulfills the order (`PAID`, `Transaction`, credits, and `PAYMENT_COMPLETED_EVENT`).
+  - **`CAPTURED`**: Resolves the captured gateway payment ID and atomically fulfills the order (`PAID`, `Transaction`, credits, and `PAYMENT_COMPLETED_EVENT`). (`AUTHORIZED` payments are not fulfilled until captured.)
   - **`FAILED` / `CANCELLED`**: Marks the order `FAILED`.
   - **Concurrent webhook race**: If the atomic claim fails (`count === 0`), re-reads the latest DB status so an already-settled order is returned immediately.
   - **Gateway error**: Logs a warning and safely returns `PENDING` without failing the poll request.
@@ -195,7 +195,7 @@ Returns the current status of an order. The web app polls this endpoint after th
 
 Submits payment completion to trigger immediate verification and fulfillment:
 
-- **For Razorpay**: Submits the signature payload returned by Razorpay checkout SDK (`razorpay_payment_id`, `razorpay_order_id`, `razorpay_signature`).
+- **For Razorpay**: Submits the signature payload returned by Razorpay checkout SDK (`razorpay_payment_id`, `razorpay_order_id`, `razorpay_signature`). `PaymentsService.verifyPayment` rejects non-`PENDING` orders (`400 Bad Request`) and asserts `dto.razorpay_order_id === order.gatewayOrderId` (`401 Unauthorized` on mismatch) before verifying the HMAC-SHA256 signature against `order.gatewayOrderId`.
 - **For Cashfree**: Submits an empty JSON body `{}` (the backend queries Cashfree's server status directly and resolves the captured transaction ID).
 
 - **Endpoint**: `POST /api/v1/payments/orders/:orderId/verify`

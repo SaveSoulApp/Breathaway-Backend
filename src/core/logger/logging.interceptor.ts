@@ -8,6 +8,7 @@ import { ClsService } from 'nestjs-cls';
 import { Observable } from 'rxjs';
 import { tap } from 'rxjs/operators';
 
+import { scrubPii } from '@common/utils/error.utils';
 import { UserAgentUtils } from '@common/utils/user-agent.utils';
 
 import { LoggerService } from './logger.service';
@@ -65,11 +66,13 @@ export class LoggingInterceptor implements NestInterceptor {
 
     const logger = this.loggerService.forContext(contextName);
 
+    const scrubbedUrl = scrubPii(url);
+
     logger.debug('Incoming request', {
       requestId,
       httpRequest: {
         method,
-        url,
+        url: scrubbedUrl,
         userAgent: UserAgentUtils.resolveCanonicalUserAgent(headers),
         remoteIp: ip,
       },
@@ -83,7 +86,7 @@ export class LoggingInterceptor implements NestInterceptor {
           requestId,
           statusCode: res.statusCode,
           durationMs,
-          httpRequest: { method, url },
+          httpRequest: { method, url: scrubbedUrl },
         });
       }),
     );

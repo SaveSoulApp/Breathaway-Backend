@@ -30,9 +30,7 @@ flowchart TD
 
 ### 1. Principle of Least Privilege (Security Isolation)
 
-The public-facing container must never possess write permissions to critical infrastructure secrets. For example, rotating third-party OAuth credentials (such as Instagram Long-Lived Access Tokens) requires `roles/secretmanager.secretVersionAdder`.
-
-If `backend-service` were granted `secretVersionAdder`, any remote code execution (RCE) or server-side request forgery (SSRF) flaw in public endpoints could allow an attacker to overwrite production secrets. By isolating secret rotation into `maintenance-service` under a dedicated service account (`maintenance-runner`), `backend-service` retains strictly read-only access (`roles/secretmanager.secretAccessor`).
+The public-facing container must never possess write permissions to critical infrastructure secrets. Even `maintenance-runner` now retains strictly read-only `roles/secretmanager.secretAccessor` permissions (since the legacy monthly Instagram token rotation cron was deprecated and disabled), ensuring neither service can mutate Secret Manager versions if compromised.
 
 ### 2. Performance & Blast-Radius Isolation
 
@@ -106,23 +104,23 @@ A core design goal is **zero code duplication and zero multi-repo overhead**. We
 
 ### Service Comparison Matrix
 
-| Property                   | `backend-service` (Public API)                              | `maintenance-service` (Internal Worker)                                                                     |
-| :------------------------- | :---------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------- |
-| **Primary Responsibility** | Interactive user HTTP requests, mobile auth, realtime feeds | Scheduled maintenance, token rotations, reconciliation                                                      |
-| **Service Account**        | `backend-service@<project>.iam.gserviceaccount.com`         | `maintenance-runner@<project>.iam.gserviceaccount.com`                                                      |
-| **Secret Manager Access**  | `roles/secretmanager.secretAccessor` (Read-only)            | `roles/secretmanager.secretAccessor`<br/>`roles/secretmanager.secretVersionAdder` (Scoped to token secrets) |
-| **Cloud SQL Access**       | `roles/cloudsql.client` (Pool Max: 4)                       | `roles/cloudsql.client` (Pool Max: 4)                                                                       |
-| **Pub/Sub Access**         | `roles/pubsub.publisher`                                    | `roles/pubsub.publisher`                                                                                    |
-| **Cloud KMS Access**       | `roles/cloudkms.cryptoKeyEncrypterDecrypter`                | N/A                                                                                                         |
-| **Ingress Setting**        | `--ingress=all`                                             | `--ingress=all`                                                                                             |
-| **Authentication**         | `--allow-unauthenticated`                                   | `--no-allow-unauthenticated` (IAM perimeter locked)                                                         |
-| **Direct Invoker**         | Public Internet (via Mobile App / Web / Load Balancer)      | Cloud Scheduler (via `scheduler-invoker` SA)                                                                |
-| **CPU Allocation**         | `2` vCPU                                                    | `2` vCPU (Can be scaled independently)                                                                      |
-| **Memory Allocation**      | `2Gi` RAM                                                   | `2Gi` RAM (Can be scaled to 4Gi/8Gi for batch workloads)                                                    |
-| **Concurrency Limit**      | `160` concurrent requests per instance                      | `80` concurrent requests (Dedicated resources for batch runs)                                               |
-| **Max Instances**          | `10` (Dev) / `20` (Prod)                                    | `5` (Prevents runaway cost during batch runs)                                                               |
-| **Swagger UI**             | `SWAGGER_ENABLED=true` (Dev) / `false` (Prod)               | `SWAGGER_ENABLED=false` (Always disabled)                                                                   |
-| **Client Headers**         | Enforces `x-client-id`, `x-api-key`, `x-timezone`           | Bypassed via `@SkipClientIdentity()`                                                                        |
+| Property                   | `backend-service` (Public API)                              | `maintenance-service` (Internal Worker)                                        |
+| :------------------------- | :---------------------------------------------------------- | :----------------------------------------------------------------------------- |
+| **Primary Responsibility** | Interactive user HTTP requests, mobile auth, realtime feeds | Scheduled maintenance, token rotations, reconciliation                         |
+| **Service Account**        | `backend-service@<project>.iam.gserviceaccount.com`         | `maintenance-runner@<project>.iam.gserviceaccount.com`                         |
+| **Secret Manager Access**  | `roles/secretmanager.secretAccessor` (Read-only)            | `roles/secretmanager.secretAccessor` (Read-only; `secretVersionAdder` removed) |
+| **Cloud SQL Access**       | `roles/cloudsql.client` (Pool Max: 8)                       | `roles/cloudsql.client` (Pool Max: 8)                                          |
+| **Pub/Sub Access**         | `roles/pubsub.publisher` (Per-topic least privilege)        | `roles/pubsub.publisher` (Per-topic least privilege)                           |
+| **Cloud KMS Access**       | `roles/cloudkms.cryptoKeyEncrypterDecrypter`                | N/A                                                                            |
+| **Ingress Setting**        | `--ingress=all`                                             | `--ingress=all`                                                                |
+| **Authentication**         | `--allow-unauthenticated`                                   | `--no-allow-unauthenticated` (IAM perimeter locked)                            |
+| **Direct Invoker**         | Public Internet (via Mobile App / Web / Load Balancer)      | Cloud Scheduler (via `scheduler-invoker` SA)                                   |
+| **CPU Allocation**         | `2` vCPU                                                    | `2` vCPU (Can be scaled independently)                                         |
+| **Memory Allocation**      | `2Gi` RAM                                                   | `2Gi` RAM (Can be scaled to 4Gi/8Gi for batch workloads)                       |
+| **Concurrency Limit**      | `40` concurrent requests per instance                       | `20` concurrent requests (Dedicated resources for batch runs)                  |
+| **Max Instances**          | `10` (Dev) / `20` (Prod)                                    | `3` (Prevents runaway cost during batch runs)                                  |
+| **Swagger UI**             | `SWAGGER_ENABLED=true` (Dev) / `false` (Prod)               | `SWAGGER_ENABLED=false` (Always disabled)                                      |
+| **Client Headers**         | Enforces `x-client-id`, `x-api-key`, `x-timezone`           | Bypassed via `@SkipClientIdentity()`                                           |
 
 ---
 
@@ -155,8 +153,8 @@ export class MaintenanceController {
 
 1. **Google Public JWKS**: Verifies the JWT cryptographic signature against Google's public key certificate set.
 2. **Issuer Check (`iss`)**: Strictly verifies `payload.iss === 'https://accounts.google.com'`.
-3. **Audience Check (`aud`)**: Verifies `payload.aud` matches the target Cloud Run URL (`https://maintenance-service-...a.run.app`). Supports multi-audience configuration via comma-separated `GCP_OIDC_AUDIENCE`.
-4. **Confused Deputy Prevention**: Ensures the caller's email matches the project IAM domain (`@${GCP_PROJECT_ID}.iam.gserviceaccount.com`), preventing tokens issued to other GCP tenants from executing internal jobs.
+3. **Audience Check (`aud`)**: Verifies `payload.aud` matches the service-scoped `GCP_OIDC_AUDIENCE` (e.g. `deploy.sh` scopes `GCP_OIDC_AUDIENCE` per Cloud Run service URL).
+4. **Confused Deputy Prevention & Service Account Allowlist**: Requires `GCP_PROJECT_ID` (mandatory in production), ensures the caller's email ends with `@${GCP_PROJECT_ID}.iam.gserviceaccount.com`, and—when `GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS` is configured (defaulting in `common.base.sh` to `pubsub-invoker@...` and `scheduler-invoker@...`)—verifies exact membership in the allowlist.
 
 ---
 

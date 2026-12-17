@@ -45,6 +45,10 @@ describe('Security Configuration (SEC-08)', () => {
       expect(isDocumentationPath('/api/admin/')).toBe(true);
       expect(isDocumentationPath('/api/admin/redoc')).toBe(true);
       expect(isDocumentationPath('/api/admin-json')).toBe(true);
+      expect(isDocumentationPath('/API/admin-json')).toBe(true);
+      expect(isDocumentationPath('/api/admin-json/')).toBe(true);
+      expect(isDocumentationPath('/api/%61dmin-json')).toBe(true);
+      expect(isDocumentationPath('/api//public-json')).toBe(true);
     });
 
     it('should return true for Docusaurus docs paths', () => {
@@ -180,7 +184,7 @@ describe('Security Configuration (SEC-08)', () => {
   });
 
   describe('configureSecurity', () => {
-    it('should configure trust proxy to true and register the security middleware', () => {
+    it('should configure trust proxy to 1 hop by default and register the security middleware', () => {
       const appMock = {
         set: jest.fn(),
         use: jest.fn(),
@@ -188,7 +192,7 @@ describe('Security Configuration (SEC-08)', () => {
 
       configureSecurity(appMock as unknown as NestExpressApplication);
 
-      expect(appMock.set).toHaveBeenCalledWith('trust proxy', true);
+      expect(appMock.set).toHaveBeenCalledWith('trust proxy', 1);
       expect(appMock.use).toHaveBeenCalledTimes(1);
       expect(appMock.use).toHaveBeenCalledWith(expect.any(Function));
     });

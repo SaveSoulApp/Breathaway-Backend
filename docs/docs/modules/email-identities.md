@@ -149,33 +149,20 @@ sequenceDiagram
     Client->>Ctrl: POST /api/v1/identities/email/verify-otp { email, otp } (Bearer JWT)
     Ctrl->>Svc: verifyEmailOtp(userId, dto)
 
-    Svc->>Redis: GET email_verification_otp:<userId>:<emailHex>
-    alt Session missing or expired
+    Svc->>Redis: RedisService.eval(EMAIL_OTP_VERIFY_LUA_SCRIPT, [redisKey], [inputHash])
+    Note over Redis: Atomically in 1 Lua EVAL:<br/>1. Fetch & parse JSON payload<br/>2. If attempts >= maxAttempts (5) -> DEL key & return MAX_ATTEMPTS<br/>3. Fixed-iteration constant-time compare of storedHash vs inputHash<br/>4. If match -> DEL key & return [1, 'OK']<br/>5. Else increment attempts, preserve remaining TTL (or DEL if TTL <= 0)
+    alt Expired or missing
         Svc-->>Ctrl: 400 InvalidOtpException ("Expired or invalid")
         Ctrl-->>Client: 400 Bad Request
-    end
-
-    alt Stored attempts >= maxAttempts (5)
-        Svc->>Redis: DEL key (burn)
-        Svc-->>Ctrl: 400 InvalidOtpException ("Max attempts exceeded")
+    else Max attempts exceeded
+        Svc-->>Ctrl: 400 InvalidOtpException ("Maximum verification attempts exceeded")
         Ctrl-->>Client: 400 Bad Request
-    end
-
-    rect rgb(240, 248, 255)
-        Note over Svc: Step 1: Constant-Time Hash Comparison
-        Svc->>Svc: Hash input OTP (SHA-256)
-        Svc->>Svc: CryptoUtils.constantTimeEquals(inputHash, storedHash)
-    end
-
-    alt Code mismatch (attempts < 5)
-        Svc->>Redis: Increment attempts counter
-        Svc->>Redis: Check TTL. If TTL <= 0, burn key. Else update key with remaining TTL
+    else Code mismatch (attempts < 5)
         Svc-->>Ctrl: 400 InvalidOtpException ("X attempts remaining")
         Ctrl-->>Client: 400 Bad Request
-    else Code matches
+    else Code matches (consumed atomically)
         rect rgb(245, 255, 250)
-            Note over Svc,DB: Step 2: Atomic Consumption & Identity Claim
-            Svc->>Redis: DEL email_verification_otp:<userId>:<emailHex>
+            Note over Svc,DB: Step 2: Identity Claim
             Svc->>IdentSvc: claimOrCreateIdentity(EMAIL, normalizedEmail, undefined, userId)
             IdentSvc->>DB: $transaction: check ownership & upsert Identity (isVerified: true)
             alt Email already claimed by another user
@@ -205,7 +192,7 @@ The `EmailVerificationService` enforces defense-in-depth across five security la
 - **User Hourly Cap**: Limits an individual user to a maximum of 5 OTP requests per hour (`rate_limit:email_otp:hourly:<userId>`).
 - **Email Hourly Cap**: Limits any individual email address to a maximum of 5 OTP requests per hour across all accounts (`rate_limit:email_otp:hourly:email:<emailHex>`). This protects third-party victim inboxes from distributed harassment attacks where an adversary rotates multiple accounts.
 - **Atomic Redis Lua Script Execution (`EMAIL_OTP_RATE_LIMIT_LUA_SCRIPT`)**: All four rate-limit checks (`userCooldown`, `emailCooldown`, `userHourlyCap`, `emailHourlyCap`) and the OTP write execute in a single atomic `RedisService.eval()` round-trip bound to named constants (`EMAIL_OTP_LUA_KEY_INDICES` and `EMAIL_OTP_LUA_ARGV_INDICES`), eliminating TOCTOU race conditions and zombie keys without `EXPIRE` race windows.
-- **In-Memory Fallback**: If Redis is unavailable, the service gracefully falls back to individual check/set calls so OTP operations remain resilient.
+- **Fail-Closed Rate Limiting**: If Redis is unavailable or Lua evaluation returns `null`, `evaluateRateLimitAndStoreOtp()` fails closed (`allowed: false`) rather than bypassing OTP rate limits.
 
 ### 2. Cryptographic Security & High Entropy
 
@@ -213,11 +200,11 @@ The `EmailVerificationService` enforces defense-in-depth across five security la
 - **Hashed Redis Storage**: Plain OTPs are never stored in Redis. Only deterministic SHA-256 digests (`hashString(plainOtp)`) are persisted.
 - **Constant-Time Verification**: Verification digests are compared in constant time via `CryptoUtils.constantTimeEquals(bufA, bufB)`, preventing timing side-channel attacks.
 
-### 3. Brute-Force & Replay Defenses
+### 3. Atomic Brute-Force & Replay Defenses (`EMAIL_OTP_VERIFY_LUA_SCRIPT`)
 
-- **Maximum Attempt Threshold**: A single OTP allows a maximum of 5 attempts.
-- **Atomic Burning**: If 5 failed attempts occur, or if an expired OTP is checked, the Redis key is burned immediately (`redisService.del`).
-- **TTL Resurrect Guard**: When decrementing attempts on mismatch, if the remaining key TTL is $\le 0$, the session is immediately burned rather than resetting the TTL.
+- **Single Atomic Lua Script**: `verifyEmailOtp()` executes lookup, attempt-count checks, fixed-iteration byte-by-byte hash comparison, retry updates, and deletion inside `EMAIL_OTP_VERIFY_LUA_SCRIPT`, eliminating concurrent attempt-counter race conditions and TOCTOU replay windows.
+- **Maximum Attempt Threshold**: A single OTP allows a maximum of 5 attempts; on the 5th failed attempt, the Redis key is burned immediately (`DEL`).
+- **TTL Preservation & Resurrect Guard**: When updating `attempts` on a mismatch, the script preserves the key's existing `TTL` (burning the key if `TTL <= 0`).
 
 ### 4. PII Redaction in Structured Logs
 

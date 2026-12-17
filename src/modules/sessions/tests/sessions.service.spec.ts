@@ -380,8 +380,14 @@ describe('SessionsService', () => {
   });
 
   describe('revokeAllOtherSessions', () => {
-    it('should revoke all sessions except the current familyId and deactivate other devices', async () => {
+    it('should revoke all sessions except the current familyId and deactivate other devices using persisted current session deviceId', async () => {
       // Arrange
+      prisma.userSession.findFirst.mockResolvedValue({
+        deviceId: 'current-device-id',
+      } as any);
+      prisma.userSession.findMany.mockResolvedValue([
+        { familyId: 'other-family-1' },
+      ] as any);
       prisma.userSession.updateMany.mockResolvedValue({ count: 3 });
       prisma.device.updateMany.mockResolvedValue({ count: 2 });
 
@@ -389,7 +395,7 @@ describe('SessionsService', () => {
       const result = await service.revokeAllOtherSessions(
         mockUserId,
         'current-family-id',
-        'current-device-id',
+        'spoofed-header-device-id',
       );
 
       // Assert

@@ -6,6 +6,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -185,6 +186,30 @@ export class ChatsService extends BaseService {
   }
 
   /**
+   * Ensures no active bidirectional block exists between `userId` and the other participant in `room`.
+   */
+  private async assertNotBlocked(
+    userId: string,
+    room: ChatRoomRecord,
+    step: string,
+  ): Promise<void> {
+    const otherUserId = getOtherParticipantId(room, userId);
+    const isBlocked = await this.blocksService.isBlocked(userId, otherUserId);
+    if (isBlocked) {
+      this.logger.warn(
+        'Chat operation forbidden: active block exists between users',
+        {
+          userId,
+          targetUserId: otherUserId,
+          roomId: room.id,
+          step,
+        },
+      );
+      throw new UserBlockedException();
+    }
+  }
+
+  /**
    * Retrieves the raw 32-byte AES-256 room encryption key for the authorized participant.
    * Allows web and mobile clients to decrypt messages in-browser or on device.
    *
@@ -198,21 +223,7 @@ export class ChatsService extends BaseService {
   ): Promise<ChatRoomKeyResponseDto> {
     const room = await this.resolveRoom(userId, roomOrId);
     const roomId = room.id;
-    const otherUserId = getOtherParticipantId(room, userId);
-
-    const isBlocked = await this.blocksService.isBlocked(userId, otherUserId);
-    if (isBlocked) {
-      this.logger.warn(
-        'Room key retrieval forbidden: active block exists between users',
-        {
-          userId,
-          targetUserId: otherUserId,
-          roomId,
-          step: 'get_room_key',
-        },
-      );
-      throw new UserBlockedException();
-    }
+    await this.assertNotBlocked(userId, room, 'get_room_key');
 
     const roomKey = this.getOrUnwrapRoomKey(room);
 
@@ -319,6 +330,9 @@ export class ChatsService extends BaseService {
         step: 'fetch_blocks',
         err: serializeError(err),
       });
+      throw new InternalServerErrorException(
+        'Failed to filter blocked chat rooms',
+      );
     }
 
     return rooms.filter(
@@ -357,9 +371,15 @@ export class ChatsService extends BaseService {
         profiles = await Promise.all(
           rawProfiles.map(async (p) => {
             const [decryptedFirst, decryptedLast] = await Promise.all([
-              this.identityCryptoService.decryptText(p.firstName),
+              this.identityCryptoService.decryptText(
+                p.firstName,
+                CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+              ),
               p.lastName
-                ? this.identityCryptoService.decryptText(p.lastName)
+                ? this.identityCryptoService.decryptText(
+                    p.lastName,
+                    CRYPTO_AAD.USER_PROFILE_LAST_NAME,
+                  )
                 : Promise.resolve(null),
             ]);
             return {
@@ -407,6 +427,7 @@ export class ChatsService extends BaseService {
   ) {
     const room = await this.resolveRoom(userId, roomOrId);
     const roomId = room.id;
+    await this.assertNotBlocked(userId, room, 'get_messages');
     const roomKey = this.getOrUnwrapRoomKey(room);
 
     const { cursor } = dto;
@@ -749,6 +770,7 @@ export class ChatsService extends BaseService {
   ) {
     const room = await this.resolveRoom(userId, roomOrId);
     const roomId = room.id;
+    await this.assertNotBlocked(userId, room, 'mark_message_read');
 
     // Fetch the reference message to get its createdAt timestamp
     let refMessage;
@@ -956,6 +978,7 @@ export class ChatsService extends BaseService {
   ): Promise<DeleteMessagesResponseDto> {
     const room = await this.resolveRoom(userId, roomOrId);
     const roomId = room.id;
+    await this.assertNotBlocked(userId, room, 'delete_messages');
     const uniqueMessageIds = Array.from(new Set(dto.messageIds));
 
     await this.fetchAndValidateMessagesForDeletion(

@@ -31,7 +31,10 @@ export type RawLike = {
 export type CreateLikeResult = RawLike & {
   senderUserId: string;
   targetIdentityId: string;
-  targetIdentity: RawLikeIdentity & { userId: string | null };
+  targetIdentity: RawLikeIdentity & {
+    userId: string | null;
+    isVerified: boolean;
+  };
 };
 
 /** The Prisma select clause reused across all like queries. */

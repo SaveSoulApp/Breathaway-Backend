@@ -85,14 +85,14 @@ model User {
   blocking  Block[] @relation("Blocker")
   blockedBy Block[] @relation("Blocked")
 
-  devices       Device[]
-  creditLedger  CreditLedger[]
-  subscriptions UserSubscription[]
-  transactions  Transaction[]
-  paymentOrders PaymentOrder[]
-  notifications Notification[]
-  sessions      UserSession[]
-  consentLedger ConsentLedger[]
+  devices                  Device[]
+  creditLedger             CreditLedger[]
+  subscriptions            UserSubscription[]
+  transactions             Transaction[]
+  paymentOrders            PaymentOrder[]
+  notifications            Notification[]
+  sessions                 UserSession[]
+  consentLedger            ConsentLedger[]
   legalConsents            UserLegalConsent[]
   dsarExports              DsarExport[]
   whatsappDeliveryTrackers WhatsAppDeliveryTracker[]
@@ -257,8 +257,9 @@ model Match {
 
   @@unique([userOneId, userTwoId])
   // Composite indexes: match-list queries filter on OR[userOneId|userTwoId] + deletedAt + status
-  @@index([userOneId, deletedAt])
-  @@index([userTwoId, deletedAt])
+  @@index([userOneId, deletedAt, status])
+  @@index([userTwoId, deletedAt, status])
+  @@index([status])
 }
 
 model Block {
@@ -432,13 +433,13 @@ model LegalDocumentVersion {
   documentUrl String            @db.VarChar(512)
 
   /// SHA-256 hexadecimal digest of the canonical document content at time of release
-  contentHash String            @db.VarChar(64)
+  contentHash String @db.VarChar(64)
 
   /// Optional storage path (e.g. GCS archive) to the immutable snapshot
-  snapshotStoragePath String?   @db.VarChar(512)
+  snapshotStoragePath String? @db.VarChar(512)
 
-  requiresReacceptance Boolean  @default(false)
-  changeSummary        String?  @db.Text
+  requiresReacceptance Boolean @default(false)
+  changeSummary        String? @db.Text
 
   publishedAt  DateTime  @default(now()) @db.Timestamptz
   effectiveAt  DateTime  @db.Timestamptz
@@ -855,6 +856,7 @@ model UserSubscription {
   createdAt DateTime @default(now()) @db.Timestamptz
   updatedAt DateTime @updatedAt @db.Timestamptz
 
+  @@unique([storePlatform, storeTransactionId])
   @@index([userId])
   @@index([status])
   @@index([storeTransactionId])
@@ -875,6 +877,7 @@ model SubscriptionEvent {
 
   createdAt DateTime @default(now()) @db.Timestamptz
 
+  @@unique([storePlatform, storeEventId])
   @@index([subscriptionId])
   @@index([eventType])
   @@index([storeEventId])

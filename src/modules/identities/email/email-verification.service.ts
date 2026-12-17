@@ -151,6 +151,65 @@ const EMAIL_OTP_RATE_LIMIT_LUA_SCRIPT = `
 `;
 
 /**
+ * Atomic Lua script executing email OTP verification, fixed-iteration hash comparison,
+ * retry counter updates (preserving TTL), and single-use deletion in one Redis transaction.
+ */
+const EMAIL_OTP_VERIFY_LUA_SCRIPT = `
+  local otpKey = KEYS[1]
+  local inputHash = ARGV[1]
+
+  local raw = redis.call('GET', otpKey)
+  if not raw then
+    return { 0, 'EXPIRED_OR_MISSING' }
+  end
+
+  local parsed = cjson.decode(raw)
+  local attempts = tonumber(parsed.attempts or 0)
+  local maxAttempts = tonumber(parsed.maxAttempts or 5)
+
+  if attempts >= maxAttempts then
+    redis.call('DEL', otpKey)
+    return { 0, 'MAX_ATTEMPTS', tostring(attempts) }
+  end
+
+  local storedHash = tostring(parsed.otpHash or '')
+  local isMatch = 0
+  if #storedHash == #inputHash and #inputHash > 0 then
+    local diff = 0
+    for i = 1, #inputHash do
+      if string.byte(storedHash, i) ~= string.byte(inputHash, i) then
+        diff = diff + 1
+      end
+    end
+    if diff == 0 then
+      isMatch = 1
+    end
+  end
+
+  if isMatch == 1 then
+    redis.call('DEL', otpKey)
+    return { 1, 'OK' }
+  end
+
+  attempts = attempts + 1
+  local remainingAttempts = maxAttempts - attempts
+  if remainingAttempts <= 0 then
+    redis.call('DEL', otpKey)
+    return { 0, 'MAX_ATTEMPTS', tostring(attempts) }
+  end
+
+  local remainingTtl = redis.call('TTL', otpKey)
+  if remainingTtl <= 0 then
+    redis.call('DEL', otpKey)
+    return { 0, 'EXPIRED_OR_MISSING' }
+  end
+
+  parsed.attempts = attempts
+  redis.call('SET', otpKey, cjson.encode(parsed), 'EX', remainingTtl)
+  return { 0, 'MISMATCH', tostring(attempts), tostring(remainingAttempts) }
+`;
+
+/**
  * Manages the full lifecycle of email verification OTPs and identity linking.
  *
  * Enforces multi-tier rate limiting (cooldowns, hourly caps), stores hashed OTPs
@@ -467,20 +526,23 @@ export class EmailVerificationService extends BaseService {
     });
 
     const redisKey = this.getEmailOtpRedisKey(userId, emailHex);
-    let rawData: string | null = null;
+    const inputHash = hashString(dto.otp);
 
+    let resultTuple: [number, string, string?, string?] | null = null;
     try {
-      rawData = await this.redisService.get(redisKey);
+      resultTuple = await this.redisService.eval<
+        [number, string, string?, string?]
+      >(EMAIL_OTP_VERIFY_LUA_SCRIPT, [redisKey], [inputHash]);
     } catch (error) {
-      this.logger.error('Failed to read email OTP from Redis', {
+      this.logger.error('Failed to verify email OTP in Redis', {
         ...ctx,
-        step: 'fetch_otp',
+        step: 'verify_otp_lua',
         err: serializeError(error),
       });
       throw error;
     }
 
-    if (!rawData) {
+    if (!resultTuple) {
       this.logger.warn(
         'Email OTP verification failed: code expired or missing',
         {
@@ -497,117 +559,58 @@ export class EmailVerificationService extends BaseService {
       );
     }
 
-    interface StoredOtpRecord {
-      otpHash: string;
-      userId: string;
-      email: string;
-      attempts: number;
-      maxAttempts: number;
-    }
-    const parsedData = JSON.parse(rawData) as StoredOtpRecord;
-
-    // Guard against max attempts already reached
-    if (parsedData.attempts >= parsedData.maxAttempts) {
-      await this.redisService.del(redisKey);
-      this.logger.warn(
-        'Email OTP verification failed: max attempts reached; burned key',
-        {
-          ...ctx,
-          attempts: parsedData.attempts,
-          step: 'burn_otp_limit',
-        },
-      );
+    const [status, reason, attemptsStr, remainingStr] = resultTuple;
+    if (status !== 1) {
       this.logger.event(LOG_EVENT.OTP_VERIFICATION_FAILED, {
         userId,
         identityType: IdentityType.EMAIL,
       });
-      throw new InvalidOtpException(
-        'Maximum verification attempts exceeded. Please request a new code.',
-      );
-    }
 
-    // Hash the input OTP and compare in constant-time
-    const inputHash = hashString(dto.otp);
-    const isMatch = CryptoUtils.constantTimeEquals(
-      Buffer.from(inputHash, 'utf-8'),
-      Buffer.from(parsedData.otpHash, 'utf-8'),
-    );
-
-    if (!isMatch) {
-      parsedData.attempts += 1;
-      const remainingAttempts = parsedData.maxAttempts - parsedData.attempts;
-
-      if (remainingAttempts <= 0) {
-        await this.redisService.del(redisKey);
-        this.logger.warn('Email OTP burned: exceeded allowed attempts', {
-          ...ctx,
-          step: 'burn_otp',
-        });
-        this.logger.event(LOG_EVENT.OTP_VERIFICATION_FAILED, {
-          userId,
-          identityType: IdentityType.EMAIL,
-        });
+      if (reason === 'MAX_ATTEMPTS') {
+        this.logger.warn(
+          'Email OTP verification failed: max attempts exceeded; burned key',
+          {
+            ...ctx,
+            attempts: attemptsStr ? Number(attemptsStr) : undefined,
+            step: 'burn_otp_limit',
+          },
+        );
         throw new InvalidOtpException(
           'Maximum verification attempts exceeded. Please request a new code.',
         );
       }
 
-      // Update attempts in Redis preserving remaining TTL
-      const remainingTtl = await this.redisService.ttl(redisKey);
-      if (remainingTtl <= 0) {
-        await this.redisService.del(redisKey);
-        this.logger.warn('Email OTP expired during verification attempt', {
+      if (reason === 'MISMATCH') {
+        const remainingAttempts = remainingStr ? Number(remainingStr) : 0;
+        this.logger.warn('Email OTP verification failed: incorrect code', {
           ...ctx,
-          step: 'verify_expired',
-        });
-        this.logger.event(LOG_EVENT.OTP_VERIFICATION_FAILED, {
-          userId,
-          identityType: IdentityType.EMAIL,
+          attempts: attemptsStr ? Number(attemptsStr) : undefined,
+          remainingAttempts,
+          step: 'verify_mismatch',
         });
         throw new InvalidOtpException(
-          'Verification code has expired or is invalid',
+          `Invalid verification code. ${remainingAttempts} ${
+            remainingAttempts === 1 ? 'attempt' : 'attempts'
+          } remaining.`,
         );
       }
 
-      await this.redisService.set(
-        redisKey,
-        JSON.stringify(parsedData),
-        'EX',
-        remainingTtl,
+      this.logger.warn(
+        'Email OTP verification failed: code expired or missing',
+        {
+          ...ctx,
+          step: 'verify_lookup',
+        },
       );
-
-      this.logger.warn('Email OTP verification failed: incorrect code', {
-        ...ctx,
-        attempts: parsedData.attempts,
-        remainingAttempts,
-        step: 'verify_mismatch',
-      });
-      this.logger.event(LOG_EVENT.OTP_VERIFICATION_FAILED, {
-        userId,
-        identityType: IdentityType.EMAIL,
-      });
       throw new InvalidOtpException(
-        `Invalid verification code. ${remainingAttempts} ${
-          remainingAttempts === 1 ? 'attempt' : 'attempts'
-        } remaining.`,
+        'Verification code has expired or is invalid',
       );
     }
 
-    // OTP is valid — consume immediately from Redis
-    try {
-      await this.redisService.del(redisKey);
-      this.logger.debug('Consumed email OTP from Redis', {
-        ...ctx,
-        step: 'consume_otp',
-      });
-    } catch (error) {
-      this.logger.error('Failed to consume email OTP in Redis', {
-        ...ctx,
-        step: 'consume_otp',
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    this.logger.debug('Consumed email OTP atomically from Redis', {
+      ...ctx,
+      step: 'consume_otp',
+    });
 
     this.logger.event(LOG_EVENT.OTP_VERIFIED, {
       userId,

@@ -575,7 +575,7 @@ describe('IdentityWorkflowsService', () => {
           targetIdentityId: true,
           intent: true,
           status: true,
-          targetIdentity: { select: { userId: true } },
+          targetIdentity: { select: { userId: true, isVerified: true } },
         },
       });
     });

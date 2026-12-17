@@ -22,6 +22,7 @@ export MAINTENANCE_SERVICE_NAME="${MAINTENANCE_SERVICE_NAME:-maintenance-service
 if [[ -n "${PROJECT_ID:-}" ]]; then
     export BACKEND_SERVICE_ACCOUNT="backend-service@${PROJECT_ID}.iam.gserviceaccount.com"
     export MAINTENANCE_SERVICE_ACCOUNT="maintenance-runner@${PROJECT_ID}.iam.gserviceaccount.com"
+    export GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS="${GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS:-pubsub-invoker@${PROJECT_ID}.iam.gserviceaccount.com,scheduler-invoker@${PROJECT_ID}.iam.gserviceaccount.com}"
     export IMAGE_BASE_URL="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${SERVICE_NAME}"
     export GCP_PROJECT_ID="${PROJECT_ID}"
 fi
@@ -30,12 +31,12 @@ fi
 export APP_NAME="${APP_NAME:-BreathAway}"
 export APP_URL="${APP_URL:-https://breathaway.app/app}"
 export DEPLOYMENT_ENV="${DEPLOYMENT_ENV:-gcp}"
+export TRUST_PROXY_HOPS="${TRUST_PROXY_HOPS:-1}"
 export LOG_LEVEL="${LOG_LEVEL:-info}"
 export SHOULD_LOG_RESPONSE="${SHOULD_LOG_RESPONSE:-false}"
-export IS_THROTTLING_ENABLED_VIA_REDIS="${IS_THROTTLING_ENABLED_VIA_REDIS:-false}"
-export REQUIRED_PLATFORMS="${REQUIRED_PLATFORMS:-[\"ios\",\"android\",\"web\"]}"
+export IS_THROTTLING_ENABLED_VIA_REDIS="${IS_THROTTLING_ENABLED_VIA_REDIS:-true}"
+export REQUIRED_PLATFORMS="${REQUIRED_PLATFORMS:-[\"web\"]}"
 export MIN_APP_VERSION="${MIN_APP_VERSION:-1.0.0}"
-export META_VERIFY_TOKEN="${META_VERIFY_TOKEN:-my_meta_verification_token}"
 
 # Firebase Admin SDK Configuration
 export FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-${PROJECT_ID:-breathaway-development}}"
@@ -52,9 +53,9 @@ export EMAIL_FROM_ADDRESS="${EMAIL_FROM_ADDRESS:-no-reply@breathaway.app}"
 export EMAIL_FROM_NAME="${EMAIL_FROM_NAME:-Breathaway}"
 export EMAIL_LOGO_URL="${EMAIL_LOGO_URL:-https://jxnkxtuewseugvgmikes.supabase.co/storage/v1/object/public/public-assets/logo/breathaway-wordmark.png}"
 export EMAIL_PROVIDERS="${EMAIL_PROVIDERS:-resend,brevo,mailgun}"
-export MAILGUN_API_KEY="${MAILGUN_API_KEY:-some-api-key}"
-export MAILGUN_DOMAIN="${MAILGUN_DOMAIN:-domain@domaincom}"
-export SENDGRID_API_KEY="${SENDGRID_API_KEY:-SG.some-api-key}"
+export MAILGUN_API_KEY="${MAILGUN_API_KEY:-}"
+export MAILGUN_DOMAIN="${MAILGUN_DOMAIN:-}"
+export SENDGRID_API_KEY="${SENDGRID_API_KEY:-}"
 
 # WhatsApp Provider Configuration
 export WHATSAPP_PROVIDER="${WHATSAPP_PROVIDER:-liteapp}"

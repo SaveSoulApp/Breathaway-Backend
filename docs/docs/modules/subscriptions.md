@@ -70,8 +70,8 @@ Classifies price audit events in `SubscriptionPlanPriceHistory`:
 - **`SubscriptionPlan`**: Represents product tiers (`name`, `creditsGranted`, `validityDays`, `appleProductId`, `googleProductId`, `sortOrder`, `isActive`).
 - **`SubscriptionPlanPrice`**: Multi-currency geo-pricing rows per country/currency (`originalPrice`, `discountedPrice`, `discountStartsAt`, `discountEndsAt`). Unique by `[planId, countryCode, currencyCode]`.
 - **`SubscriptionPlanPriceHistory`**: Immutable bi-temporal audit snapshots (`effectiveFrom`, `effectiveTo`, `changeType`, `changedByUserId`, `changeReason`). Foreign key `priceId` is nullable with `ON DELETE SET NULL` to preserve historical integrity.
-- **`UserSubscription`**: User entitlement tracking (`status`, `expiresAt`, `currentPeriodEnd`, `autoRenew`).
-- **`SubscriptionEvent`**: Idempotent audit logs of store billing events (`storeEventId` unique constraint).
+- **`UserSubscription`**: User entitlement tracking (`status`, `expiresAt`, `currentPeriodEnd`, `autoRenew`, composite unique `@@unique([storePlatform, storeTransactionId])`).
+- **`SubscriptionEvent`**: Idempotent audit logs of store billing events (composite unique `@@unique([storePlatform, storeEventId])`).
 
 ---
 
@@ -85,11 +85,12 @@ Apple and Google send server-to-server webhooks for purchases, but these can be 
   - Validates `signedTransactionInfo` JWS chains (`alg: ES256`, `x5c` certificate chain anchored to `APPLE_ROOT_CA_G3_PEM` / `APPLE_ROOT_CA_PEM`, and `bundleId` matching `APPLE_BUNDLE_ID`).
   - Rejects `Sandbox` transactions when `NODE_ENV === 'production'`, throwing `InvalidAppleJwsException` (`400`) on tampered, expired, or mismatched payloads.
 - **Google Play Developer API Verification (`GoogleSubscriptionService`)**:
-  - Verifies `purchaseToken` and `productId` directly against the Google Play Developer API using the server-configured `GOOGLE_PACKAGE_NAME`.
+  - Verifies `purchaseToken` and `productId` directly against the Google Play Developer API (`subscriptionsv2`) using URL-encoded `packageName` (`GOOGLE_PACKAGE_NAME`) and `purchaseToken`.
   - **Deprecated `packageName` Field**: `VerifyPurchaseRequestDto.packageName` is marked `deprecated: true` and ignored server-side to prevent client package spoofing.
+  - **Production Test-Purchase, State & Product Binding**: Rejects `testPurchase` entries in production (`isProductionEnvironment`), requires `subscriptionState` to be `SUBSCRIPTION_STATE_ACTIVE` or `SUBSCRIPTION_STATE_IN_GRACE_PERIOD`, asserts `lineItems[0].productId === dto.productId` when present, and derives authoritative expiry from `lineItems[0].expiryTime ?? expiryTime`.
   - Throws `InvalidGooglePurchaseException` or `InvalidSubscriptionDatesException` if verification fails or returned timestamps are invalid/unparseable.
-- **Anti-Theft Cross-Account Protection & Atomic Idempotency**:
-  - Lookup by `storeTransactionId` checks ownership inside an atomic `$transaction`: re-verifying by the same user is idempotent (returning the existing subscription without double-granting credits), while claiming another user's receipt throws `409 ConflictException`.
+- **Anti-Theft Cross-Account Protection & Atomic Idempotency (`P2002`)**:
+  - Lookup by `(storePlatform, storeTransactionId)` checks ownership and DB uniqueness (`@@unique([storePlatform, storeTransactionId])` on `UserSubscription`, `@@unique([storePlatform, storeEventId])` on `SubscriptionEvent`) with Prisma `P2002` idempotent handling: re-verifying by the same user is idempotent (returning the existing subscription without double-granting credits), while claiming another user's receipt throws `409 ConflictException`.
 
 ### 2. Maintenance Sweep (Orphaned Expirations)
 
@@ -215,7 +216,7 @@ To ensure plans never render with missing prices when a plan lacks custom region
 - **`@ClientIp()` Parameter Decorator** (`src/common/decorators/client-ip.decorator.ts`):
   Extracts the public client IP from the `X-Forwarded-For` header set by Google Front End (GFE) / Cloud Load Balancer in GCP Cloud Run, with fallbacks to `req.ip` and `req.socket.remoteAddress`.
 - **`IpGeolocationService`** (`src/infrastructure/ip-geolocation/ip-geolocation.service.ts`):
-  Lightweight, standalone service calling `https://api.ipinfo.io/lite/{ip}?token={token}`. Automatically filters private, link-local, and loopback IP ranges (`127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`) without hitting the external API.
+  Lightweight, standalone service calling `https://api.ipinfo.io/lite/{ip}` with `IPINFO_TOKEN` passed via `Authorization: Bearer` header. Validates IPs via `net.isIP()` and filters private, CGNAT (`100.64.0.0/10`), link-local, and loopback IP ranges without hitting the external API.
 - **`SubscriptionPlansService.listActivePlans()`** (`src/modules/subscriptions/services/subscription-plans.service.ts`):
   Coordinates the 4-tier resolution hierarchy and localized price filtering with default country fallback.
 

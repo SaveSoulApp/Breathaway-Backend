@@ -12,6 +12,7 @@ import {
 import { ClsService } from 'nestjs-cls';
 
 import { DateUtil } from '@common/utils/date.utils';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -19,6 +20,7 @@ import {
   createPrismaMock,
   MockPrismaService,
 } from '@infrastructure/database/tests/mocks/prisma.mock';
+import { BlocksService } from '@modules/blocks/blocks.service';
 import { CreditsService } from '@modules/credits/credits.service';
 import { IdentitiesService } from '@modules/identities/identities.service';
 import { MatchResolverService } from '@modules/match-resolver/match-resolver.service';
@@ -30,6 +32,7 @@ import {
   InsufficientCreditsException,
   InvalidLikeStateException,
   InvalidMaskedHintException,
+  LikeBlockedException,
   LikeNotFoundException,
   MissingTargetIdentityException,
   SelfLikeException,
@@ -49,6 +52,7 @@ describe('LikesService', () => {
   >;
   let matchResolverServiceMock: jest.Mocked<MatchResolverService>;
   let creditsServiceMock: jest.Mocked<CreditsService>;
+  let blocksServiceMock: { isBlocked: jest.Mock };
   let eventEmitterMock: { emit: jest.Mock };
   let loggerServiceMock: jest.Mocked<LoggerService>;
 
@@ -151,6 +155,10 @@ describe('LikesService', () => {
       resolveFromLike: jest.fn().mockResolvedValue(null),
     } as unknown as jest.Mocked<MatchResolverService>;
 
+    blocksServiceMock = {
+      isBlocked: jest.fn().mockResolvedValue(false),
+    };
+
     loggerServiceMock = {
       forContext: jest.fn().mockReturnValue({
         log: jest.fn(),
@@ -171,6 +179,7 @@ describe('LikesService', () => {
         { provide: IdentityCryptoService, useValue: identityCryptoServiceMock },
         { provide: IdentitiesService, useValue: identitiesServiceMock },
         { provide: MatchResolverService, useValue: matchResolverServiceMock },
+        { provide: BlocksService, useValue: blocksServiceMock },
         {
           provide: CreditsService,
           useValue: {
@@ -188,6 +197,7 @@ describe('LikesService', () => {
     prisma = module.get(PrismaService);
     creditsServiceMock = module.get(CreditsService);
     eventEmitterMock = module.get(EventEmitter2);
+    prisma.like.findUnique.mockResolvedValue({ id: 'prior-like-id' } as any);
     (prisma.$transaction as jest.Mock).mockImplementation(async (cb) => {
       return cb(prisma);
     });
@@ -691,6 +701,7 @@ describe('LikesService', () => {
       // Assert
       expect(identityCryptoServiceMock.encryptText).toHaveBeenCalledWith(
         'Angela',
+        CRYPTO_AAD.LIKE_LABEL,
       );
       expect(prisma.like.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -1103,6 +1114,7 @@ describe('LikesService', () => {
     it('should dispatch LIKE_WITHDRAWN notification on successful deletion', async () => {
       prisma.like.findFirst.mockResolvedValue({
         ...mockLikeData,
+        label: 'enc:v1:encrypted-label',
         targetIdentity: mockTargetIdentity,
       } as never);
       prisma.like.update.mockResolvedValue({
@@ -1113,6 +1125,10 @@ describe('LikesService', () => {
 
       await service.delete(likeId, userId);
 
+      expect(identityCryptoServiceMock.decryptText).toHaveBeenCalledWith(
+        'enc:v1:encrypted-label',
+        CRYPTO_AAD.LIKE_LABEL,
+      );
       expect(eventEmitterMock.emit).toHaveBeenCalledWith(
         LIKE_WITHDRAWN_EVENT,
         expect.objectContaining({
@@ -1213,6 +1229,7 @@ describe('LikesService', () => {
       // Assert
       expect(identityCryptoServiceMock.encryptText).toHaveBeenCalledWith(
         updateDto.label,
+        CRYPTO_AAD.LIKE_LABEL,
       );
       expect(prisma.like.update).toHaveBeenCalledWith({
         where: { id: likeId },
@@ -1271,6 +1288,35 @@ describe('LikesService', () => {
       await expect(
         service.updateLabel(likeId, userId, updateDto),
       ).rejects.toThrow(dbError);
+    });
+  });
+
+  describe('block enforcement', () => {
+    it('should throw IdentityNotFoundException if targetIdentityId is supplied without a prior caller like', async () => {
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      prisma.like.findUnique.mockResolvedValueOnce(null);
+
+      await expect(service.create(userId, dtoWithId)).rejects.toThrow(
+        IdentityNotFoundException,
+      );
+    });
+
+    it('should throw LikeBlockedException in canCreate when an active block exists', async () => {
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      blocksServiceMock.isBlocked.mockResolvedValueOnce(true);
+
+      await expect(service.canCreate(userId, dtoWithId)).rejects.toThrow(
+        LikeBlockedException,
+      );
+    });
+
+    it('should throw LikeBlockedException in create when an active block exists', async () => {
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      blocksServiceMock.isBlocked.mockResolvedValueOnce(true);
+
+      await expect(service.create(userId, dtoWithId)).rejects.toThrow(
+        LikeBlockedException,
+      );
     });
   });
 });

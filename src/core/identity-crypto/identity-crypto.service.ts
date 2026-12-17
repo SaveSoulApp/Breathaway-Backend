@@ -6,6 +6,7 @@ import { PlatformId, PublicValue } from '@common/interfaces';
 import { serializeError } from '@common/utils/error.utils';
 import { normalizeIdentityValue } from '@common/utils/identity.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import {
   CryptoUtils,
   decryptAesGcm,
@@ -116,10 +117,13 @@ export class IdentityCryptoService extends BaseService {
    * @param value - The plaintext string to encrypt.
    * @returns The ciphertext and GCM parameters alongside the KMS-wrapped data key as Buffers.
    */
-  async encryptPublicValue(value: string): Promise<EncryptedValue> {
+  async encryptPublicValue(
+    value: string,
+    aad: string = CRYPTO_AAD.IDENTITY_PUBLIC_VALUE,
+  ): Promise<EncryptedValue> {
     const dataKey = generateDataKey();
     const { wrappedKey, keyId } = await this.keyManager.wrapDataKey(dataKey);
-    const { ciphertext, iv, tag } = encryptAesGcm(value, dataKey);
+    const { ciphertext, iv, tag } = encryptAesGcm(value, dataKey, aad);
 
     return {
       ciphertext,
@@ -137,12 +141,16 @@ export class IdentityCryptoService extends BaseService {
    * and wrapping it via KMS.
    *
    * @param platformId - The plaintext platform ID to encrypt.
+   * @param aad - Domain-separation AAD string (defaults to `Identity.platformId`).
    * @returns The ciphertext and GCM parameters alongside the KMS-wrapped data key as Buffers.
    */
-  async encryptPlatformId(platformId: string): Promise<EncryptedValue> {
+  async encryptPlatformId(
+    platformId: string,
+    aad: string = CRYPTO_AAD.IDENTITY_PLATFORM_ID,
+  ): Promise<EncryptedValue> {
     const dataKey = generateDataKey();
     const { wrappedKey, keyId } = await this.keyManager.wrapDataKey(dataKey);
-    const { ciphertext, iv, tag } = encryptAesGcm(platformId, dataKey);
+    const { ciphertext, iv, tag } = encryptAesGcm(platformId, dataKey, aad);
 
     return {
       ciphertext,
@@ -159,6 +167,7 @@ export class IdentityCryptoService extends BaseService {
     tag: Uint8Array,
     wrappedKey: Uint8Array,
     keyId: string,
+    aad: string,
   ): Promise<string> {
     const wrapped = Buffer.from(wrappedKey);
     const dataKey = await this.keyManager.unwrapDataKey(wrapped, keyId);
@@ -167,6 +176,7 @@ export class IdentityCryptoService extends BaseService {
       Buffer.from(iv),
       Buffer.from(tag),
       dataKey,
+      aad,
     );
   }
 
@@ -176,11 +186,13 @@ export class IdentityCryptoService extends BaseService {
    * Unwraps the encrypted data key via KMS and uses it to decrypt the AES-GCM ciphertext.
    *
    * @param data - The encrypted payload excluding hash and masked values.
+   * @param aad - Domain-separation AAD string (defaults to `Identity.publicValue`).
    * @returns The original normalized plaintext identity value.
    * @throws {Error} When decryption fails (e.g., tampered ciphertext, invalid tag, or KMS unwrapping error).
    */
   async decryptPublicValue(
     data: Omit<PublicValue, 'publicValueHash' | 'publicValueMasked'>,
+    aad: string = CRYPTO_AAD.IDENTITY_PUBLIC_VALUE,
   ): Promise<string> {
     return this.decryptValue(
       data.publicValueCiphertext,
@@ -188,6 +200,7 @@ export class IdentityCryptoService extends BaseService {
       data.publicValueTag,
       data.publicValueWrappedKey,
       data.publicValueKeyId,
+      aad,
     );
   }
 
@@ -197,11 +210,13 @@ export class IdentityCryptoService extends BaseService {
    * Uses the KMS provider to unwrap the data key before performing AES-GCM decryption.
    *
    * @param data - The encrypted platform ID payload excluding the hash.
+   * @param aad - Domain-separation AAD string (defaults to `Identity.platformId`).
    * @returns The original normalized plaintext platform ID.
    * @throws {Error} When decryption fails (e.g., tampered ciphertext, invalid tag, or KMS unwrapping error).
    */
   async decryptPlatformId(
     data: Omit<PlatformId, 'platformIdHash'>,
+    aad: string = CRYPTO_AAD.IDENTITY_PLATFORM_ID,
   ): Promise<string> {
     return this.decryptValue(
       data.platformIdCiphertext,
@@ -209,6 +224,7 @@ export class IdentityCryptoService extends BaseService {
       data.platformIdTag,
       data.platformIdWrappedKey,
       data.platformIdKeyId,
+      aad,
     );
   }
 
@@ -284,8 +300,11 @@ export class IdentityCryptoService extends BaseService {
    * @param text - The plaintext string to encrypt.
    * @returns The serialized compact ciphertext string.
    */
-  async encryptText(text: string): Promise<string> {
-    const encrypted = await this.encryptPublicValue(text);
+  async encryptText(
+    text: string,
+    aad: string = CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+  ): Promise<string> {
+    const encrypted = await this.encryptPublicValue(text, aad);
     return `enc:v1:${encrypted.keyId}:${CryptoUtils.toBase64(encrypted.iv)}:${CryptoUtils.toBase64(encrypted.tag)}:${CryptoUtils.toBase64(encrypted.wrappedKey)}:${CryptoUtils.toBase64(encrypted.ciphertext)}`;
   }
 
@@ -327,7 +346,10 @@ export class IdentityCryptoService extends BaseService {
    * @param value - The compact ciphertext string (`enc:v1:...`) or null/empty.
    * @returns The decrypted plaintext string or null.
    */
-  async decryptText(value?: string | null): Promise<string | null> {
+  async decryptText(
+    value?: string | null,
+    aad: string = CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+  ): Promise<string | null> {
     if (!value || value.trim() === '') {
       return null;
     }
@@ -357,6 +379,7 @@ export class IdentityCryptoService extends BaseService {
         CryptoUtils.fromBase64(parsed.tagBase64),
         CryptoUtils.fromBase64(parsed.wrappedKeyBase64),
         parsed.keyId,
+        aad,
       );
     } catch (err) {
       this.logger.error('Failed to decrypt compact encrypted text', {
@@ -379,6 +402,7 @@ export class IdentityCryptoService extends BaseService {
    */
   async decryptBatch(
     values: (string | null | undefined)[],
+    aad: string = CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
   ): Promise<(string | null)[]> {
     if (!values || values.length === 0) {
       return [];
@@ -474,6 +498,7 @@ export class IdentityCryptoService extends BaseService {
           Buffer.from(item.parsed.ivBase64, 'base64'),
           Buffer.from(item.parsed.tagBase64, 'base64'),
           dataKey,
+          aad,
         );
         results[item.index] = plaintext;
       } catch (err) {

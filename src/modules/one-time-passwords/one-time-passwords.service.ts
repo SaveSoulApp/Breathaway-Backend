@@ -1,6 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { randomInt } from 'crypto';
+
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { generateSlug } from 'random-word-slugs';
+import { wordList } from 'random-word-slugs/dist/words';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
@@ -15,13 +17,20 @@ import {
 } from './application/exceptions';
 import { OtpMessageGenerator } from './utils/otp-message-generator.util';
 
+const OTP_ADJECTIVES = wordList.adjective
+  .map((entry) => entry.word)
+  .filter((word) => /^[a-z]{2,25}$/.test(word));
+const OTP_NOUNS = wordList.noun
+  .map((entry) => entry.word)
+  .filter((word) => /^[a-z]{2,25}$/.test(word));
+
 /**
  * Manages the full lifecycle of short-lived, single-use OTPs backed by Redis.
  *
- * OTPs are generated as human-readable kebab-slug strings (via `random-word-slugs`),
- * immediately hashed with a SHA-based utility before storage so the plain-text
- * value is never persisted, and expired automatically via Redis TTL. A per-user
- * rate-limit key prevents burst generation within the `OTP_RATE_LIMIT_TTL` window.
+ * OTPs are generated as human-readable 3-word kebab-slug strings using Node's CSPRNG
+ * (`crypto.randomInt`) over the slug dictionary, immediately hashed with SHA-256 before
+ * storage so the plain-text value is never persisted, and consumed atomically via Redis
+ * `GETDEL`. A per-user rate-limit key prevents burst generation within `OTP_RATE_LIMIT_TTL`.
  */
 @Injectable()
 export class OneTimePasswordsService extends BaseService {
@@ -43,7 +52,12 @@ export class OneTimePasswordsService extends BaseService {
       this.configService.get<string>('OTP_RATE_LIMIT_TTL') || '60',
       10,
     );
-    this.generateId = () => generateSlug(3, { format: 'kebab' });
+    this.generateId = () => {
+      const w1 = OTP_ADJECTIVES[randomInt(OTP_ADJECTIVES.length)];
+      const w2 = OTP_ADJECTIVES[randomInt(OTP_ADJECTIVES.length)];
+      const w3 = OTP_NOUNS[randomInt(OTP_NOUNS.length)];
+      return `${w1}-${w2}-${w3}`;
+    };
   }
 
   /**
@@ -62,6 +76,12 @@ export class OneTimePasswordsService extends BaseService {
   async generateAndStoreOtp(
     userId: string,
   ): Promise<{ otp: string; message: string; expiresIn: number }> {
+    if (!this.redisService.isConfigured) {
+      throw new ServiceUnavailableException(
+        'OTP storage is unavailable: Redis is not configured',
+      );
+    }
+
     const rateLimitKey = await this.checkForRateLimits(userId);
 
     const plainOtp = this.generateId();
@@ -119,7 +139,16 @@ export class OneTimePasswordsService extends BaseService {
    * @throws {InvalidOtpException} When no Redis entry exists for the given OTP
    *   (invalid, already used, or expired).
    */
-  async verifyAndConsumeOtp(plainOtp: string): Promise<string> {
+  async verifyAndConsumeOtp(
+    plainOtp: string,
+    expectedUserId?: string,
+  ): Promise<string> {
+    if (!this.redisService.isConfigured) {
+      throw new ServiceUnavailableException(
+        'OTP verification is unavailable: Redis is not configured',
+      );
+    }
+
     const hashedOtp = hashString(plainOtp);
     const redisKey = `otp:${hashedOtp}`;
 
@@ -129,9 +158,10 @@ export class OneTimePasswordsService extends BaseService {
 
     let userId: string | null = null;
     try {
-      userId = await this.redisService.get(redisKey);
+      // Atomic single-use consumption eliminates GET-then-DEL TOCTOU races.
+      userId = await this.redisService.getdel(redisKey);
     } catch (error) {
-      this.logger.error('Failed to fetch OTP from Redis', {
+      this.logger.error('Failed to verify and consume OTP from Redis', {
         ...ctx,
         step: 'fetch_otp',
         err: serializeError(error),
@@ -139,10 +169,13 @@ export class OneTimePasswordsService extends BaseService {
       throw error;
     }
 
-    if (!userId) {
+    if (
+      !userId ||
+      (expectedUserId !== undefined && userId !== expectedUserId)
+    ) {
       // Deliberately log no OTP value — the hashed key is safe; the plain value must never appear in logs
       this.logger.warn(
-        'OTP verification failed: OTP invalid, expired, or already consumed',
+        'OTP verification failed: OTP invalid, expired, mismatched user, or already consumed',
         {
           ...ctx,
           step: 'verify',
@@ -153,18 +186,7 @@ export class OneTimePasswordsService extends BaseService {
 
     const resolvedCtx = { userId };
 
-    // OTP is valid, consume it by deleting the key
-    try {
-      await this.redisService.del(redisKey);
-      this.logger.debug('Consumed OTP', { ...resolvedCtx, step: 'consume' });
-    } catch (error) {
-      this.logger.error('Failed to consume OTP in Redis', {
-        ...resolvedCtx,
-        step: 'consume_otp',
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    this.logger.debug('Consumed OTP', { ...resolvedCtx, step: 'consume' });
 
     this.emitAuditLog({
       actionType: AuditActionType.OTP_VERIFIED,

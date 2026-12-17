@@ -32,7 +32,10 @@ export function applySwaggerBasicAuth(
 
   app.use(
     (req: IncomingMessage, res: ServerResponse, next: () => void): void => {
-      const isSwaggerRoute = isDocumentationPath(req.url);
+      const targetUrl =
+        (req as IncomingMessage & { originalUrl?: string }).originalUrl ||
+        req.url;
+      const isSwaggerRoute = isDocumentationPath(targetUrl);
 
       if (!isSwaggerRoute) {
         next();

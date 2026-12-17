@@ -105,7 +105,7 @@ describe('FirebaseService', () => {
       const result = await service.verifyIdToken('valid-token');
 
       expect(result).toEqual(mockDecodedToken);
-      expect(mockAuth.verifyIdToken).toHaveBeenCalledWith('valid-token');
+      expect(mockAuth.verifyIdToken).toHaveBeenCalledWith('valid-token', true);
     });
 
     it('should throw UnauthorizedException for invalid token', async () => {
@@ -160,7 +160,7 @@ describe('FirebaseService', () => {
 
       expect(result.decodedToken).toEqual(mockDecodedToken);
       expect(result.authMethod).toBeDefined();
-      expect(mockAuth.verifyIdToken).toHaveBeenCalledWith('valid-token');
+      expect(mockAuth.verifyIdToken).toHaveBeenCalledWith('valid-token', true);
     });
 
     it('should validate token with context', async () => {

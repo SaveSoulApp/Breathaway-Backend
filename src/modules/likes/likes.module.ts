@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { IdentityCryptoModule } from '@core/identity-crypto/identity-crypto.module';
+import { BlocksModule } from '@modules/blocks/blocks.module';
 import { CreditsModule } from '@modules/credits/credits.module';
 import { IdentitiesModule } from '@modules/identities/identities.module';
 import { MatchResolverModule } from '@modules/match-resolver/match-resolver.module';
@@ -24,6 +25,7 @@ import { LikesService } from './likes.service';
 @Module({
   imports: [
     IdentityCryptoModule,
+    BlocksModule,
     IdentitiesModule,
     MatchResolverModule,
     CreditsModule,

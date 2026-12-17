@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { Throttle, seconds } from '@nestjs/throttler';
 
 import { SkipAllThrottles } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
@@ -42,7 +43,6 @@ import { WebhooksService } from './webhooks.service';
   version: ['1'],
 })
 @SkipClientIdentity()
-@SkipAllThrottles()
 export class WebhooksController extends BaseController {
   constructor(
     logger: LoggerService,
@@ -54,6 +54,11 @@ export class WebhooksController extends BaseController {
   }
 
   @Get('meta')
+  @Throttle({
+    short: { limit: 5, ttl: seconds(1) },
+    medium: { limit: 15, ttl: seconds(10) },
+    long: { limit: 30, ttl: seconds(60) },
+  })
   @ApiOperation({ summary: 'Verify Meta Webhook' })
   @ApiResponse({
     status: HttpStatus.OK,
@@ -87,6 +92,7 @@ export class WebhooksController extends BaseController {
    * delivery receipts, and evolving fields that should not cause 400 Bad Request.
    */
   @Post('meta')
+  @SkipAllThrottles()
   @UseGuards(MetaWebhookGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Handle Meta Webhook events' })
@@ -128,6 +134,7 @@ export class WebhooksController extends BaseController {
    * succeed. Genuine faults propagate so the delivery is retried.
    */
   @Post('revenuecat')
+  @SkipAllThrottles()
   @UseGuards(RevenueCatWebhookGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Handle RevenueCat purchase webhook events' })
@@ -176,6 +183,7 @@ export class WebhooksController extends BaseController {
    * retrying them would never succeed.
    */
   @Post('payments/razorpay')
+  @SkipAllThrottles()
   @UseGuards(RazorpayWebhookGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -227,6 +235,7 @@ export class WebhooksController extends BaseController {
    * Events this handler does not recognise are acknowledged (200) and ignored.
    */
   @Post('payments/cashfree')
+  @SkipAllThrottles()
   @UseGuards(CashfreeWebhookGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({

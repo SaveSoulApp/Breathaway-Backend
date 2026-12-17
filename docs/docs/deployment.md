@@ -51,8 +51,8 @@ flowchart TD
 ### Why Deploy Across Two Services?
 
 1. **IAM Privilege Segregation**:
-   - **`backend-service`**: Driven by `backend-service@<project>.iam.gserviceaccount.com`. Retains strictly read-only access to Secret Manager (`roles/secretmanager.secretAccessor`). Even if the public API suffers an exploit, the attacker cannot add or mutate secrets.
-   - **`maintenance-service`**: Driven by `maintenance-runner@<project>.iam.gserviceaccount.com`. Possesses elevated permissions to rotate secrets (`roles/secretmanager.secretVersionAdder` scoped to specific secrets like `access-token-instagram`).
+   - **`backend-service`**: Driven by `backend-service@<project>.iam.gserviceaccount.com`. Retains strictly least-privilege permissions: per-secret `roles/secretmanager.secretAccessor`, `roles/cloudsql.client`, per-topic `roles/pubsub.publisher`, `roles/cloudkms.cryptoKeyEncrypterDecrypter`, `roles/browser` (for Admin OIDC IAM checks), bucket-scoped `roles/storage.objectUser` on DSAR exports, self-scoped `roles/iam.serviceAccountTokenCreator`, and dataset-scoped `roles/bigquery.dataViewer` + `roles/bigquery.jobUser`.
+   - **`maintenance-service`**: Driven by `maintenance-runner@<project>.iam.gserviceaccount.com`. Retains read-only `roles/secretmanager.secretAccessor` (without `roles/secretmanager.secretVersionAdder`), `roles/cloudsql.client`, and per-topic `roles/pubsub.publisher`.
 2. **Resource & Scaling Segregation**:
    - **`backend-service`**: Scaled for responsive web traffic (`BACKEND_CONCURRENCY=40`, `BACKEND_MAX_INSTANCES=20`, `BACKEND_MIN_INSTANCES=0`).
    - **`maintenance-service`**: Configured with dedicated memory and isolated concurrency (`MAINTENANCE_CONCURRENCY=20`, `MAINTENANCE_MAX_INSTANCES=3`, `MAINTENANCE_MIN_INSTANCES=0`), ensuring that intensive batch sweeps and memory-heavy cron loops never degrade user-facing API performance or trigger out-of-memory container crashes on public traffic.
@@ -102,25 +102,32 @@ During deployment, `scripts/deploy/deploy.sh` dynamically queries GCP Secret Man
 
 For comprehensive rotation protocols, dual-key migration recipes, and deprecation checklists, refer to the **[GCP Secret Rotation Runbook](./secret-rotation.md)**.
 
-### Configuration & Sizing Parameterization
+### Configuration, Security & Sizing Parameterization
 
 Deployment configurations follow a modular single-source-of-truth pattern:
 
-- **Shared Defaults & Invariants**: Defined in `scripts/deploy/common.base.sh` (e.g. CPU, memory, database pool timeouts, pub/sub topics, default country code, email failover priority chain `EMAIL_PROVIDERS`).
-- **Environment Overrides**: Specified in `scripts/deploy/common.dev.sh` and `scripts/deploy/common.prod.sh` (e.g. `PROJECT_ID`, `NODE_ENV`, `CORS_ORIGINS`, `JWT_ISSUER`, `MAX_INSTANCES`, `SWAGGER_ENABLED`), which source `common.base.sh`.
+- **Shared Defaults & Invariants**: Defined in `scripts/deploy/common.base.sh` (e.g. `TRUST_PROXY_HOPS=1`, `IS_THROTTLING_ENABLED_VIA_REDIS=true`, `REQUIRED_PLATFORMS='["web"]'`, `GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS`, CPU/memory, database pool timeouts, pub/sub topics, `EMAIL_PROVIDERS`). Placeholder/dummy email secrets are omitted.
+- **Environment Overrides**: Specified in `scripts/deploy/common.dev.sh` and `scripts/deploy/common.prod.sh` (e.g. `PROJECT_ID`, `NODE_ENV`, `CORS_ORIGINS`, `JWT_ISSUER`, `BACKEND_MAX_INSTANCES`, `SWAGGER_ENABLED`, `GCP_ADMIN_OIDC_AUDIENCE`, `REQUIRED_PLATFORMS`), which source `common.base.sh`.
+- **Per-Service OIDC, Ingress, Cloud SQL & VPC Flags (`scripts/deploy/deploy.sh`)**:
+  - `deploy.sh` scopes `GCP_OIDC_AUDIENCE` per Cloud Run service (`target_service_url`) rather than sharing a single multi-service audience.
+  - Supports `BACKEND_INGRESS` (defaults to `all`; switch to `internal-and-cloud-load-balancing` when fronted by the ALB), `--add-cloudsql-instances` when `CLOUD_SQL_INSTANCE` is set, and `--network`/`--subnet`/`--vpc-egress` (`private-ranges-only` default) when `VPC_NETWORK` & `VPC_SUBNET` are configured.
+  - In `NODE_ENV=production`, `SWAGGER_ENABLED` defaults to `'false'` (and `setupSwagger` hard-blocks in production), `GCP_PROJECT_ID` is required, and `REDIS_URL` must use TLS (`rediss://`).
 
 ```bash
 # Shared Base (scripts/deploy/common.base.sh)
-export CPU='2'
-export MEMORY='2Gi'
-export CONCURRENCY='160'
+export BACKEND_CPU='2'
+export BACKEND_MEMORY='2Gi'
+export BACKEND_CONCURRENCY='40'
+export TRUST_PROXY_HOPS='1'
 export MAINTENANCE_CPU='2'
 export MAINTENANCE_MEMORY='2Gi'
-export MAINTENANCE_MAX_INSTANCES='5'
-export MAINTENANCE_CONCURRENCY='80'
+export MAINTENANCE_MAX_INSTANCES='3'
+export MAINTENANCE_CONCURRENCY='20'
 
-# Environment-Specific Scaling (common.dev.sh vs common.prod.sh)
-export MAX_INSTANCES='10'  # 10 for dev, 20 for prod
+# Environment-Specific Scaling & Access (common.dev.sh vs common.prod.sh)
+export BACKEND_MAX_INSTANCES='10'  # 10 for dev, 20 for prod
+export SWAGGER_ENABLED='true'      # 'true' in dev, 'false' in prod
+export REQUIRED_PLATFORMS='["web"]' # prod; dev adds ios,android,postman
 ```
 
 ---
@@ -140,7 +147,8 @@ flowchart LR
     ENV_PROD --> D_PROD["deploy-production.yaml<br/>WIF Auth -> deploy.sh --env=prod -> /health"]
 ```
 
-- **`.github/workflows/tests.yaml`**: Reusable Quality Gates workflow executing Prisma client generation, formatting, linting, type-checking, and unit tests.
+- **`.github/workflows/tests.yaml`**: Reusable Quality Gates workflow executing Prisma client generation, formatting, linting, type-checking, and unit tests. All GitHub Actions (`tests.yaml`, `deploy-development.yaml`, `deploy-production.yaml`, `cleanup-cloud-run.yaml`, `ai-pr-review.yml`) pin `uses:` references to immutable release commit SHAs, enforce scoped workflow `permissions`, and sanitize PR context environment variables (`ai-pr-review.yml`).
+- **Workload Identity Federation (`scripts/setup/setup-wif.sh`)**: Grants least-privilege CI/CD roles (omitting project-wide `roles/storage.admin` and `roles/viewer`), scoping `roles/iam.serviceAccountUser` strictly to `backend-service` and `maintenance-runner`, scoping `roles/storage.objectAdmin` to `${PROJECT_ID}_cloudbuild`, and restricting the WIF attribute condition to `main`, `develop`, and `refs/tags/*`.
 - **`.github/workflows/deploy-development.yaml`**: Auto-deploys `develop` merges to the `Development` environment using Workload Identity Federation (`WIF_PROVIDER` / `WIF_SERVICE_ACCOUNT`), runs `scripts/deploy/deploy.sh --env=dev`, and verifies `/health`.
 - **`.github/workflows/deploy-production.yaml`**: Deploys `main` merges to the `Production` environment (gated by GitHub Environment reviewers), runs `scripts/deploy/deploy.sh --env=prod`, and verifies `/health`.
 
@@ -152,8 +160,9 @@ Infrastructure resources are managed declaratively using a reusable **Terraform*
 
 - **Environment Roots**: `terraform/environments/dev/` (`terraform/environments/dev`) and `terraform/environments/prod/` (`terraform/environments/prod`) (each with isolated remote state `backend.tf` and `terraform.tfvars`).
 - **`terraform/modules/backend/secrets.tf`**: Declares `local.secret_names` for Secret Manager resources.
-- **`terraform/modules/backend/backend-iam.tf`**: Defines `backend-service` service account and its per-secret `secretAccessor`, Cloud SQL, KMS, Storage, and Pub/Sub roles.
-- **`terraform/modules/backend/scheduler.tf`**: Declares `scheduler-invoker` and `maintenance-runner` service accounts and all automated Cloud Scheduler jobs targeting `maintenance-service` with Google OIDC authentication.
+- **`terraform/modules/backend/backend-iam.tf`**: Defines `backend-service` service account and its scoped per-secret `secretAccessor`, Cloud SQL, KMS, bucket-scoped DSAR Storage, dataset-scoped BigQuery, and per-topic Pub/Sub roles.
+- **`terraform/modules/backend/load-balancer.tf`**: Opt-in External HTTPS Application Load Balancer + Cloud Armor WAF (`enable_load_balancer = true`, `api_domain`) with edge rate limiting (300 req/min) and OWASP Top 10 rules (`sqli`, `xss`, `rce`, `lfi`, `protocolattack`). Before restricting `BACKEND_INGRESS="internal-and-cloud-load-balancing"` (and setting `TRUST_PROXY_HOPS="2"`), route Pub/Sub and Cloud Scheduler targets through `api_domain` or internal VPC routing and tune WAF rules for signed webhook paths if needed.
+- **`terraform/modules/backend/scheduler.tf`**: Declares `scheduler-invoker` and `maintenance-runner` (with read-only `secretAccessor`, Cloud SQL, and per-topic Pub/Sub publisher) service accounts and all automated Cloud Scheduler jobs targeting `maintenance-service` with Google OIDC authentication.
 - **`terraform/modules/backend/pubsub.tf`**: Configures topics and OIDC push subscriptions back to Cloud Run.
 - **`terraform/modules/backend/storage.tf`** & **`terraform/modules/backend/audit-logs.tf`**: Configures DSAR export GCS buckets (7-day retention) and Cloud Logging sinks to BigQuery.
 - **Secret Bootstrap Script**: `scripts/setup/setup-secrets.sh` idempotently creates all canonical secrets and applies environment metadata labels (`section`, `env`, `rotation`) via `--env=dev|prod` and `--dry-run`.

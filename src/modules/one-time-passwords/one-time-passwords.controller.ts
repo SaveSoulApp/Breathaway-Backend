@@ -77,16 +77,17 @@ export class OneTimePasswordsController extends BaseController {
   }
 
   /**
-   * Verifies and consumes a plaintext OTP, returning the user ID it was issued to.
+   * Verifies and consumes a plaintext OTP owned by the authenticated user.
    *
    * The OTP is deleted from Redis immediately upon successful verification,
-   * making it single-use. The response user ID is the authoritative identifier
-   * for the user who originally generated the token.
+   * making it single-use. Ownership is bound to `@CurrentUserId()` so callers
+   * can only verify and consume OTPs issued to their own account.
    *
+   * @param currentUserId - Authenticated user's ID resolved from the JWT.
    * @param body - Contains the plaintext OTP string to verify.
-   * @returns The user ID associated with the verified OTP.
+   * @returns The authenticated user ID associated with the verified OTP.
    * @throws {InvalidOtpException} When the OTP does not exist in Redis (never
-   *   issued, already consumed, or expired).
+   *   issued, already consumed, expired, or issued to a different user).
    */
   @Post('verify')
   @ApiBearerAuth()
@@ -103,9 +104,13 @@ export class OneTimePasswordsController extends BaseController {
     description: 'Invalid or expired OTP',
   })
   @SerializeExpose(VerifyOtpResponseDto)
-  async verifyOtp(@Body() body: VerifyOtpDto): Promise<VerifyOtpResponseDto> {
+  async verifyOtp(
+    @CurrentUserId() currentUserId: string,
+    @Body() body: VerifyOtpDto,
+  ): Promise<VerifyOtpResponseDto> {
     const userId = await this.oneTimePasswordsService.verifyAndConsumeOtp(
       body.otp,
+      currentUserId,
     );
     return { userId };
   }

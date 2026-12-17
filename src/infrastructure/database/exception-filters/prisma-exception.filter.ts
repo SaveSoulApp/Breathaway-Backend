@@ -9,7 +9,7 @@ import { Request, Response } from 'express';
 import { ClsService } from 'nestjs-cls';
 
 import { DateUtil } from '@common/utils/date.utils';
-import { serializeError } from '@common/utils/error.utils';
+import { scrubPii, serializeError } from '@common/utils/error.utils';
 import { LoggerService } from '@core/logger';
 
 interface PrismaErrorMapping {
@@ -90,6 +90,7 @@ export class PrismaExceptionFilter implements ExceptionFilter {
 
     const mapped = PRISMA_ERROR_MAP[exception.code];
     const status = mapped?.status ?? HttpStatus.INTERNAL_SERVER_ERROR;
+    const safeUrl = scrubPii(request.url);
 
     if (mapped) {
       // Known constraint — expected, log at warn
@@ -97,7 +98,7 @@ export class PrismaExceptionFilter implements ExceptionFilter {
         prismaCode: exception.code,
         prismaMeta: exception.meta, // field name etc. — safe to log, not to send to client
         requestId,
-        path: request.url,
+        path: safeUrl,
         step: 'catch',
       });
     } else {
@@ -105,7 +106,7 @@ export class PrismaExceptionFilter implements ExceptionFilter {
       this.logger.error('Unknown Prisma exception caught', {
         prismaCode: exception.code,
         requestId,
-        path: request.url,
+        path: safeUrl,
         step: 'catch',
         err: serializeError(exception),
       });
@@ -119,7 +120,7 @@ export class PrismaExceptionFilter implements ExceptionFilter {
         title: mapped?.title ?? 'Internal Server Error',
         status,
         detail: mapped?.detail ?? 'An unexpected database error occurred.',
-        instance: request.url,
+        instance: safeUrl,
         timestamp: DateUtil.now().toISOString(),
         requestId,
       });

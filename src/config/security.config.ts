@@ -1,3 +1,4 @@
+import { ConfigService } from '@nestjs/config';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import type { RequestHandler } from 'express';
 import helmet from 'helmet';
@@ -68,14 +69,19 @@ export function createSecurityMiddleware(): RequestHandler {
 /**
  * Configures HTTP security headers and reverse proxy trust on the NestJS Express application.
  *
- * 1. Sets reverse proxy trust to true for GCP Cloud Run and upstream reverse proxies (e.g. Vercel, Cloudflare).
+ * 1. Sets reverse proxy trust to a bounded hop count (default `1` for Cloud Run GFE, or `TRUST_PROXY_HOPS`)
+ *    instead of `trust proxy: true`, preventing arbitrary client-supplied `X-Forwarded-For` spoofing.
  * 2. Applies route-scoped Helmet middleware with strict CSP for APIs and relaxed rules for docs (SEC-08).
  *
  * @param app - The NestExpressApplication instance.
+ * @param configService - Optional ConfigService used to resolve `TRUST_PROXY_HOPS`.
  */
-export function configureSecurity(app: NestExpressApplication): void {
-  // Trust upstream reverse proxy hops (GCP Cloud Run edge and upstream proxies like Vercel/Cloudflare)
-  app.set('trust proxy', true);
+export function configureSecurity(
+  app: NestExpressApplication,
+  configService?: ConfigService,
+): void {
+  const trustProxyHops = configService?.get<number>('TRUST_PROXY_HOPS', 1) ?? 1;
+  app.set('trust proxy', trustProxyHops);
 
   app.use(createSecurityMiddleware());
 }

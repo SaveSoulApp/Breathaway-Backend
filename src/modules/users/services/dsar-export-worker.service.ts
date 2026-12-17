@@ -9,6 +9,7 @@ import archiverZipEncrypted from 'archiver-zip-encrypted';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { BigQueryAuditService } from '@infrastructure/bigquery/bigquery-audit.service';
@@ -67,14 +68,26 @@ export class DsarExportWorkerService extends BaseService {
    */
   @PubSubListener(PubSubEvent.DSAR_EXPORT_REQUESTED)
   async handleDsarExportRequested(
-    data: { exportId: string; userId: string; passphrase?: string },
+    data: {
+      exportId: string;
+      userId: string;
+      encryptedPassphrase?: string;
+      passphrase?: string;
+    },
     messageId: string,
   ): Promise<void> {
-    const { exportId, userId, passphrase } = data;
+    const { exportId, userId, encryptedPassphrase, passphrase } = data;
     const ctx = { exportId, userId, messageId, step: 'pubsub_dsar_export' };
     this.logger.info('Received DSAR export background job from Pub/Sub', ctx);
 
-    await this.processExport(exportId, userId, passphrase);
+    const resolvedPassphrase = encryptedPassphrase
+      ? ((await this.identityCryptoService.decryptText(
+          encryptedPassphrase,
+          CRYPTO_AAD.DSAR_PASSPHRASE,
+        )) ?? undefined)
+      : passphrase;
+
+    await this.processExport(exportId, userId, resolvedPassphrase);
   }
 
   /**
@@ -629,11 +642,13 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
       firstName =
         (await this.identityCryptoService.decryptText(
           user.profile.firstName,
+          CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
         )) ?? '';
     }
     if (user.profile?.lastName) {
       lastName = await this.identityCryptoService.decryptText(
         user.profile.lastName,
+        CRYPTO_AAD.USER_PROFILE_LAST_NAME,
       );
     }
 

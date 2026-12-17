@@ -198,7 +198,7 @@ stateDiagram-v2
     [*] --> PENDING: Backend creates PaymentOrder before checkout
 
     PENDING --> PAID: Server verification successful (POST /verify)
-    PENDING --> PAID: Webhook received (payment.captured / payment.authorized)
+    PENDING --> PAID: Webhook received (payment.captured)
     PENDING --> PAID: Cron reconciliation (gateway captured)
 
     PENDING --> FAILED: Webhook received (payment.failed)
@@ -383,14 +383,14 @@ To prevent accidental misconfigurations that could make checkout inaccessible fo
 
 ## 🛡 Security Architecture & Threat Model
 
-| Threat / Attack Vector          | Mitigation Strategy                               | Implementation Detail                                                                                                                                                                                                      |
-| :------------------------------ | :------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Price Tampering in Browser**  | Price omitted from client request entirely        | Client submits only `planId`. Amount is fetched directly from database `SubscriptionPlanPrice` by country code.                                                                                                            |
-| **Forged Payment Verification** | Server-side HMAC-SHA256 signature check           | Client callback is validated by computing `HMAC-SHA256(order_id + "\|" + payment_id, secret)` and matching using `crypto.timingSafeEqual`.                                                                                 |
-| **Timing Side-Channel Attacks** | Constant-time buffer comparison                   | `crypto.timingSafeEqual` prevents attackers from inferring signatures through byte-comparison response latencies.                                                                                                          |
-| **Forged Webhook Delivery**     | Cryptographic payload verification                | `RazorpayWebhookGuard` validates `X-Razorpay-Signature` against raw bytes. `CashfreeWebhookGuard` validates `x-webhook-signature` Base64 HMAC against `timestamp + rawBody` with 5-minute replay tolerance.                |
-| **Leaked API Keys**             | Strict separation of public vs secret credentials | Publishable key (`keyId`) or session token (`paymentSessionId`) is sent to frontend; secret keys (`RAZORPAY_KEY_SECRET`, `CASHFREE_SECRET_KEY`) are injected into Cloud Run from **GCP Secret Manager** and never exposed. |
-| **Replay Attacks**              | Unique database constraints & timestamp guards    | Deduplication on `(gateway, gatewayTransactionId)` rejects replayed webhooks.                                                                                                                                              |
+| Threat / Attack Vector          | Mitigation Strategy                               | Implementation Detail                                                                                                                                                                                                                   |
+| :------------------------------ | :------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Price Tampering in Browser**  | Price omitted from client request entirely        | Client submits only `planId`. Amount is fetched directly from database `SubscriptionPlanPrice` by country code.                                                                                                                         |
+| **Forged Payment Verification** | Server-side HMAC-SHA256 & order binding           | Client callback asserts `order.status === PENDING` and `dto.razorpay_order_id === order.gatewayOrderId` before computing `HMAC-SHA256(order.gatewayOrderId + "\|" + payment_id, secret)` with `crypto.timingSafeEqual`.                 |
+| **Timing Side-Channel Attacks** | Constant-time buffer comparison                   | `crypto.timingSafeEqual` prevents attackers from inferring signatures through byte-comparison response latencies.                                                                                                                       |
+| **Forged Webhook Delivery**     | Cryptographic payload verification                | `RazorpayWebhookGuard` & `CashfreeWebhookGuard` require non-empty trimmed secrets and exact `rawBody` wire bytes (no `JSON.stringify` fallback); Cashfree also rejects non-numeric timestamps and enforces a 5-minute replay tolerance. |
+| **Leaked API Keys**             | Strict separation of public vs secret credentials | Publishable key (`keyId`) or session token (`paymentSessionId`) is sent to frontend; secret keys (`RAZORPAY_KEY_SECRET`, `CASHFREE_SECRET_KEY`) are injected into Cloud Run from **GCP Secret Manager** and never exposed.              |
+| **Replay Attacks**              | Unique database constraints & timestamp guards    | Deduplication on `(gateway, gatewayTransactionId)` rejects replayed webhooks.                                                                                                                                                           |
 
 ---
 
@@ -403,6 +403,6 @@ The **`PaymentsReconciliationService`** runs every 2 minutes via `@Cron('*/2 * *
 1. **Stale Threshold (15 minutes)**: Queries up to 50 `PENDING` orders created >15 minutes ago.
 2. **Expired Threshold (30 minutes)**: Orders older than 30 minutes are transitioned directly to `EXPIRED` without external API polling.
 3. **Gateway Polling (15–30 minutes)**: Invokes the gateway adapter's `fetchOrderStatus(gatewayOrderId)`:
-   - If `CAPTURED` or `AUTHORIZED`: fetches payment details and triggers `fulfil()`, granting user credits.
+   - If `CAPTURED`: fetches captured payment details and triggers `fulfil()`, granting user credits. (`AUTHORIZED` payments are intentionally not fulfilled until capture completes.)
    - If `FAILED` or `CANCELLED`: updates order to `FAILED`.
    - If still `PENDING`: leaves order for next tick.

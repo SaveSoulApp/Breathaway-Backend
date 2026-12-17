@@ -14,6 +14,7 @@
 export SECRET_INSTAGRAM_ACCESS_TOKEN="access-token-instagram"
 export SECRET_IPINFO_TOKEN="ipinfo-token"
 export SECRET_META_APP_SECRET="meta-app-secret"
+export SECRET_META_VERIFY_TOKEN="meta-verify-token"
 
 # --- Authentication & Client Security ---
 export SECRET_API_KEYS="api-keys"
@@ -66,6 +67,7 @@ COMMON_SECRETS=(
     "INSTAGRAM_ACCESS_TOKEN=${SECRET_INSTAGRAM_ACCESS_TOKEN}:latest"
     "IPINFO_TOKEN=${SECRET_IPINFO_TOKEN}:latest"
     "META_APP_SECRET=${SECRET_META_APP_SECRET}:latest"
+    "META_VERIFY_TOKEN=${SECRET_META_VERIFY_TOKEN}:latest"
 
     # --- Authentication & Client Security ---
     "API_KEYS=${SECRET_API_KEYS}:latest"

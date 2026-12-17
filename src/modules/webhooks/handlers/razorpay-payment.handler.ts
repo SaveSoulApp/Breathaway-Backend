@@ -11,7 +11,7 @@ import { TransactionsService } from '@modules/transactions/transactions.service'
 import { RazorpayWebhookRequestDto } from '../dto/request/razorpay-payment-webhook.request.dto';
 
 /** Razorpay events that represent a successfully captured payment. */
-const CAPTURE_EVENTS = new Set(['payment.captured', 'payment.authorized']);
+const CAPTURE_EVENTS = new Set(['payment.captured']);
 /** Razorpay events that represent a definitively failed payment. */
 const FAILURE_EVENTS = new Set(['payment.failed']);
 
@@ -19,7 +19,7 @@ const FAILURE_EVENTS = new Set(['payment.failed']);
  * Processes inbound Razorpay webhook events.
  *
  * ## Responsibilities
- * - On `payment.captured` / `payment.authorized`: mark the `PaymentOrder` PAID,
+ * - On `payment.captured`: mark the `PaymentOrder` PAID,
  *   record the `Transaction`, and grant credits — atomically, in one `$transaction`.
  * - On `payment.failed`: mark the `PaymentOrder` FAILED.
  * - All other events: acknowledged (200) and ignored.

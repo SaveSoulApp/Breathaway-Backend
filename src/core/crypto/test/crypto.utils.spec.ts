@@ -292,5 +292,32 @@ describe('CryptoUtils', () => {
       const tamperedIv = randomBytes(12); // Completely different IV
       expect(() => decryptAesGcm(ciphertext, tamperedIv, tag, key)).toThrow();
     });
+
+    it('should bind ciphertext to AAD and fail on AAD mismatch', () => {
+      const { ciphertext, iv, tag } = encryptAesGcm(
+        'secret',
+        key,
+        'UserProfile.firstName',
+      );
+      expect(
+        decryptAesGcm(ciphertext, iv, tag, key, 'UserProfile.firstName'),
+      ).toBe('secret');
+      expect(() =>
+        decryptAesGcm(ciphertext, iv, tag, key, 'Like.label'),
+      ).toThrow();
+    });
+
+    it('should reject invalid key, IV, and tag lengths', () => {
+      const { ciphertext, iv, tag } = encryptAesGcm('secret', key);
+      expect(() => encryptAesGcm('secret', Buffer.alloc(16))).toThrow(
+        /32-byte key/,
+      );
+      expect(() =>
+        decryptAesGcm(ciphertext, Buffer.alloc(8), tag, key),
+      ).toThrow(/12-byte IV/);
+      expect(() =>
+        decryptAesGcm(ciphertext, iv, Buffer.alloc(12), key),
+      ).toThrow(/16-byte auth tag/);
+    });
   });
 });

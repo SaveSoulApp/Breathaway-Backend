@@ -3,6 +3,7 @@ import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { safeCloseClient } from '@common/utils/cleanup.utils';
+import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 
@@ -128,8 +129,8 @@ export class GcpSecretManagerService
       );
     } catch (error) {
       this.logger.error(
-        `Failed to update secret '${secretName}' in GCP Secret Manager: ${(error as Error).message}`,
-        { ...ctx, step: 'upsert_failed', error },
+        `Failed to update secret '${secretName}' in GCP Secret Manager`,
+        { ...ctx, step: 'upsert_failed', err: serializeError(error) },
       );
       throw error;
     }
@@ -206,8 +207,8 @@ export class GcpSecretManagerService
       return payload;
     } catch (error) {
       this.logger.error(
-        `Failed to retrieve secret '${secretName}' from GCP Secret Manager: ${(error as Error).message}`,
-        { ...ctx, step: 'get_secret_failed', error },
+        `Failed to retrieve secret '${secretName}' from GCP Secret Manager`,
+        { ...ctx, step: 'get_secret_failed', err: serializeError(error) },
       );
       throw error;
     }

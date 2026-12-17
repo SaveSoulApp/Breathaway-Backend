@@ -10,6 +10,7 @@ import {
 } from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
@@ -296,23 +297,75 @@ export class SubscriptionsService extends BaseService {
         );
       }
 
+      if (
+        isProductionEnvironment(this.configService) &&
+        purchaseDetails.testPurchase
+      ) {
+        this.logger.warn(
+          'Rejected Google Play test purchase in production environment',
+          { userId, packageName, step: 'reject_test_purchase' },
+        );
+        throw new InvalidGooglePurchaseException(
+          'Sandbox test purchases are not accepted in production',
+        );
+      }
+
+      if (
+        purchaseDetails.subscriptionState &&
+        purchaseDetails.subscriptionState !== 'SUBSCRIPTION_STATE_ACTIVE' &&
+        purchaseDetails.subscriptionState !==
+          'SUBSCRIPTION_STATE_IN_GRACE_PERIOD'
+      ) {
+        this.logger.warn(
+          'Rejected Google Play purchase with non-active subscriptionState',
+          {
+            userId,
+            subscriptionState: purchaseDetails.subscriptionState,
+            step: 'validate_subscription_state',
+          },
+        );
+        throw new InvalidGooglePurchaseException(
+          'Google Play subscription is not active',
+        );
+      }
+
+      const lineItem = purchaseDetails.lineItems?.[0];
+      const authoritativeProductId = lineItem?.productId;
+      if (authoritativeProductId && authoritativeProductId !== dto.productId) {
+        this.logger.warn(
+          'Google Play productId mismatch against authoritative lineItem',
+          {
+            userId,
+            requestedProductId: dto.productId,
+            authoritativeProductId,
+            step: 'validate_product_id',
+          },
+        );
+        throw new InvalidGooglePurchaseException(
+          'Product ID does not match verified Google Play purchase',
+        );
+      }
+
+      const authoritativeExpiry =
+        lineItem?.expiryTime ?? purchaseDetails.expiryTime;
+
       storeTransactionId = dto.purchaseToken;
-      storeProductId = dto.productId;
+      storeProductId = authoritativeProductId ?? dto.productId;
       purchaseDate = new Date(purchaseDetails.startTime);
-      expiresDate = new Date(purchaseDetails.expiryTime);
+      expiresDate = new Date(authoritativeExpiry ?? '');
       currencyCode = purchaseDetails.priceCurrencyCode
         ? (purchaseDetails.priceCurrencyCode as CurrencyCode)
         : undefined;
       pricePaid = purchaseDetails.priceAmountMicros
         ? Number(purchaseDetails.priceAmountMicros) / 1_000_000
         : undefined;
-      countryCode = purchaseDetails.countryCode;
+      countryCode = purchaseDetails.regionCode ?? purchaseDetails.countryCode;
       rawPayload = purchaseDetails as unknown as Record<string, unknown>;
     }
 
     // Idempotency and anti-theft check: ensure transaction is not already claimed
     const existing = await this.prisma.userSubscription.findFirst({
-      where: { storeTransactionId },
+      where: { storePlatform: dto.storePlatform, storeTransactionId },
       include: { plan: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -396,7 +449,10 @@ export class SubscriptionsService extends BaseService {
       subscription = await this.prisma.$transaction(async (tx) => {
         // Idempotency: check inside transaction to prevent concurrent duplicate inserts
         const existing = await tx.userSubscription.findFirst({
-          where: { storeTransactionId: params.storeTransactionId },
+          where: {
+            storePlatform: params.storePlatform,
+            storeTransactionId: params.storeTransactionId,
+          },
           include: { plan: true },
         });
 
@@ -472,6 +528,27 @@ export class SubscriptionsService extends BaseService {
         return sub;
       });
     } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const existing = await this.prisma.userSubscription.findFirst({
+          where: {
+            storePlatform: params.storePlatform,
+            storeTransactionId: params.storeTransactionId,
+          },
+          include: { plan: true },
+        });
+        if (existing) {
+          if (existing.userId !== params.userId) {
+            throw new ConflictException(
+              'This subscription purchase has already been claimed by another account',
+            );
+          }
+          return existing;
+        }
+      }
+
       this.logger.error('Failed to complete initial purchase transaction', {
         userId: params.userId,
         storeTransactionId: params.storeTransactionId,
@@ -553,6 +630,21 @@ export class SubscriptionsService extends BaseService {
         return sub;
       });
     } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        this.logger.debug(
+          'Duplicate renewal webhook event caught by unique constraint — skipping',
+          {
+            subscriptionId: subscription.id,
+            storeEventId: params.storeEventId,
+            step: 'persist_renewal',
+          },
+        );
+        return undefined;
+      }
+
       this.logger.error('Failed to process subscription renewal transaction', {
         subscriptionId: subscription.id,
         storeTransactionId: params.storeTransactionId,
@@ -749,6 +841,21 @@ export class SubscriptionsService extends BaseService {
         return sub;
       });
     } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        this.logger.debug(
+          'Duplicate billing recovery webhook event caught by unique constraint — skipping',
+          {
+            subscriptionId: subscription.id,
+            storeEventId: params.storeEventId,
+            step: 'persist_billing_recovery',
+          },
+        );
+        return undefined;
+      }
+
       this.logger.error(
         'Failed to process subscription billing recovery transaction',
         {

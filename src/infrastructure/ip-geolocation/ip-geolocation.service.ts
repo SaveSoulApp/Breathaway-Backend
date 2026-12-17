@@ -2,6 +2,10 @@ import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { serializeError } from '@common/utils/error.utils';
+import {
+  cleanIp as normalizeClientIp,
+  isInternalOrLinkLocal,
+} from '@common/utils/request.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { HttpClientService } from '@infrastructure/http';
@@ -74,9 +78,9 @@ export class IpGeolocationService extends BaseService {
       return null;
     }
 
-    const cleanIp = this.cleanIp(ip);
+    const cleanIp = normalizeClientIp(ip);
 
-    if (this.isPrivateOrReservedIp(cleanIp)) {
+    if (!cleanIp || isInternalOrLinkLocal(cleanIp)) {
       return null;
     }
 
@@ -92,10 +96,13 @@ export class IpGeolocationService extends BaseService {
 
     const startTime = Date.now();
     try {
-      const url = `https://api.ipinfo.io/lite/${cleanIp}?token=${this.token}`;
+      const url = `https://api.ipinfo.io/lite/${cleanIp}`;
       const response = await this.httpClient.get<IpinfoLiteResponse>(url, {
         timeout: this.timeoutMs,
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${this.token}`,
+        },
       });
 
       const countryCode = response.data?.country_code?.trim().toUpperCase();
@@ -138,9 +145,9 @@ export class IpGeolocationService extends BaseService {
       return null;
     }
 
-    const cleanIp = this.cleanIp(ip);
+    const cleanIp = normalizeClientIp(ip);
 
-    if (this.isPrivateOrReservedIp(cleanIp)) {
+    if (!cleanIp || isInternalOrLinkLocal(cleanIp)) {
       return null;
     }
 
@@ -178,10 +185,13 @@ export class IpGeolocationService extends BaseService {
     // 2. Query standard IPinfo API
     const startTime = Date.now();
     try {
-      const url = `https://ipinfo.io/${cleanIp}?token=${this.token}`;
+      const url = `https://ipinfo.io/${cleanIp}`;
       const response = await this.httpClient.get<IpinfoStandardResponse>(url, {
         timeout: this.timeoutMs,
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${this.token}`,
+        },
       });
 
       const data = response.data;
@@ -284,77 +294,5 @@ export class IpGeolocationService extends BaseService {
       return `${city}, ${countryName}`;
     }
     return city ?? countryName ?? null;
-  }
-
-  /**
-   * Normalizes an IP string by stripping IPv4-mapped IPv6 prefixes and port numbers.
-   */
-  private cleanIp(rawIp: string): string {
-    let ip = rawIp.trim();
-
-    // Strip IPv4-mapped IPv6 prefix (e.g. "::ffff:192.168.1.1" -> "192.168.1.1")
-    if (ip.startsWith('::ffff:')) {
-      ip = ip.substring(7);
-    }
-
-    // Strip port if formatted as ip:port (IPv4 only)
-    if (ip.includes(':') && ip.indexOf(':') === ip.lastIndexOf(':')) {
-      ip = ip.split(':')[0];
-    }
-
-    return ip;
-  }
-
-  /**
-   * Checks whether the given IP is a loopback, link-local, private, or reserved address.
-   */
-  private isPrivateOrReservedIp(ip: string): boolean {
-    // Loopback IPv4 & IPv6
-    if (ip === 'localhost' || ip === '::1' || ip.startsWith('127.')) {
-      return true;
-    }
-
-    // IPv6 link-local and unique local addresses
-    if (
-      ip.startsWith('fe80:') ||
-      ip.startsWith('fc00:') ||
-      ip.startsWith('fd00:')
-    ) {
-      return true;
-    }
-
-    // IPv4 private ranges (RFC 1918) and link-local (RFC 3927)
-    // 10.0.0.0/8
-    if (ip.startsWith('10.')) {
-      return true;
-    }
-
-    // 192.168.0.0/16
-    if (ip.startsWith('192.168.')) {
-      return true;
-    }
-
-    // 169.254.0.0/16 (Link-local, including GCP metadata/router addresses)
-    if (ip.startsWith('169.254.')) {
-      return true;
-    }
-
-    // 172.16.0.0/12 (172.16.0.0 - 172.31.255.255)
-    if (ip.startsWith('172.')) {
-      const parts = ip.split('.');
-      if (parts.length >= 2) {
-        const secondOctet = Number(parts[1]);
-        if (secondOctet >= 16 && secondOctet <= 31) {
-          return true;
-        }
-      }
-    }
-
-    // Unspecified address
-    if (ip === '0.0.0.0' || ip === '::') {
-      return true;
-    }
-
-    return false;
   }
 }

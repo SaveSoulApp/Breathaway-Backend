@@ -3,15 +3,18 @@ import {
   Controller,
   HttpCode,
   HttpStatus,
+  Optional,
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
   ApiOperation,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { Throttle, seconds } from '@nestjs/throttler';
 import {
   CurrencyCode,
   StorePlatform,
@@ -21,6 +24,7 @@ import {
 import { SkipAllThrottles } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { GcpOidcAuthGuard } from '@common/guards';
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
@@ -43,7 +47,6 @@ import { SubscriptionsService } from './services/subscriptions.service';
  */
 @ApiTags('Subscriptions Webhooks')
 @SkipClientIdentity()
-@SkipAllThrottles()
 @Controller({
   path: 'subscriptions/webhooks',
   version: ['1'],
@@ -54,6 +57,7 @@ export class SubscriptionsWebhookController extends BaseController {
     private readonly subscriptionsService: SubscriptionsService,
     private readonly appleService: AppleSubscriptionService,
     private readonly googleService: GoogleSubscriptionService,
+    @Optional() private readonly configService?: ConfigService,
   ) {
     super(logger);
   }
@@ -69,6 +73,11 @@ export class SubscriptionsWebhookController extends BaseController {
    * @returns Acknowledgement object (`{ status }`).
    */
   @Post('apple')
+  @Throttle({
+    short: { limit: 20, ttl: seconds(1) },
+    medium: { limit: 60, ttl: seconds(10) },
+    long: { limit: 200, ttl: seconds(60) },
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Apple App Store Server-to-Server webhook' })
   @ApiResponse({ status: HttpStatus.OK })
@@ -132,6 +141,7 @@ export class SubscriptionsWebhookController extends BaseController {
    * @returns An object acknowledging receipt.
    */
   @Post('google')
+  @SkipAllThrottles()
   @HttpCode(HttpStatus.OK)
   @UseGuards(GcpOidcAuthGuard)
   @ApiBearerAuth('gcp-oidc')
@@ -180,6 +190,21 @@ export class SubscriptionsWebhookController extends BaseController {
         return { status: 'verification_failed' };
       }
 
+      if (
+        isProductionEnvironment(this.configService) &&
+        purchaseDetails.testPurchase
+      ) {
+        this.logger.warn(
+          'Rejected Google Play test purchase webhook in production environment',
+          {
+            packageName: notification.packageName,
+            purchaseToken: subscriptionNotification.purchaseToken,
+            step: 'reject_test_purchase',
+          },
+        );
+        return { status: 'rejected_test_purchase' };
+      }
+
       const currencyCode = this.resolveCurrencyCode(
         purchaseDetails.priceCurrencyCode,
       );
@@ -188,16 +213,39 @@ export class SubscriptionsWebhookController extends BaseController {
         ? Number(purchaseDetails.priceAmountMicros) / 1_000_000
         : undefined;
 
+      const lineItem = purchaseDetails.lineItems?.[0];
+      const authoritativeExpiry =
+        lineItem?.expiryTime ?? purchaseDetails.expiryTime;
+
+      const purchaseDate = new Date(purchaseDetails.startTime);
+      const expiresDate = authoritativeExpiry
+        ? new Date(authoritativeExpiry)
+        : new Date(NaN);
+
+      if (isNaN(purchaseDate.getTime()) || isNaN(expiresDate.getTime())) {
+        this.logger.warn(
+          'Received Google notification with missing or unparseable purchase/expiry dates — skipping',
+          {
+            purchaseToken: subscriptionNotification.purchaseToken,
+            startTime: purchaseDetails.startTime,
+            authoritativeExpiry,
+            step: 'validate_dates',
+          },
+        );
+        return { status: 'invalid_dates' };
+      }
+
       await this.routeSubscriptionEvent({
         eventType,
         storePlatform: StorePlatform.GOOGLE,
         storeTransactionId: subscriptionNotification.purchaseToken,
-        storeProductId: subscriptionNotification.subscriptionId,
-        purchaseDate: new Date(purchaseDetails.startTime),
-        expiresDate: new Date(purchaseDetails.expiryTime),
+        storeProductId:
+          lineItem?.productId ?? subscriptionNotification.subscriptionId,
+        purchaseDate,
+        expiresDate,
         currencyCode,
         pricePaid,
-        countryCode: purchaseDetails.countryCode,
+        countryCode: purchaseDetails.regionCode ?? purchaseDetails.countryCode,
         rawPayload: notification as unknown as Record<string, unknown>,
         storeEventId: dto.message.messageId,
       });

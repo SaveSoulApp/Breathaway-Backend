@@ -132,7 +132,7 @@ To eliminate any chance of accidental plaintext PII leakage:
 - **Strict Encryption Assertion**: `ProfilesService` enforces runtime validation guards (`assertEncryptedName`) on `createProfile`, `updateProfile`, and `patchProfile`. If a name is not strictly in the `enc:v1:...` format, persistence is halted with an `InternalServerErrorException`.
 - **Zero Plaintext Fallback**: Database values are strictly `null` or `enc:v1:...`. `IdentityCryptoService.decryptText()` and `decryptBatch()` reject non-encrypted inputs, returning `null` instead of leaking unencrypted strings.
 - **High-Throughput Batch Decryption (`decryptBatch`)**: APIs returning multiple records (matches, chat rooms, blocks) utilize `IdentityCryptoService.decryptBatch()` to deduplicate KMS unwraps across identical data encryption keys and execute AES-256-GCM decryptions concurrently.
-- **Automatic Decryption Interceptor (`DecryptionInterceptor`)**: Outgoing response payloads are intercepted by `DecryptionInterceptor` (or the `@DecryptResponse()` decorator), which recursively collects all `enc:v1:` strings, executes a single batch decryption, and transparently hydrates plaintext fields before serialization to the client.
+- **Route-Scoped Decryption Interceptor (`@DecryptResponse`)**: `ProfilesController` explicitly opts into `DecryptionInterceptor` via `@DecryptResponse({ firstName: CRYPTO_AAD.USER_PROFILE_FIRST_NAME, lastName: CRYPTO_AAD.USER_PROFILE_LAST_NAME })`. Only declared dot-paths containing `enc:v1:` envelopes are batch-decrypted using their domain-specific `CRYPTO_AAD` context, preventing arbitrary response scraping and cross-column ciphertext substitution.
 
 ---
 

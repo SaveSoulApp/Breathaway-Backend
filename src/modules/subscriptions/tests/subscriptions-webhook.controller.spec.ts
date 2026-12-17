@@ -1,3 +1,4 @@
+import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { Test, TestingModule } from '@nestjs/testing';
 import { THROTTLER_SKIP } from '@nestjs/throttler/dist/throttler.constants';
@@ -21,6 +22,7 @@ describe('SubscriptionsWebhookController', () => {
   let subscriptionsService: jest.Mocked<SubscriptionsService>;
   let appleService: jest.Mocked<AppleSubscriptionService>;
   let googleService: jest.Mocked<GoogleSubscriptionService>;
+  let configService: { get: jest.Mock };
 
   const mockLoggerService = {
     forContext: jest.fn().mockReturnValue({
@@ -52,6 +54,10 @@ describe('SubscriptionsWebhookController', () => {
       verifyPurchase: jest.fn(),
     };
 
+    configService = {
+      get: jest.fn(),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       controllers: [SubscriptionsWebhookController],
       providers: [
@@ -59,6 +65,7 @@ describe('SubscriptionsWebhookController', () => {
         { provide: SubscriptionsService, useValue: mockSubscriptionsService },
         { provide: AppleSubscriptionService, useValue: mockAppleService },
         { provide: GoogleSubscriptionService, useValue: mockGoogleService },
+        { provide: ConfigService, useValue: configService },
       ],
     })
       .overrideGuard(GcpOidcAuthGuard)
@@ -439,29 +446,80 @@ describe('SubscriptionsWebhookController', () => {
       // Assert
       expect(result).toEqual({ status: 'error' });
     });
+
+    it('should reject Google Play testPurchase webhooks in production environments', async () => {
+      configService.get.mockImplementation((key: string) =>
+        key === 'NODE_ENV' ? 'production' : undefined,
+      );
+      googleService.parseNotification.mockReturnValue({
+        packageName: 'com.breathaway.app',
+        subscriptionNotification: {
+          subscriptionId: 'premium-monthly',
+          purchaseToken: 'g-token-test',
+          notificationType: 2,
+        },
+      } as any);
+      googleService.mapNotificationType.mockReturnValue(
+        SubscriptionEventType.RENEWAL,
+      );
+      googleService.verifyPurchase.mockResolvedValue({
+        startTime: '2026-06-28T00:00:00Z',
+        expiryTime: '2026-07-28T00:00:00Z',
+        testPurchase: {},
+      } as any);
+
+      const result = await controller.handleGoogleNotification(googleDto);
+
+      expect(result).toEqual({ status: 'rejected_test_purchase' });
+      expect(subscriptionsService.handleRenewal).not.toHaveBeenCalled();
+    });
+
+    it('should return invalid_dates when Google Play response omits expiryTime', async () => {
+      googleService.parseNotification.mockReturnValue({
+        packageName: 'com.breathaway.app',
+        subscriptionNotification: {
+          subscriptionId: 'premium-monthly',
+          purchaseToken: 'g-token-missing-exp',
+          notificationType: 2,
+        },
+      } as any);
+      googleService.mapNotificationType.mockReturnValue(
+        SubscriptionEventType.RENEWAL,
+      );
+      googleService.verifyPurchase.mockResolvedValue({
+        startTime: '2026-06-28T00:00:00Z',
+      } as any);
+
+      const result = await controller.handleGoogleNotification(googleDto);
+
+      expect(result).toEqual({ status: 'invalid_dates' });
+      expect(subscriptionsService.handleRenewal).not.toHaveBeenCalled();
+    });
   });
 
-  describe('Rate Limiting Bypass Verification', () => {
-    it('should bypass all throttler tiers on SubscriptionsWebhookController', () => {
+  describe('Rate Limiting Verification', () => {
+    it('should bypass throttlers on OIDC-guarded Google RTDN webhook and throttle Apple JWS webhook', () => {
       const reflector = new Reflector();
+      const googleHandler =
+        SubscriptionsWebhookController.prototype.handleGoogleNotification;
+      const appleHandler =
+        SubscriptionsWebhookController.prototype.handleAppleNotification;
+
+      expect(reflector.get(THROTTLER_SKIP + 'default', googleHandler)).toBe(
+        true,
+      );
+      expect(reflector.get(THROTTLER_SKIP + 'short', googleHandler)).toBe(true);
+      expect(reflector.get(THROTTLER_SKIP + 'medium', googleHandler)).toBe(
+        true,
+      );
+      expect(reflector.get(THROTTLER_SKIP + 'long', googleHandler)).toBe(true);
+
       expect(
-        reflector.get(
-          THROTTLER_SKIP + 'default',
-          SubscriptionsWebhookController,
-        ),
-      ).toBe(true);
+        reflector.get(THROTTLER_SKIP + 'default', appleHandler),
+      ).toBeUndefined();
       expect(
-        reflector.get(THROTTLER_SKIP + 'short', SubscriptionsWebhookController),
-      ).toBe(true);
-      expect(
-        reflector.get(
-          THROTTLER_SKIP + 'medium',
-          SubscriptionsWebhookController,
-        ),
-      ).toBe(true);
-      expect(
-        reflector.get(THROTTLER_SKIP + 'long', SubscriptionsWebhookController),
-      ).toBe(true);
+        reflector.get(THROTTLER_SKIP + 'short', appleHandler),
+      ).toBeUndefined();
     });
   });
 });

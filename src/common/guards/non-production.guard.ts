@@ -7,6 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
 
+import { extractClientIp } from '@common/utils/request.utils';
 import { ContextualLogger, LoggerService } from '@core/logger';
 
 /**
@@ -39,10 +40,7 @@ export class NonProductionGuard implements CanActivate {
 
     if (nodeEnv === 'production' || deploymentEnv === 'production') {
       const request = context.switchToHttp().getRequest<Request>();
-      const clientIp =
-        (request.headers?.['x-forwarded-for'] as string)
-          ?.split(',')[0]
-          ?.trim() || request.ip;
+      const clientIp = extractClientIp(request);
 
       this.logger.warn(
         'Blocked attempt to access non-production endpoint in production environment',

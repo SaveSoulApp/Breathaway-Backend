@@ -162,7 +162,10 @@ export class ChatCryptoService extends BaseService {
     }
 
     const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', masterKey, iv);
+    const cipher = createCipheriv('aes-256-gcm', masterKey, iv, {
+      authTagLength: 16,
+    });
+    cipher.setAAD(Buffer.from(targetKeyId, 'utf8'));
 
     const ciphertext = Buffer.concat([
       cipher.update(plaintextKey),
@@ -223,7 +226,10 @@ export class ChatCryptoService extends BaseService {
     const ciphertext = wrappedBuffer.subarray(28);
 
     try {
-      const decipher = createDecipheriv('aes-256-gcm', masterKey, iv);
+      const decipher = createDecipheriv('aes-256-gcm', masterKey, iv, {
+        authTagLength: 16,
+      });
+      decipher.setAAD(Buffer.from(roomKeyId, 'utf8'));
       decipher.setAuthTag(tag);
       const plaintextKey = Buffer.concat([
         decipher.update(ciphertext),

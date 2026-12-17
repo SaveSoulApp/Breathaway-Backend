@@ -7,6 +7,8 @@ import { RedisService } from '@infrastructure/redis';
 import { USER_DELETED_EVENT, UserDeletedEvent } from '@modules/profiles/events';
 
 import {
+  AUTH_REVOKED_BEFORE_PREFIX,
+  AUTH_REVOKED_FAMILY_PREFIX,
   AUTH_REVOKED_TOKEN_PREFIX,
   AUTH_USER_ACTIVE_PREFIX,
   DEFAULT_JWT_CACHE_TTL_SECONDS,
@@ -169,34 +171,95 @@ export class JwtAuthCacheService {
   }
 
   /**
-   * Checks whether a specific access token JTI has been explicitly revoked / blacklisted.
+   * Checks whether an access token has been explicitly revoked by JTI, session `familyId`,
+   * or user-wide `revokedBefore` timestamp.
    *
    * @param jti - The unique JWT ID claim.
-   * @returns True if the token was explicitly revoked, false otherwise.
+   * @param context - Optional token context (`familyId`, `userId`, `iat` in epoch seconds).
+   * @returns True if the token, its family, or its issuance time was revoked.
    */
-  async isTokenRevoked(jti?: string): Promise<boolean> {
-    if (!jti || !this.isEnabled || !this.redisService) {
+  async isTokenRevoked(
+    jti?: string,
+    context?: { familyId?: string; userId?: string; iat?: number },
+  ): Promise<boolean> {
+    if (!this.isEnabled || !this.redisService) {
+      return false;
+    }
+
+    const hasChecks = Boolean(
+      jti ||
+      context?.familyId ||
+      (context?.userId && typeof context?.iat === 'number'),
+    );
+    if (!hasChecks) {
       return false;
     }
 
     try {
-      const val = await this.redisService.get(
-        `${AUTH_REVOKED_TOKEN_PREFIX}${jti}`,
-      );
-      const isRevoked = val === '1';
-      if (isRevoked) {
+      const checkCutoff =
+        Boolean(context?.userId) && typeof context?.iat === 'number';
+      const keysToFetch: string[] = [];
+      const jtiIndex = jti
+        ? keysToFetch.push(`${AUTH_REVOKED_TOKEN_PREFIX}${jti}`) - 1
+        : -1;
+      const familyIndex = context?.familyId
+        ? keysToFetch.push(`${AUTH_REVOKED_FAMILY_PREFIX}${context.familyId}`) -
+          1
+        : -1;
+      const cutoffIndex = checkCutoff
+        ? keysToFetch.push(`${AUTH_REVOKED_BEFORE_PREFIX}${context.userId}`) - 1
+        : -1;
+
+      const values =
+        typeof this.redisService.mget === 'function'
+          ? await this.redisService.mget(...keysToFetch)
+          : await Promise.all(
+              keysToFetch.map((k) => this.redisService!.get(k)),
+            );
+
+      const jtiVal = jtiIndex >= 0 ? values[jtiIndex] : null;
+      const familyVal = familyIndex >= 0 ? values[familyIndex] : null;
+      const revokedBeforeRaw = cutoffIndex >= 0 ? values[cutoffIndex] : null;
+
+      if (jtiVal === '1') {
         this.logger.event?.(LOG_EVENT.AUTH_CACHE_REVOCATION_BLOCKED, {
           step: 'auth_cache_revocation_blocked',
           jti,
         });
+        return true;
       }
-      return isRevoked;
+
+      if (familyVal === '1') {
+        this.logger.event?.(LOG_EVENT.AUTH_CACHE_REVOCATION_BLOCKED, {
+          step: 'auth_cache_family_revocation_blocked',
+          familyId: context!.familyId,
+        });
+        return true;
+      }
+
+      if (checkCutoff) {
+        const revokedBefore = revokedBeforeRaw
+          ? Number(revokedBeforeRaw)
+          : Number.NaN;
+        // Strictly `<` prevents false positives on tokens freshly issued within the same
+        // second as a global sign-out (pre-logout same-second tokens hit DB via revokeUser).
+        if (Number.isFinite(revokedBefore) && context.iat! < revokedBefore) {
+          this.logger.event?.(LOG_EVENT.AUTH_CACHE_REVOCATION_BLOCKED, {
+            step: 'auth_cache_cutoff_revocation_blocked',
+            userId: context.userId,
+          });
+          return true;
+        }
+      }
+
+      return false;
     } catch (err) {
       this.logger.warn(
         'Failed to query revoked token status in Redis, defaulting to unrevoked',
         {
           step: 'jwt_cache_revoked_check_failed',
           jti,
+          familyId: context?.familyId,
           error: err instanceof Error ? err.message : String(err),
         },
       );
@@ -251,6 +314,69 @@ export class JwtAuthCacheService {
         jti,
         error: err instanceof Error ? err.message : String(err),
       });
+    }
+  }
+
+  /**
+   * Blacklists an entire session family ID in Redis for the maximum access-token TTL so active
+   * access tokens carrying that `familyId` are immediately rejected even before expiration.
+   */
+  async revokeFamily(familyId: string): Promise<void> {
+    if (!familyId || !this.redisService?.isConfigured) {
+      return;
+    }
+
+    try {
+      await this.redisService.set(
+        `${AUTH_REVOKED_FAMILY_PREFIX}${familyId}`,
+        '1',
+        'EX',
+        REVOKED_TOKEN_TTL_SECONDS,
+      );
+      this.logger.debug('Revoked session family in Redis cache', {
+        step: 'jwt_cache_family_revoked',
+        familyId,
+      });
+    } catch (err) {
+      this.logger.warn('Failed to revoke session family in Redis', {
+        step: 'jwt_cache_family_revoke_failed',
+        familyId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /**
+   * Records a user-wide revocation cutoff timestamp (in epoch seconds) in Redis so any access
+   * token issued at or before this instant is rejected during global signout/deletion.
+   */
+  async revokeAllBefore(userId: string): Promise<void> {
+    if (!userId || !this.redisService?.isConfigured) {
+      return;
+    }
+
+    try {
+      const cutoffSeconds = Math.floor(Date.now() / 1000);
+      await this.redisService.set(
+        `${AUTH_REVOKED_BEFORE_PREFIX}${userId}`,
+        String(cutoffSeconds),
+        'EX',
+        REVOKED_TOKEN_TTL_SECONDS,
+      );
+      this.logger.debug('Recorded user-wide revocation cutoff in Redis cache', {
+        step: 'jwt_cache_cutoff_recorded',
+        userId,
+        cutoffSeconds,
+      });
+    } catch (err) {
+      this.logger.warn(
+        'Failed to record user-wide revocation cutoff in Redis',
+        {
+          step: 'jwt_cache_cutoff_failed',
+          userId,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      );
     }
   }
 

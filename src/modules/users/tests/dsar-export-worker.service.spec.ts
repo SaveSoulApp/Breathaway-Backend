@@ -7,6 +7,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { DsarExportStatus, IdentityType } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { BigQueryAuditService } from '@infrastructure/bigquery/bigquery-audit.service';
@@ -328,6 +329,7 @@ describe('DsarExportWorkerService', () => {
       // Check decryption
       expect(identityCryptoService.decryptText).toHaveBeenCalledWith(
         'enc:v1:test-first',
+        CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
       );
       expect(identityCryptoService.decryptPublicValue).toHaveBeenCalled();
 

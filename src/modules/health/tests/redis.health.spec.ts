@@ -44,17 +44,18 @@ describe('RedisHealthIndicator', () => {
       redis: {
         status: 'up',
         enabled: false,
-        message: 'Redis is not configured',
       },
     };
+    const upMock = jest.fn().mockReturnValue(mockDisabledResult);
     healthIndicatorService.check.mockReturnValue({
-      up: jest.fn().mockReturnValue(mockDisabledResult),
+      up: upMock,
       down: jest.fn(),
     });
 
     const result = await indicator.isHealthy('redis');
 
     expect(healthIndicatorService.check).toHaveBeenCalledWith('redis');
+    expect(upMock).toHaveBeenCalledWith({ enabled: false });
     expect(result).toEqual(mockDisabledResult);
     expect(mockRedisService.ping).not.toHaveBeenCalled();
   });
@@ -76,23 +77,25 @@ describe('RedisHealthIndicator', () => {
     expect(result).toEqual(mockUpResult);
   });
 
-  it('should return down status with error message when redis ping throws', async () => {
+  it('should return sanitized down status without internal error message when redis ping throws', async () => {
     indicator = await createIndicator(true);
     const redisError = new Error('Connection refused');
     mockRedisService.ping.mockRejectedValue(redisError);
 
     const mockDownResult = {
-      redis: { status: 'down', message: 'Connection refused' },
+      redis: { status: 'down' },
     };
+    const downMock = jest.fn().mockReturnValue(mockDownResult);
     healthIndicatorService.check.mockReturnValue({
       up: jest.fn(),
-      down: jest.fn().mockReturnValue(mockDownResult),
+      down: downMock,
     });
 
     const result = await indicator.isHealthy('redis');
 
     expect(mockRedisService.ping).toHaveBeenCalledTimes(1);
     expect(healthIndicatorService.check).toHaveBeenCalledWith('redis');
+    expect(downMock).toHaveBeenCalledWith();
     expect(result).toEqual(mockDownResult);
   });
 });

@@ -78,6 +78,10 @@ describe('CreditsService', () => {
     prisma = module.get(PrismaService);
     eventEmitter = module.get(EventEmitter2);
     prisma.creditLedger.findMany.mockResolvedValue([]);
+    (prisma.$transaction as jest.Mock).mockImplementation(
+      (cb: (tx: unknown) => unknown) =>
+        typeof cb === 'function' ? cb(prisma) : cb,
+    );
   });
 
   afterEach(() => {
@@ -687,6 +691,7 @@ describe('CreditsService', () => {
       const result = await service.consumeCredits(dto);
 
       // Assert
+      expect(prisma.$queryRaw).toHaveBeenCalled();
       expect(prisma.creditLedger.create).toHaveBeenCalledWith({
         data: {
           userId,

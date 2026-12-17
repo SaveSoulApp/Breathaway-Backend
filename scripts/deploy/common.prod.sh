@@ -26,6 +26,9 @@ export GCP_ADMIN_OIDC_AUDIENCE='REPLACE_WITH_PROD_WEB_OAUTH_CLIENT_ID.apps.googl
 # Swagger UI Access Control (Disabled for prod)
 export SWAGGER_ENABLED='false'
 
+# Distributed Redis Rate Limiting
+export IS_THROTTLING_ENABLED_VIA_REDIS='true'
+
 # Cloud Run Scaling Limits (Public Backend Service)
 export BACKEND_MAX_INSTANCES='20'
 export MAX_INSTANCES="${BACKEND_MAX_INSTANCES}"
@@ -33,8 +36,8 @@ export MAX_INSTANCES="${BACKEND_MAX_INSTANCES}"
 # Supabase Realtime JWT Key ID for production
 export SUPABASE_JWT_KEY_ID='0a9a5b55-b526-4e3e-9cc8-791966874e3b'
 
-# Supported client platforms (Production strictly excludes Postman)
-export REQUIRED_PLATFORMS='["ios","android","web"]'
+# Supported client platforms (Production is web-only for https://breathaway.app)
+export REQUIRED_PLATFORMS='["web"]'
 
 # WhatsApp Like Notification Configuration
 export WHATSAPP_LIKE_NOTIFICATION_ENABLED='true'

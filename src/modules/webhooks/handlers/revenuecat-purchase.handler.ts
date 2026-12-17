@@ -1,7 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { CreditSource, Prisma, TransactionStatus } from '@prisma/client';
+import {
+  CreditSource,
+  Prisma,
+  TransactionEnvironment,
+  TransactionStatus,
+} from '@prisma/client';
 
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { BaseHandler } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -66,6 +72,17 @@ export class RevenueCatPurchaseHandler
       this.logger.warn(
         'Purchase event missing transaction ID or product ID — skipping',
         { ...ctx, step: 'validate_event' },
+      );
+      return;
+    }
+
+    if (
+      isProductionEnvironment(this.configService) &&
+      event.environment !== TransactionEnvironment.PRODUCTION
+    ) {
+      this.logger.warn(
+        'Rejected non-production RevenueCat purchase event in production environment',
+        { ...ctx, step: 'reject_sandbox_in_prod' },
       );
       return;
     }

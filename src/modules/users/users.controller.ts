@@ -14,12 +14,14 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 
 import { ApiStandardErrors, CurrentUserId } from '@common/decorators';
 import { JwtAuthGuard } from '@common/guards';
 import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
+import { AUTH_STRICT_THROTTLE } from '@modules/auth/constants';
 
 import { DsarExportResponseDto, RequestDsarExportRequestDto } from './dto';
 import { DsarExportService } from './services/dsar-export.service';
@@ -55,6 +57,7 @@ export class UsersController extends BaseController {
    * @returns DsarExportResponseDto with status PENDING and the encryption passphrase.
    */
   @Post('me/export')
+  @Throttle(AUTH_STRICT_THROTTLE)
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Request personal data export (GDPR / CCPA data portability)',

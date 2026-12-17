@@ -11,6 +11,7 @@ import {
   createPrismaMock,
   MockPrismaService,
 } from '@infrastructure/database/tests/mocks/prisma.mock';
+import { BlocksService } from '@modules/blocks/blocks.service';
 
 import { MatchNotFoundException } from '../application/exceptions';
 import { MatchesService } from '../matches.service';
@@ -20,6 +21,10 @@ describe('MatchesService', () => {
   let prisma: MockPrismaService;
   let identityCryptoServiceMock: {
     decryptPublicValue: jest.Mock;
+  };
+  let blocksServiceMock: {
+    isBlocked: jest.Mock;
+    getBlockedPartnerIds: jest.Mock;
   };
 
   const currentUserId = 'user-id-123';
@@ -223,6 +228,11 @@ describe('MatchesService', () => {
       decryptPublicValue: jest.fn(),
     };
 
+    blocksServiceMock = {
+      isBlocked: jest.fn().mockResolvedValue(false),
+      getBlockedPartnerIds: jest.fn().mockResolvedValue([]),
+    };
+
     const loggerServiceMock = {
       forContext: jest.fn().mockReturnValue({
         log: jest.fn(),
@@ -242,6 +252,7 @@ describe('MatchesService', () => {
         { provide: PrismaService, useValue: createPrismaMock() },
         { provide: LoggerService, useValue: loggerServiceMock },
         { provide: IdentityCryptoService, useValue: identityCryptoServiceMock },
+        { provide: BlocksService, useValue: blocksServiceMock },
       ],
     }).compile();
 
@@ -518,6 +529,23 @@ describe('MatchesService', () => {
       expect(result.data[2].id).toBe('match-3');
       expect(result.data[2].otherUser.label).toBe('+1 555 123 4567');
     });
+
+    it('should exclude blocked partner IDs from findAllForUser filter', async () => {
+      blocksServiceMock.getBlockedPartnerIds.mockResolvedValueOnce([
+        otherUserId,
+      ]);
+      prisma.match.findMany.mockResolvedValue([]);
+      prisma.match.count.mockResolvedValue(0);
+
+      await service.findAllForUser(currentUserId, { page: 1, limit: 20 });
+
+      expect(prisma.match.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          userOneId: { notIn: [otherUserId] },
+          userTwoId: { notIn: [otherUserId] },
+        }),
+      });
+    });
   });
 
   describe('findOneForUser', () => {
@@ -537,6 +565,7 @@ describe('MatchesService', () => {
         where: {
           id: matchId,
           OR: [{ userOneId: currentUserId }, { userTwoId: currentUserId }],
+          status: { not: MatchStatus.BLOCKED },
           deletedAt: null,
           userOne: { deletedAt: null },
           userTwo: { deletedAt: null },
@@ -544,6 +573,19 @@ describe('MatchesService', () => {
         select: expectedPrismaSelect,
       });
       expect(result).toEqual(expectedResponseDataUserOne);
+    });
+
+    it('should throw MatchNotFoundException if an active block exists between participants', async () => {
+      prisma.match.findFirst.mockResolvedValue(
+        mockMatchDataUserOne as unknown as Awaited<
+          ReturnType<typeof prisma.match.findFirst>
+        >,
+      );
+      blocksServiceMock.isBlocked.mockResolvedValueOnce(true);
+
+      await expect(
+        service.findOneForUser(matchId, currentUserId),
+      ).rejects.toThrow(new MatchNotFoundException('Match not found'));
     });
 
     it('should throw NotFoundException if match does not exist', async () => {

@@ -159,10 +159,10 @@ describe('OneTimePasswordsController', () => {
       service.verifyAndConsumeOtp.mockResolvedValue(userId);
 
       // Act
-      const result = await controller.verifyOtp(dto);
+      const result = await controller.verifyOtp(userId, dto);
 
       // Assert
-      expect(service.verifyAndConsumeOtp).toHaveBeenCalledWith(dto.otp);
+      expect(service.verifyAndConsumeOtp).toHaveBeenCalledWith(dto.otp, userId);
       expect(result).toEqual({ userId });
     });
   });

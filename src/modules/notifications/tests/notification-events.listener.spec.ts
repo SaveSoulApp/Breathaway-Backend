@@ -397,6 +397,38 @@ describe('NotificationEventsListener', () => {
       );
     });
 
+    it('should suppress WhatsApp notification when an active block exists between sender and target user', async () => {
+      prisma.identity.findFirst.mockResolvedValue({
+        id: 'identity-1',
+        type: IdentityType.PHONE,
+        userId: 'target-user-1',
+        publicValueHash: Buffer.from('hash-1'),
+        publicValueCiphertext: Buffer.from('cipher'),
+        publicValueIv: Buffer.from('iv'),
+        publicValueTag: Buffer.from('tag'),
+        publicValueWrappedKey: Buffer.from('key'),
+        publicValueKeyId: 'k1',
+      } as never);
+      identityCryptoService.decryptPublicValue.mockResolvedValueOnce(
+        '+919876543210',
+      );
+      prisma.block.findFirst.mockResolvedValue({ id: 'block-1' } as never);
+
+      const event = new LikeSentEvent(
+        'sender-user-1',
+        '+91***10',
+        null,
+        'ROMANTIC',
+        null,
+        'identity-1',
+      );
+
+      await listener.handleLikeSent(event);
+
+      expect(whatsAppProvider.sendDirectPhone).not.toHaveBeenCalled();
+      expect(preferencesService.getPreferences).not.toHaveBeenCalled();
+    });
+
     it('should not dispatch WhatsApp notification when recipient phone country code is not in allowlist', async () => {
       prisma.identity.findFirst.mockResolvedValue({
         id: 'identity-1',

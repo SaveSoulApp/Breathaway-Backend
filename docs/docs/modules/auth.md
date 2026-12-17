@@ -62,7 +62,7 @@ Every issued refresh token is persisted in PostgreSQL as a `UserSession` record:
 | **`familyId`**  | String (`@@index`)          | Lineage identifier (24-character nanoid) shared across all tokens generated in a continuous rotation chain on a single device.            |
 | **`deviceId`**  | String?                     | Hardware or installation identifier passed via client headers (`x-device-id`).                                                            |
 | **`userAgent`** | String?                     | Client application and OS string recorded from `x-user-agent` or standard `user-agent`.                                                   |
-| **`ipAddress`** | String?                     | Client IP address recorded from proxy forwarding headers (`x-forwarded-for`, `x-real-ip`).                                                |
+| **`ipAddress`** | String?                     | Client IP address resolved via bounded `TRUST_PROXY_HOPS` and rightmost public `X-Forwarded-For` hop (`extractClientIp`).                 |
 | **`expiresAt`** | DateTime (`@@index`)        | Expiration timestamp matching the token's JWT `exp` claim.                                                                                |
 | **`revokedAt`** | DateTime?                   | Timestamp marking when this session was rotated, signed out, or invalidated.                                                              |
 
@@ -87,11 +87,12 @@ To neutralize this threat while accommodating distributed client concurrency, Br
 
 The `POST /api/v1/auth/signout` endpoint enables granular session termination across distributed client devices:
 
-- **Targeted Single-Device Signout**: When the client supplies its current `refreshToken` in the request body (`SignoutRequestDto`), `AuthController` extracts the active access token's `jti` via the `@CurrentJti()` parameter decorator.
-  - **PostgreSQL**: `AuthTokenService` decodes the token's `familyId` and marks only the refresh sessions sharing that specific `familyId` as revoked (`revokedAt = now()`).
-  - **Redis Active Set (`SREM`)**: `JwtAuthCacheService.removeToken(userId, accessJti)` removes only that device's access token `jti` from `user:active:<userId>`. Concurrent sessions on the user's other devices (e.g. tablet, laptop, web) remain completely uninterrupted and warm in cache.
-  - **Immediate Access Token Blacklisting**: `JwtAuthCacheService.revokeAccessToken(accessJti)` sets `auth:revoked:<accessJti> = 1` with a 15-minute TTL (`REVOKED_TOKEN_TTL_SECONDS = 900`), ensuring that even if the client holds an unexpired access token, subsequent requests fail immediately with `401 Unauthorized` without querying PostgreSQL.
-- **Global Logout**: If the endpoint is called without a `refreshToken`, `AuthTokenService` invalidates **all** active database sessions belonging to the user (`where: { userId, revokedAt: null }`), and `JwtAuthCacheService.revokeUser(userId)` executes `DEL user:active:<userId>`, instantaneously disconnecting all devices across the entire platform.
+- **Targeted Single-Device Signout**: When the client supplies its current `refreshToken` in the request body (`SignoutRequestDto`), `AuthTokenService.revokeSession()` cryptographically verifies the token's signature, `${JWT_AUDIENCE}:refresh` audience, `issuer`, and `sub === userId`.
+  - **PostgreSQL**: Marks all refresh sessions sharing that `familyId` as revoked (`revokedAt = now()`).
+  - **Redis Family & Active Cache Invalidation**: Calls `JwtAuthCacheService.revokeFamily(familyId)` (`auth:revoked:family:<familyId> = 1`, 15-minute TTL) and `revokeUser(userId)` (`DEL user:active:<userId>`).
+  - **Refresh Device Pinning**: During `refreshToken()`, the original `session.deviceId` is pinned on the rotated session so spoofed `x-device-id` headers cannot hijack session device lineage.
+- **Global Logout**: If the endpoint is called without a `refreshToken`, `AuthTokenService` invalidates **all** active database sessions belonging to the user (`where: { userId, revokedAt: null }`), calls `JwtAuthCacheService.revokeAllBefore(userId)` (`auth:revoked:user:<userId>` epoch cutoff, 15-minute TTL), and deletes `user:active:<userId>`.
+- **Firebase Revocation Check**: `FirebaseService.verifyIdToken(idToken, true)` enables `checkRevoked = true` so revoked Firebase sessions are rejected during sign-in/sign-up.
 
 > [!TIP]
 > **Active Sessions & Remote Device Revocation**: For user-facing device inspection, active session discovery, and remote device termination (e.g., logging out a stolen phone or all other browsers), see the dedicated **[Sessions Module](./sessions.md)** (`/api/v1/sessions`).
@@ -130,8 +131,8 @@ To mitigate this, `AuthModule` integrates `@nestjs/throttler` with multi-tiered 
 
 In a containerized Cloud Run environment behind Google Cloud Load Balancing (GCLB), the raw `req.ip` represents the internal Google proxy load balancer. If unconfigured, all mobile users worldwide would share a single rate-limit bucket. BreathAway resolves this cleanly:
 
-1. **Proxy Trust**: `app.set('trust proxy', true)` enables Express to inspect proxy forwarding headers.
-2. **Deterministic Extraction**: `extractClientIp(req)` extracts the leftmost IP from `x-forwarded-for` (or `x-real-ip`), guaranteeing each client device maintains an isolated rate-limiting bucket.
+1. **Bounded Proxy Trust**: `TRUST_PROXY_HOPS` (default `1` for Cloud Run GFE) bounds Express proxy trust instead of `trust proxy: true`.
+2. **Deterministic Extraction**: `extractClientIp(req)` ignores spoofable `CF-Connecting-IP`/`X-Real-IP` headers, validates IP strings with `net.isIP()`, and selects the rightmost non-internal hop in `x-forwarded-for`, guaranteeing each client device maintains an isolated rate-limiting bucket.
 3. **Response Status**: When a limit is violated, the API immediately halts execution and returns `429 Too Many Requests`.
 
 ### 8. Redis Sub-Millisecond Active Session Caching & Multi-Device Set Design
@@ -270,9 +271,10 @@ flowchart TD
 
 ### Services
 
-- **`AuthService` (`src/modules/auth/auth.service.ts`)**: Orchestrates user authentication flows, Firebase ID token verification, social profile claiming, account deletion teardown, and delegates token lifecycle operations.
+- **`AuthService` (`src/modules/auth/auth.service.ts`)**: Orchestrates user authentication flows, Firebase ID token verification (rejecting unverified credentials on new-user `signInOrSignUp` with `UnverifiedAccountException`), social profile claiming, account deletion teardown, and delegates token lifecycle operations. The legacy `socialAuth()` helper has been permanently removed.
 - **`AuthTokenService` (`src/modules/auth/services/auth-token.service.ts`)**: Handles access token signing, refresh token rotation (RTR), SHA-256 token hashing, `familyId` lineage tracking, atomic CAS session transitions, and targeted/global signouts.
-- **`JwtAuthCacheService` (`src/modules/auth/services/jwt-auth-cache.service.ts`)**: Manages in-memory active session Sets (`user:active:<userId>`), multi-device token JTIs, single-device signout removal (`SREM`), 15-minute revocation blacklists (`auth:revoked:<jti>`), and atomic pipelined TTL refreshes in Redis.
+- **`JwtAuthCacheService` (`src/modules/auth/services/jwt-auth-cache.service.ts`)**: Manages in-memory active session Sets (`user:active:<userId>`), multi-device token JTIs, 15-minute revocation blacklists (`auth:revoked:<jti>`, `auth:revoked:family:<familyId>`, `auth:revoked:user:<userId>` cutoff), and atomic pipelined TTL refreshes in Redis.
+- **`JwtStrategy` (`src/modules/auth/strategies/jwt.strategy.ts`)**: Pins `algorithms: ['HS256']`, rejects tokens with a `token_type` claim, checks Redis revocation blacklists and active cache in parallel, and verifies both `User` (`deletedAt: null`) and an active `UserSession` (`familyId`, `revokedAt: null`, `expiresAt > now`) on cache miss.
 - **`AuthCredentialService` (`src/modules/auth/services/auth-credential.service.ts`)**: Encapsulates user credential creation, primary/secondary credential associations, OTP-based verification workflows, and anti-evasion block re-linking.
 - **`JwtModule` (`src/modules/auth/jwt.module.ts`)**: Dedicated JWT configuration provider.
 
@@ -398,56 +400,50 @@ sequenceDiagram
     Guard ->> Strat: validate(req, payload: { sub, email, jti })
     activate Strat
 
-    Strat ->> Cache: isUserActive(userId, jti)
-    activate Cache
-    Cache ->> Redis: SISMEMBER user:active:<userId> <jti>
-    activate Redis
-    Redis -->> Cache: 1 (Hit) or 0 (Miss)
-    deactivate Redis
-    Cache -->> Strat: Cache Hit / Miss Result
-    deactivate Cache
+    Note over Strat: Verify HS256 alg, aud, iss, sub, familyId & reject token_type claim
 
-    alt Warm Cache Hit (isUserActive == true)
+    par Parallel Redis Check (Promise.all)
+        Strat ->> Cache: isTokenRevoked(jti, { familyId, userId, iat })
+        Cache ->> Redis: MGET auth:revoked:<jti> auth:revoked:family:<familyId> auth:revoked:user:<userId>
+        Redis -->> Cache: Revocation flags / cutoff
+        Cache -->> Strat: Revocation status
+    and
+        Strat ->> Cache: isUserActive(userId, jti)
+        Cache ->> Redis: SISMEMBER user:active:<userId> <jti>
+        Redis -->> Cache: 1 (Hit) or 0 (Miss)
+        Cache -->> Strat: Cache Hit / Miss Result
+    end
+
+    alt Token, Family, or Cutoff Revoked
+        Note over Strat: 🚨 Revoked Token/Family/Session!<br/>Zero database queries executed
+        Strat -->> Guard: 401 Unauthorized ("Session has been revoked")
+        Guard -->> Client: 401 Unauthorized
+    else Warm Cache Hit (isUserActive == true)
         Note over Strat: ✅ Sub-Millisecond Hit (~1.16ms)<br/>Zero database queries executed
-        Strat -->> Guard: Return { userId, email, jti }
+        Strat -->> Guard: Return { userId, email, jti, familyId }
         Guard -->> Client: Proceed to Controller (200 OK)
     else Cache Miss (isUserActive == false)
-        Strat ->> Cache: isTokenRevoked(jti)
-        activate Cache
-        Cache ->> Redis: EXISTS auth:revoked:<jti>
-        activate Redis
-        Redis -->> Cache: 1 (Revoked) or 0 (Not Revoked)
-        deactivate Redis
-        Cache -->> Strat: Revocation Result
-        deactivate Cache
+        Strat ->> Prisma: findFirst User (id, deletedAt: null) & active UserSession (familyId, revokedAt: null, expiresAt > now)
+        activate Prisma
+        Prisma -->> Strat: User & active UserSession
+        deactivate Prisma
 
-        alt Token Revoked (Signed Out Device)
-            Note over Strat: 🚨 Revoked Token Presented!<br/>Zero database queries executed
-            Strat -->> Guard: 401 Unauthorized ("Session has been revoked")
+        alt User Inactive/Deleted or No Active Session
+            Strat -->> Guard: 401 Unauthorized
             Guard -->> Client: 401 Unauthorized
-        else Token Not Revoked (Cold Start / Cache Expiry)
-            Strat ->> Prisma: findUnique({ where: { id: userId, deletedAt: null } })
-            activate Prisma
-            Prisma -->> Strat: User record
-            deactivate Prisma
+        else User & Session Active
+            Strat ->> Cache: setUserActive(userId, jti)
+            activate Cache
+            Note over Cache, Redis: Atomic Pipelined Roundtrip (saddWithExpire)
+            Cache ->> Redis: SADD user:active:<userId> <jti> + EXPIRE 300s
+            activate Redis
+            Redis -->> Cache: OK
+            deactivate Redis
+            Cache -->> Strat: Warm cache populated
+            deactivate Cache
 
-            alt User Inactive or Deleted
-                Strat -->> Guard: 401 Unauthorized ("User inactive or deleted")
-                Guard -->> Client: 401 Unauthorized
-            else User Active
-                Strat ->> Cache: addToken(userId, jti)
-                activate Cache
-                Note over Cache, Redis: Atomic Pipelined Roundtrip (saddWithExpire)
-                Cache ->> Redis: SADD user:active:<userId> <jti> + EXPIRE 300s
-                activate Redis
-                Redis -->> Cache: OK
-                deactivate Redis
-                Cache -->> Strat: Warm cache populated
-                deactivate Cache
-
-                Strat -->> Guard: Return { userId, email, jti }
-                Guard -->> Client: Proceed to Controller (200 OK)
-            end
+            Strat -->> Guard: Return { userId, email, jti, familyId }
+            Guard -->> Client: Proceed to Controller (200 OK)
         end
     end
     deactivate Strat

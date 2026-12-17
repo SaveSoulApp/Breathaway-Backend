@@ -21,8 +21,8 @@ The `WebhooksModule` receives incoming, automated event payloads dispatched from
 | Endpoint                                     | Provider    | Guard / Authentication                                | Handled Events                                                                                    |
 | :------------------------------------------- | :---------- | :---------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
 | `POST /api/v1/webhooks/payments/cashfree`    | Cashfree PG | `CashfreeWebhookGuard` (HMAC-SHA256 Base64)           | `PAYMENT_SUCCESS_WEBHOOK`, `ORDER_PAID`, `PAYMENT_FAILED_WEBHOOK`, `PAYMENT_USER_DROPPED_WEBHOOK` |
-| `POST /api/v1/webhooks/payments/razorpay`    | Razorpay    | `RazorpayWebhookGuard` (HMAC-SHA256 Hex)              | `payment.captured`, `payment.failed`                                                              |
-| `POST /api/v1/webhooks/revenuecat`           | RevenueCat  | `RevenueCatWebhookGuard` (Authorization Bearer)       | `NON_RENEWING_PURCHASE`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION`                            |
+| `POST /api/v1/webhooks/payments/razorpay`    | Razorpay    | `RazorpayWebhookGuard` (HMAC-SHA256 Hex)              | `payment.captured`, `payment.failed` (premature `payment.authorized` is not fulfilled)            |
+| `POST /api/v1/webhooks/revenuecat`           | RevenueCat  | `RevenueCatWebhookGuard` (HMAC-SHA256 rawBody)        | `NON_RENEWING_PURCHASE`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION` (sandbox rejected in prod) |
 | `POST /api/v1/subscriptions/webhooks/apple`  | Apple       | `AppleSubscriptionService` (StoreKit 2 JWS + Root CA) | `SUBSCRIBED`, `DID_RENEW`, `DID_CHANGE_RENEWAL_STATUS`, `EXPIRED`, `REFUND`, `REVOKE`             |
 | `POST /api/v1/subscriptions/webhooks/google` | Google Play | `GcpOidcAuthGuard` (Pub/Sub OIDC Bearer Token)        | Google Play RTDN `subscriptionNotification` events (re-verified via Google Play Developer API)    |
 | `GET /api/v1/webhooks/meta`                  | Meta        | Challenge token verification query                    | Handshake validation (`hub.challenge`)                                                            |
@@ -59,8 +59,8 @@ The Cashfree webhook listener processes order fulfillment and payment failure ev
   - Required Headers:
     - `x-webhook-signature`: Base64-encoded HMAC-SHA256 of `timestamp + rawBody` using `CASHFREE_SECRET_KEY`.
     - `x-webhook-timestamp`: Epoch timestamp (in milliseconds or seconds).
-  - **Replay Protection**: Verifies that the difference between server time and `x-webhook-timestamp` is within 300 seconds (5 minutes).
-  - Uses `crypto.timingSafeEqual` to eliminate timing side-channel attacks.
+  - **Replay & Format Protection**: Requires strictly numeric `x-webhook-timestamp` (`/^\d+$/`) and verifies server time delta is within 300 seconds (5 minutes).
+  - **Raw Body & Non-Empty Secret**: Requires non-empty trimmed `CASHFREE_SECRET_KEY` and exact `request.rawBody` bytes (no `JSON.stringify` fallback), compared via `crypto.timingSafeEqual`.
 
 ### 2. Supported Events & Actions
 
@@ -95,7 +95,7 @@ The `verifyMetaWebhook` method enforces Meta's challenge-response protocol. When
 In addition to `/api/v1/webhooks/*`, store billing webhooks are hosted on `SubscriptionsWebhookController` (`src/modules/subscriptions/subscriptions-webhook.controller.ts`) (`/api/v1/subscriptions/webhooks`, decorated with `@SkipClientIdentity()` and `@SkipAllThrottles()`):
 
 - **`POST /api/v1/subscriptions/webhooks/apple`**: Verifies StoreKit 2 `signedPayload` JWS certificates against Apple Root CA - G3 (`APPLE_ROOT_CA_PEM`), rejects `Sandbox` events in `production`, and maps events into `SubscriptionsService`.
-- **`POST /api/v1/subscriptions/webhooks/google`**: Protected by `GcpOidcAuthGuard` (`@ApiBearerAuth('gcp-oidc')`) to prevent spoofed RTDN deliveries and Google Play API quota exhaustion; decodes the Pub/Sub base64 payload and verifies the `purchaseToken` against Google Play Developer API before updating subscription state.
+- **`POST /api/v1/subscriptions/webhooks/google`**: Protected by `GcpOidcAuthGuard` (`@ApiBearerAuth('gcp-oidc')`) to prevent spoofed RTDN deliveries and Google Play API quota exhaustion; decodes the Pub/Sub base64 payload, verifies the `purchaseToken` against Google Play Developer API (`encodeURIComponent` on parameters), rejects `testPurchase` events in production, validates authoritative expiry and `lineItems[0].productId`, and relies on `@@unique([storePlatform, storeTransactionId])` / `@@unique([storePlatform, storeEventId])` for idempotency.
 
 ---
 
@@ -105,9 +105,9 @@ In addition to `/api/v1/webhooks/*`, store billing webhooks are hosted on `Subsc
 
 - **`WebhooksController` (`src/modules/webhooks/webhooks.controller.ts`)**: Public webhook router (`/api/v1/webhooks`), decorated with `@SkipClientIdentity()`.
 - **`MetaWebhookGuard` (`src/modules/webhooks/guards/meta-webhook.guard.ts`)**: Validates `X-Hub-Signature-256` HMAC-SHA256 against `META_APP_SECRET`, with secret trimming and environment-scoped diagnostic logging.
-- **`CashfreeWebhookGuard` (`src/modules/webhooks/guards/cashfree-webhook.guard.ts`)**: Validates `x-webhook-signature` against `timestamp + rawBody`.
-- **`RazorpayWebhookGuard` (`src/modules/webhooks/guards/razorpay-webhook.guard.ts`)**: Validates `X-Razorpay-Signature` against `rawBody`.
-- **`RevenueCatWebhookGuard` (`src/modules/webhooks/guards/revenuecat-webhook.guard.ts`)**: Validates authorization header against shared secret.
+- **`CashfreeWebhookGuard` (`src/modules/webhooks/guards/cashfree-webhook.guard.ts`)**: Validates `x-webhook-signature` against `timestamp + rawBody` (numeric timestamp + non-empty trimmed secret + `rawBody` required).
+- **`RazorpayWebhookGuard` (`src/modules/webhooks/guards/razorpay-webhook.guard.ts`)**: Validates `X-Razorpay-Signature` against `rawBody` (non-empty trimmed secret + `rawBody` required).
+- **`RevenueCatWebhookGuard` (`src/modules/webhooks/guards/revenuecat-webhook.guard.ts`)**: Validates HMAC signature over `timestamp + "." + rawBody` (non-empty trimmed secret + `rawBody` required); `RevenueCatPurchaseHandler` rejects `SANDBOX` events when `isProductionEnvironment()` is true.
 
 ### Handlers & DTOs
 

@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { IdentityType } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import * as cryptoUtils from '@core/crypto/crypto.utils';
 import { IKeyManager } from '@core/kms/key-manager.interface';
 import { LoggerService } from '@core/logger';
@@ -128,6 +129,7 @@ describe('IdentityCryptoService', () => {
       expect(cryptoUtils.encryptAesGcm).toHaveBeenCalledWith(
         'test-value',
         fakeDataKey,
+        CRYPTO_AAD.IDENTITY_PUBLIC_VALUE,
       );
     });
   });
@@ -161,6 +163,7 @@ describe('IdentityCryptoService', () => {
         data.publicValueIv,
         data.publicValueTag,
         fakeDataKey,
+        CRYPTO_AAD.IDENTITY_PUBLIC_VALUE,
       );
     });
   });
@@ -287,6 +290,7 @@ describe('IdentityCryptoService', () => {
         data.platformIdIv,
         data.platformIdTag,
         fakeDataKey,
+        CRYPTO_AAD.IDENTITY_PLATFORM_ID,
       );
     });
   });

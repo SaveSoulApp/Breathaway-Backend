@@ -92,10 +92,13 @@ describe('IpGeolocationService', () => {
       // Assert
       expect(result).toBe('IN');
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://api.ipinfo.io/lite/103.21.244.2?token=test-token',
+        'https://api.ipinfo.io/lite/103.21.244.2',
         expect.objectContaining({
           timeout: 1500,
-          headers: { Accept: 'application/json' },
+          headers: {
+            Accept: 'application/json',
+            Authorization: 'Bearer test-token',
+          },
         }),
       );
     });
@@ -140,13 +143,18 @@ describe('IpGeolocationService', () => {
       ['172.25.0.1'],
       ['172.31.255.255'],
       ['169.254.169.254'],
+      ['100.64.0.1'],
       ['0.0.0.0'],
       ['fe80::1'],
       ['fc00::1'],
+      ['fd12:3456:789a::1'],
       ['::ffff:127.0.0.1'],
-      ['::ffff:192.168.1.1'],
+      ['::FFFF:192.168.1.1'],
+      ['../../batch?token=leak'],
+      ['me'],
+      ['not-an-ip'],
     ])(
-      'should return null immediately for private/reserved IP: %s without calling axios',
+      'should return null immediately for private/reserved/invalid IP: %s without calling axios',
       async (privateIp) => {
         // Act
         const result = await service.getCountryCodeByIp(privateIp);
@@ -169,7 +177,7 @@ describe('IpGeolocationService', () => {
       // Assert
       expect(result).toBe('GB');
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://api.ipinfo.io/lite/81.2.69.142?token=test-token',
+        'https://api.ipinfo.io/lite/81.2.69.142',
         expect.anything(),
       );
     });
@@ -186,7 +194,7 @@ describe('IpGeolocationService', () => {
       // Assert
       expect(result).toBe('US');
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://api.ipinfo.io/lite/8.8.8.8?token=test-token',
+        'https://api.ipinfo.io/lite/8.8.8.8',
         expect.anything(),
       );
     });
@@ -331,10 +339,13 @@ describe('IpGeolocationService', () => {
         formatted: 'Bengaluru, India',
       });
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://ipinfo.io/49.43.243.115?token=test-token',
+        'https://ipinfo.io/49.43.243.115',
         expect.objectContaining({
           timeout: 1500,
-          headers: { Accept: 'application/json' },
+          headers: {
+            Accept: 'application/json',
+            Authorization: 'Bearer test-token',
+          },
         }),
       );
       expect(mockRedisService.set).toHaveBeenCalledWith(

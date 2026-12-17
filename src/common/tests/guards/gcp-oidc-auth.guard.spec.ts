@@ -401,5 +401,99 @@ describe(GcpOidcAuthGuard.name, () => {
       });
       expect(req.oidcPayload).toEqual(mockPayload);
     });
+
+    it('should reject service accounts outside GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS allowlist', async () => {
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'GCP_OIDC_AUDIENCE') return mockAudience;
+        if (key === 'GCP_PROJECT_ID') return mockProjectId;
+        if (key === 'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS') {
+          return 'pubsub-invoker@breathaway-development.iam.gserviceaccount.com';
+        }
+        return undefined;
+      });
+
+      const mockPayload: Partial<TokenPayload> = {
+        iss: 'accounts.google.com',
+        aud: mockAudience,
+        email:
+          'scheduler-invoker@breathaway-development.iam.gserviceaccount.com',
+        email_verified: true,
+      };
+      spyOnVerifyIdToken().mockResolvedValue({
+        getPayload: jest.fn().mockReturnValue(mockPayload),
+      } as unknown as LoginTicket);
+
+      const context = createMockExecutionContext({
+        headers: { authorization: 'Bearer valid-oidc-jwt' },
+      });
+
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
+
+    it('should fail-closed when GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS is configured with only whitespace or commas', async () => {
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'GCP_OIDC_AUDIENCE') return mockAudience;
+        if (key === 'GCP_PROJECT_ID') return mockProjectId;
+        if (key === 'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS') return ' , , ';
+        return undefined;
+      });
+
+      const mockPayload: Partial<TokenPayload> = {
+        iss: 'accounts.google.com',
+        aud: mockAudience,
+        email: 'pubsub-invoker@breathaway-development.iam.gserviceaccount.com',
+        email_verified: true,
+      };
+      spyOnVerifyIdToken().mockResolvedValue({
+        getPayload: jest.fn().mockReturnValue(mockPayload),
+      } as unknown as LoginTicket);
+
+      const context = createMockExecutionContext({
+        headers: { authorization: 'Bearer valid-oidc-jwt' },
+      });
+
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
+
+    it('should log a warning in production when GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS is unset', async () => {
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'GCP_OIDC_AUDIENCE') return mockAudience;
+        if (key === 'GCP_PROJECT_ID') return mockProjectId;
+        if (key === 'NODE_ENV') return 'production';
+        return undefined;
+      });
+
+      const mockPayload: Partial<TokenPayload> = {
+        iss: 'accounts.google.com',
+        aud: mockAudience,
+        email: 'pubsub-invoker@breathaway-development.iam.gserviceaccount.com',
+        email_verified: true,
+      };
+      spyOnVerifyIdToken().mockResolvedValue({
+        getPayload: jest.fn().mockReturnValue(mockPayload),
+      } as unknown as LoginTicket);
+
+      const context = createMockExecutionContext({
+        headers: { authorization: 'Bearer valid-oidc-jwt' },
+      });
+
+      const result = await guard.canActivate(context);
+
+      expect(result).toBe(true);
+      expect(contextualLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS is not configured',
+        ),
+        expect.objectContaining({
+          step: 'authenticate',
+          email:
+            'pubsub-invoker@breathaway-development.iam.gserviceaccount.com',
+        }),
+      );
+    });
   });
 });

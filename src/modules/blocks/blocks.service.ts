@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { AuthCredentialType } from '@prisma/client';
+import { AuthCredentialType, MatchStatus, Prisma } from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -113,31 +114,36 @@ export class BlocksService extends BaseService {
         throw new AlreadyBlockedException();
       }
 
-      // Reactivate soft-deleted block
+      // Reactivate soft-deleted block and sync any active match to BLOCKED atomically
       let reactivatedBlock;
       try {
-        reactivatedBlock = await this.prisma.block.update({
-          where: { id: existingBlock.id },
-          data: {
-            deletedAt: null,
-            createdAt: DateUtil.now(), // Resetting createdAt makes it a "new" block in terms of history/sorting
-            ...(blockedPhoneHash && { blockedPhoneHash }),
-          },
-          select: {
-            id: true,
-            createdAt: true,
-            blocked: {
-              select: {
-                id: true,
-                profile: {
-                  select: {
-                    firstName: true,
-                    lastName: true,
+        reactivatedBlock = await this.prisma.$transaction(async (tx) => {
+          const updated = await tx.block.update({
+            where: { id: existingBlock.id },
+            data: {
+              deletedAt: null,
+              createdAt: DateUtil.now(), // Resetting createdAt makes it a "new" block in terms of history/sorting
+              ...(blockedPhoneHash && { blockedPhoneHash }),
+            },
+            select: {
+              id: true,
+              createdAt: true,
+              blocked: {
+                select: {
+                  id: true,
+                  profile: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                    },
                   },
                 },
               },
             },
-          },
+          });
+
+          await this.markActiveMatchBlocked(tx, blockerUserId, blockedUserId);
+          return updated;
         });
       } catch (error) {
         this.logger.error('Failed to reactivate block', {
@@ -162,30 +168,35 @@ export class BlocksService extends BaseService {
       return await this.mapToResponseDto(reactivatedBlock);
     }
 
-    // 5. Create new block
+    // 5. Create new block and sync any active match to BLOCKED atomically
     let newBlock;
     try {
-      newBlock = await this.prisma.block.create({
-        data: {
-          blockerUserId,
-          blockedUserId,
-          blockedPhoneHash,
-        },
-        select: {
-          id: true,
-          createdAt: true,
-          blocked: {
-            select: {
-              id: true,
-              profile: {
-                select: {
-                  firstName: true,
-                  lastName: true,
+      newBlock = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.block.create({
+          data: {
+            blockerUserId,
+            blockedUserId,
+            blockedPhoneHash,
+          },
+          select: {
+            id: true,
+            createdAt: true,
+            blocked: {
+              select: {
+                id: true,
+                profile: {
+                  select: {
+                    firstName: true,
+                    lastName: true,
+                  },
                 },
               },
             },
           },
-        },
+        });
+
+        await this.markActiveMatchBlocked(tx, blockerUserId, blockedUserId);
+        return created;
       });
     } catch (error) {
       this.logger.error('Failed to create block', {
@@ -375,6 +386,59 @@ export class BlocksService extends BaseService {
     return !!block;
   }
 
+  /**
+   * Returns all distinct user IDs with whom `userId` has an active bidirectional block.
+   * Used by feed/match/chat listing endpoints to exclude blocked relationships consistently.
+   *
+   * @param userId - ID of the user whose blocked counterparties are queried.
+   * @returns Deduplicated array of blocked partner user IDs.
+   */
+  async getBlockedPartnerIds(userId: string): Promise<string[]> {
+    const activeBlocks = await this.prisma.block.findMany({
+      where: {
+        OR: [{ blockerUserId: userId }, { blockedUserId: userId }],
+        deletedAt: null,
+      },
+      select: { blockerUserId: true, blockedUserId: true },
+    });
+
+    const partnerIds = new Set<string>();
+    for (const block of activeBlocks) {
+      const partnerId =
+        block.blockerUserId === userId
+          ? block.blockedUserId
+          : block.blockerUserId;
+      if (partnerId) {
+        partnerIds.add(partnerId);
+      }
+    }
+
+    return [...partnerIds];
+  }
+
+  /**
+   * Transitions any active match between two users to `MatchStatus.BLOCKED` inside the
+   * caller's transaction so block creation and match deactivation commit atomically.
+   */
+  private async markActiveMatchBlocked(
+    tx: Prisma.TransactionClient,
+    blockerUserId: string,
+    blockedUserId: string,
+  ): Promise<void> {
+    const [userOneId, userTwoId] = [blockerUserId, blockedUserId].sort();
+    await tx.match.updateMany({
+      where: {
+        userOneId,
+        userTwoId,
+        status: MatchStatus.ACTIVE,
+        deletedAt: null,
+      },
+      data: {
+        status: MatchStatus.BLOCKED,
+      },
+    });
+  }
+
   // Flattens the nested Prisma profile join into the flat BlockedUser shape.
   private async mapToResponseDto(block: BlockWithProfile) {
     const isDeleted = !block.blocked;
@@ -383,10 +447,16 @@ export class BlocksService extends BaseService {
 
     const [decryptedFirst, decryptedLast] = await Promise.all([
       rawFirst
-        ? this.identityCryptoService.decryptText(rawFirst)
+        ? this.identityCryptoService.decryptText(
+            rawFirst,
+            CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+          )
         : Promise.resolve(null),
       rawLast
-        ? this.identityCryptoService.decryptText(rawLast)
+        ? this.identityCryptoService.decryptText(
+            rawLast,
+            CRYPTO_AAD.USER_PROFILE_LAST_NAME,
+          )
         : Promise.resolve(null),
     ]);
 

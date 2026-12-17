@@ -39,7 +39,6 @@ describe('AuthController', () => {
       signup: jest.fn(),
       signin: jest.fn(),
       signInOrSignUp: jest.fn(),
-      socialAuth: jest.fn(),
       addSecondaryAuth: jest.fn(),
       refresh: jest.fn(),
       signout: jest.fn(),

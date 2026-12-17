@@ -4,6 +4,7 @@ import { Like, LikeStatus, Match, MatchStatus } from '@prisma/client';
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -24,7 +25,7 @@ export type LikeSummary = Pick<
   Like,
   'id' | 'senderUserId' | 'targetIdentityId' | 'intent' | 'status' | 'label'
 > & {
-  targetIdentity: { userId: string | null };
+  targetIdentity: { userId: string | null; isVerified: boolean };
 };
 
 @Injectable()
@@ -73,12 +74,14 @@ export class MatchResolverService extends BaseService {
     };
     this.logger.debug('Match resolution started', { ...ctx, step: 'init' });
 
-    if (!targetUserId) {
+    if (!targetUserId || !newLike.targetIdentity.isVerified) {
       this.logger.debug(
-        'Target identity unresolved — skipping match resolution',
+        'Target identity unresolved or unverified — skipping match resolution',
         {
           ...ctx,
           step: 'identity_check',
+          hasTargetUserId: Boolean(targetUserId),
+          isTargetVerified: newLike.targetIdentity.isVerified,
         },
       );
       return null;
@@ -153,8 +156,14 @@ export class MatchResolverService extends BaseService {
       });
 
       const [decryptedLabelOne, decryptedLabelTwo] = await Promise.all([
-        this.identityCryptoService.decryptText(canonicalLikeOne.label),
-        this.identityCryptoService.decryptText(canonicalLikeTwo.label),
+        this.identityCryptoService.decryptText(
+          canonicalLikeOne.label,
+          CRYPTO_AAD.LIKE_LABEL,
+        ),
+        this.identityCryptoService.decryptText(
+          canonicalLikeTwo.label,
+          CRYPTO_AAD.LIKE_LABEL,
+        ),
       ]);
 
       this.eventEmitter.emit(
@@ -217,7 +226,7 @@ export class MatchResolverService extends BaseService {
     return this.prisma.like.findFirst({
       where: {
         senderUserId: userBId,
-        targetIdentity: { userId: userAId },
+        targetIdentity: { userId: userAId, isVerified: true },
         // Only PENDING reverse likes can form a match. VOIDED and WITHDRAWN
         // likes (e.g. from a dissolved match) must be explicitly re-initiated
         // by their sender back to PENDING before a new match can be established.
@@ -237,7 +246,7 @@ export class MatchResolverService extends BaseService {
         intent: true,
         status: true,
         label: true,
-        targetIdentity: { select: { userId: true } },
+        targetIdentity: { select: { userId: true, isVerified: true } },
       },
     });
   }

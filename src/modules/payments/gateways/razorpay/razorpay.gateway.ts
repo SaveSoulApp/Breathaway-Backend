@@ -129,9 +129,7 @@ export class RazorpayGateway implements PaymentGatewayAdapter {
       const items =
         (payments as unknown as { items?: { id: string; status: string }[] })
           ?.items ?? [];
-      const captured = items.find(
-        (p) => p.status === 'captured' || p.status === 'authorized',
-      );
+      const captured = items.find((p) => p.status === 'captured');
       return captured?.id ?? null;
     } catch {
       return null;

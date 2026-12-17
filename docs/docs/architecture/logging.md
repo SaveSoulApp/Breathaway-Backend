@@ -35,7 +35,7 @@ We use this **strictly for business completion points** (e.g., successfully crea
 2. **Strong Typing via `LOG_EVENT`**: The first argument must be one of the strictly typed events defined in `src/core/logger/log-event.constants.ts`. You cannot pass arbitrary strings.
 3. **No Human-Readable Messages**: Unlike `.info()` or `.debug()`, `.event()` does not take a human-readable string. The `LOG_EVENT` constant _is_ the message.
 4. **Rich Metadata**: Always provide relevant IDs (e.g., `userId`, `matchId`, `transactionId`) in the metadata object so the event can be tracked in analytics or GCP Log Explorer.
-5. **No PII**: Never log raw tokens, passwords, real names, or raw contact info in the metadata.
+5. **No PII & Centralized Pino Redaction (`PINO_REDACT_PATHS`)**: Never log raw tokens, passwords, real names, or raw contact info in the metadata. Both GCP and local Pino configurations apply `PINO_REDACT_PATHS` (`src/core/logger/logger-redact.constants.ts`) to redact authorization headers, cookies, tokens, passwords, `passphrase`, `encryptedPassphrase`, payment fields, `otp`, `pin`, and `ssn` across top-level and nested objects (`[Redacted]`). Additionally, `GcpSecretManagerService` sanitizes error logs with `serializeError(error)`.
 
 ### Example
 
@@ -90,8 +90,8 @@ GCP Cloud Run natively captures access logs for every inbound HTTP connection. E
 
 Therefore, `LoggingInterceptor` emits:
 
-- **`Incoming request`** (`DEBUG`): Emitted upon request receipt, capturing method, URL, and client metadata.
-- **`Request completed`** (`DEBUG`): Emitted upon response transmission, capturing the HTTP status code and measured latency (`durationMs`).
+- **`Incoming request`** (`DEBUG`): Emitted upon request receipt, capturing method, scrubbed URL (`scrubPii(url)`), and client metadata.
+- **`Request completed`** (`DEBUG`): Emitted upon response transmission, capturing the HTTP status code, scrubbed URL (`scrubPii(url)`), and measured latency (`durationMs`).
 
 These entries are invisible in standard production environments (running at `INFO` severity), but can be dynamically enabled by setting `LOG_LEVEL=debug` for real-time traffic analysis.
 
@@ -103,6 +103,7 @@ Under our decoupled model:
 
 - `LoggingInterceptor` **does not** catch or log errors.
 - Unhandled domain exceptions bubble straight to `GlobalExceptionFilter` (`src/core/exception-filters/global-exception.filter.ts`) and `PrismaExceptionFilter` (`src/infrastructure/database/exception-filters/prisma-exception.filter.ts`).
+- Both filters scrub request URLs via `scrubPii(request.url)` before logging or populating the RFC 7807 `instance` field, and `GlobalExceptionFilter` masks 5xx internal error details whenever `NODE_ENV === 'production'` or `DEPLOYMENT_ENV === 'production'`.
 - This guarantees exactly **one** canonical, structured `ERROR` log entry per failed request in GCP Cloud Logging, complete with trace context and sanitized error serialization.
 
 ---

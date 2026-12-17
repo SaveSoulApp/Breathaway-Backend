@@ -18,8 +18,9 @@ import {
 
 import { ApiStandardErrors, CurrentUserId } from '@common/decorators';
 import { JwtAuthGuard } from '@common/guards';
-import { SerializeExpose } from '@common/interceptors';
+import { DecryptResponse, SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { LoggerService } from '@core/logger';
 
 import {
@@ -33,6 +34,13 @@ import { MatchesService } from './matches.service';
 @ApiTags('Matches')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+@DecryptResponse({
+  'me.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+  'me.lastName': CRYPTO_AAD.USER_PROFILE_LAST_NAME,
+  'otherUser.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+  'otherUser.lastName': CRYPTO_AAD.USER_PROFILE_LAST_NAME,
+  'otherUser.label': CRYPTO_AAD.LIKE_LABEL,
+})
 @ApiStandardErrors()
 @Controller({
   path: 'matches',

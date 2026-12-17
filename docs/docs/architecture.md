@@ -97,16 +97,16 @@ To protect the application from hung socket leaks, distribute tracing context ac
 To prevent Cloud SQL connection pool depletion and minimize warm route latency under Cloud Run autoscaling, user authentication uses a dual-layer strategy:
 
 - **Redis Set Active Store**: Active access token `jti` strings are held in an in-memory Redis Set (`user:active:<userId>`). Checking active status is an $O(1)$ set membership verification (`SISMEMBER`), completing in ~1.16 ms (**89.9% faster** than direct database queries).
-- **Cloud SQL Pool Protection**: Eliminates 96.7% of repetitive `User` read queries across authenticated routes, preserving the bounded connection pool (`DB_POOL_MAX = 4`) for transactional writes.
+- **Cloud SQL Pool Protection**: Eliminates 96.7% of repetitive `User` read queries across authenticated routes, preserving the bounded connection pool (`DB_POOL_MAX = 8` in deploy scripts, `4` schema default) for transactional writes.
 - **Multi-Device Concurrency**: Using a Redis Set allows multiple concurrent sessions (e.g. mobile app and desktop browser) without key collisions or accidental overwrites.
 - **Atomic Pipelining**: Cache population and sliding TTL refresh execute in a single round-trip via `saddWithExpire`.
-- **Targeted Signout & Blacklisting**: Single-device signout extracts the active `accessJti` via `@CurrentJti()`, removes it from the set (`SREM`), and stamps a 15-minute revocation blacklist key (`auth:revoked:<accessJti> = 1`), preventing token replay while leaving other devices warm.
+- **Targeted & Family Signout Blacklisting**: Checks `auth:revoked:<jti>`, `auth:revoked:family:<familyId>`, and `auth:revoked:user:<userId>` (user-wide revocation cutoff) in parallel with active-set membership, and pins `HS256` while rejecting `token_type` claims on access routes.
 - **Deep Dive**: See the dedicated [Redis JWT Active Session Caching](./architecture/jwt-cache.md) guide.
 
 ### 8. Distributed Redis Rate Limiting & Security Hardening
 
-- **Multi-Instance Throttling**: `ThrottlerStorageRedisService` synchronizes `@nestjs/throttler` hit counters and blockouts across autoscaled Cloud Run containers using atomic Lua scripting (`IS_THROTTLING_ENABLED_VIA_REDIS`), with automatic in-memory fallback.
-- **Route-Scoped CSP & PII Scrubbing**: `configureSecurity()` locks down API JSON responses with strict Helmet CSP (`default-src 'none'`, `frame-ancestors 'none'`), while `error.utils.ts` scrubs PII and circular streams from logs.
+- **Multi-Instance Throttling**: `ThrottlerStorageRedisService` synchronizes `@nestjs/throttler` hit counters and blockouts across autoscaled Cloud Run containers using atomic Lua scripting (`IS_THROTTLING_ENABLED_VIA_REDIS=true`), with rightmost public IP tracking (`TRUST_PROXY_HOPS` + `net.isIP()`).
+- **Route-Scoped CSP, Decryption & PII Scrubbing**: `configureSecurity()` locks down API JSON responses with strict Helmet CSP (`default-src 'none'`, `frame-ancestors 'none'`) and bounded `TRUST_PROXY_HOPS`; `@DecryptResponse(fieldAadMap)` restricts `DecryptionInterceptor` to declared dot-paths with `CRYPTO_AAD` domain separation; and `PINO_REDACT_PATHS` + `error.utils.ts` scrub PII, URLs, and circular streams from logs.
 - **Deep Dive**: See [Distributed Redis Rate Limiting & Lua Scripting](./architecture/redis-rate-limiting.md) and [Security Hardening & PII Protection](./architecture/security-hardening.md).
 
 ---

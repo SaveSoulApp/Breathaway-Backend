@@ -207,14 +207,12 @@ resolve_secret_versions() {
 # Helper function to generate serialized environment variable string (^~^VAR1=VAL1~VAR2=VAL2)
 build_env_vars_string() {
     local swagger_enabled="${1:-${SWAGGER_ENABLED}}"
+    local target_service="${2:-${SERVICE_NAME}}"
 
-    # Auto-resolve live Cloud Run URLs for OIDC audience validation if available
-    local public_url maint_url
-    public_url=$(gcloud run services describe "${SERVICE_NAME}" --project="${PROJECT_ID}" --region="${REGION}" --format="value(status.url)" 2>/dev/null || true)
-    maint_url=$(gcloud run services describe "${MAINTENANCE_SERVICE_NAME:-maintenance-service}" --project="${PROJECT_ID}" --region="${REGION}" --format="value(status.url)" 2>/dev/null || true)
-    if [[ -n "${public_url}" && -n "${maint_url}" ]]; then
-        GCP_OIDC_AUDIENCE="${public_url},${maint_url}"
-    fi
+    # Auto-resolve live Cloud Run URL strictly for the specific target service to prevent cross-service OIDC replay
+    local target_service_url
+    target_service_url=$(gcloud run services describe "${target_service}" --project="${PROJECT_ID}" --region="${REGION}" --format="value(status.url)" 2>/dev/null || true)
+    local resolved_oidc_audience="${target_service_url:-${GCP_OIDC_AUDIENCE:-}}"
 
     local env_vars=(
         "NODE_ENV=${NODE_ENV}"
@@ -229,7 +227,6 @@ build_env_vars_string() {
         "GCP_PROJECT_ID=${GCP_PROJECT_ID}"
         "GCP_BUCKET_NAME=${GCP_BUCKET_NAME}"
         "DSAR_EXPORT_BUCKET_NAME=${DSAR_EXPORT_BUCKET_NAME}"
-        "META_VERIFY_TOKEN=${META_VERIFY_TOKEN}"
         "INSTAGRAM_ACCOUNT_ID=${INSTAGRAM_ACCOUNT_ID:-}"
         "FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID}"
         "JWT_EXPIRES_IN=${JWT_EXPIRES_IN}"
@@ -255,7 +252,9 @@ build_env_vars_string() {
         "WHATSAPP_RETRY_BATCH_SIZE=${WHATSAPP_RETRY_BATCH_SIZE}"
         "WHATSAPP_RETRY_CONCURRENCY=${WHATSAPP_RETRY_CONCURRENCY}"
         "SWAGGER_ENABLED=${swagger_enabled}"
-        "GCP_OIDC_AUDIENCE=${GCP_OIDC_AUDIENCE}"
+        "TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1}"
+        "GCP_OIDC_AUDIENCE=${resolved_oidc_audience}"
+        "GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS=${GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS:-}"
         "AUDIT_PUBSUB_TOPIC=${AUDIT_PUBSUB_TOPIC}"
         "CREDIT_EXPIRY_DAYS=${CREDIT_EXPIRY_DAYS}"
         "LIKE_EXPIRY_DAYS=${LIKE_EXPIRY_DAYS}"
@@ -352,9 +351,21 @@ deploy_cloud_run_service() {
         gcloud_run_args+=(--no-allow-unauthenticated)
     fi
 
+    if [[ -n "${CLOUD_SQL_INSTANCE:-}" ]]; then
+        gcloud_run_args+=(--add-cloudsql-instances="${CLOUD_SQL_INSTANCE}")
+    fi
+
+    if [[ -n "${VPC_NETWORK:-}" && -n "${VPC_SUBNET:-}" ]]; then
+        gcloud_run_args+=(
+            --network="${VPC_NETWORK}"
+            --subnet="${VPC_SUBNET}"
+            --vpc-egress="${VPC_EGRESS:-private-ranges-only}"
+        )
+    fi
+
     # Attach serialized environment variables
     local env_vars_str
-    env_vars_str="$(build_env_vars_string "${swagger_enabled}")"
+    env_vars_str="$(build_env_vars_string "${swagger_enabled}" "${target_service}")"
     gcloud_run_args+=(--set-env-vars="${env_vars_str}")
 
     # Attach shared secrets (dynamically resolved/pinned per environment)
@@ -372,7 +383,7 @@ deploy_public_service() {
     deploy_cloud_run_service \
         "${SERVICE_NAME}" \
         "${backend_sa}" \
-        "all" \
+        "${BACKEND_INGRESS:-all}" \
         "true" \
         "${BACKEND_CPU:-${CPU:-2}}" \
         "${BACKEND_MEMORY:-${MEMORY:-2Gi}}" \

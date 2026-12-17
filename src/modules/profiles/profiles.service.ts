@@ -4,6 +4,7 @@ import { Prisma, UserProfile } from '@prisma/client';
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -82,10 +83,12 @@ export class ProfilesService extends BaseService {
       const [encryptedFirstName, encryptedLastName] = await Promise.all([
         this.identityCryptoService.encryptText(
           createProfileDto.firstName.trim(),
+          CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
         ),
         createProfileDto.lastName?.trim()
           ? this.identityCryptoService.encryptText(
               createProfileDto.lastName.trim(),
+              CRYPTO_AAD.USER_PROFILE_LAST_NAME,
             )
           : Promise.resolve(null),
       ]);
@@ -214,6 +217,7 @@ export class ProfilesService extends BaseService {
       if (updateProfileDto.firstName !== undefined) {
         data.firstName = await this.identityCryptoService.encryptText(
           updateProfileDto.firstName.trim(),
+          CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
         );
       }
 
@@ -221,6 +225,7 @@ export class ProfilesService extends BaseService {
         data.lastName = updateProfileDto.lastName?.trim()
           ? await this.identityCryptoService.encryptText(
               updateProfileDto.lastName.trim(),
+              CRYPTO_AAD.USER_PROFILE_LAST_NAME,
             )
           : null;
       }
@@ -309,12 +314,14 @@ export class ProfilesService extends BaseService {
     if (patchProfileDto.firstName !== undefined) {
       data.firstName = await this.identityCryptoService.encryptText(
         patchProfileDto.firstName.trim(),
+        CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
       );
     }
     if (patchProfileDto.lastName !== undefined) {
       data.lastName = patchProfileDto.lastName?.trim()
         ? await this.identityCryptoService.encryptText(
             patchProfileDto.lastName.trim(),
+            CRYPTO_AAD.USER_PROFILE_LAST_NAME,
           )
         : null;
     }

@@ -262,6 +262,25 @@ describe('IdentitiesService', () => {
       ).rejects.toThrow(IdentityAlreadyExistsException);
     });
 
+    it('should throw ConflictException if unverified identity is already owned by another user', async () => {
+      // Arrange
+      encryption.processPublicValue.mockResolvedValue(mockEncryptedData);
+      prisma.identity.findFirst.mockResolvedValue({
+        ...mockIdentityData,
+        userId: 'other-user-id',
+        isVerified: false,
+      } as Identity);
+
+      // Act & Assert
+      await expect(
+        service.create(
+          mockUserId,
+          mockCreateIdentityRequestDto as CreateIdentityRequestDto,
+        ),
+      ).rejects.toThrow(IdentityAlreadyExistsException);
+      expect(prisma.identity.update).not.toHaveBeenCalled();
+    });
+
     it('should store pending Instagram handle in Redis with TTL and return ephemeral response without database write', async () => {
       const instagramDto = {
         type: IdentityType.INSTAGRAM,
@@ -606,7 +625,11 @@ describe('IdentitiesService', () => {
 
       expect(prisma.identity.update).toHaveBeenCalledWith({
         where: { id: mockIdentityId },
-        data: { ...mockEncryptedData },
+        data: {
+          ...mockEncryptedData,
+          isVerified: false,
+          verifiedAt: null,
+        },
       });
       expect(result).toEqual(mockIdentityResponse);
     });
@@ -641,7 +664,11 @@ describe('IdentitiesService', () => {
 
       expect(prisma.identity.update).toHaveBeenCalledWith({
         where: { id: mockIdentityId },
-        data: { ...mockPlatformIdData },
+        data: {
+          ...mockPlatformIdData,
+          isVerified: false,
+          verifiedAt: null,
+        },
       });
       expect(result).toEqual(mockIdentityResponse);
     });
@@ -676,7 +703,12 @@ describe('IdentitiesService', () => {
 
       expect(prisma.identity.update).toHaveBeenCalledWith({
         where: { id: mockIdentityId },
-        data: { ...mockEncryptedData, ...mockPlatformIdData },
+        data: {
+          ...mockEncryptedData,
+          ...mockPlatformIdData,
+          isVerified: false,
+          verifiedAt: null,
+        },
       });
       expect(result).toEqual(mockIdentityResponse);
     });
@@ -705,6 +737,44 @@ describe('IdentitiesService', () => {
           dto as UpdateIdentityRequestDto,
         ),
       ).rejects.toThrow(IdentityAlreadyExistsException);
+    });
+
+    it('should reset isVerified to false and clear verifiedAt when updating a verified identity', async () => {
+      // Arrange
+      const verifiedIdentity = {
+        ...mockIdentityData,
+        isVerified: true,
+        verifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+      } as Identity;
+      const dto = { publicValue: 'new-unverified@example.com' };
+
+      prisma.identity.findFirst.mockResolvedValueOnce(verifiedIdentity);
+      encryption.processPublicValue.mockResolvedValue(mockEncryptedData);
+      prisma.identity.findFirst.mockResolvedValueOnce(null);
+      prisma.identity.update.mockResolvedValue({
+        ...verifiedIdentity,
+        ...mockEncryptedData,
+        isVerified: false,
+        verifiedAt: null,
+      } as Identity);
+
+      // Act
+      const result = await service.update(
+        mockIdentityId,
+        mockUserId,
+        dto as UpdateIdentityRequestDto,
+      );
+
+      // Assert
+      expect(prisma.identity.update).toHaveBeenCalledWith({
+        where: { id: mockIdentityId },
+        data: {
+          ...mockEncryptedData,
+          isVerified: false,
+          verifiedAt: null,
+        },
+      });
+      expect(result.isVerified).toBe(false);
     });
   });
 

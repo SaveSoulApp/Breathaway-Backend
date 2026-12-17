@@ -154,6 +154,26 @@ describe('GoogleSubscriptionService', () => {
       );
     });
 
+    it('should URL-encode packageName and purchaseToken to prevent path injection', async () => {
+      mockHttpClient.get.mockResolvedValueOnce({
+        data: {
+          kind: 'androidpublisher#subscriptionPurchaseV2',
+          startTime: '',
+        },
+      });
+
+      await service.verifyPurchase(
+        'com.breathaway.app',
+        'sub-premium',
+        '../../evil?foo=bar',
+      );
+
+      expect(mockHttpClient.get).toHaveBeenCalledWith(
+        'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.breathaway.app/purchases/subscriptionsv2/tokens/..%2F..%2Fevil%3Ffoo%3Dbar',
+        expect.any(Object),
+      );
+    });
+
     it('should log a warning and throw the error if the Axios request fails', async () => {
       // Arrange
       const mockError = new Error('API Request Failed');

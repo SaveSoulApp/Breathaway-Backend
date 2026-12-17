@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -854,7 +854,7 @@ describe('PaymentsService', () => {
       expect(cashfreeGatewayMock.fetchOrderStatus).not.toHaveBeenCalled();
     });
 
-    it('should self-heal PENDING order when gateway reports AUTHORIZED', async () => {
+    it('should NOT fulfill PENDING order when gateway only reports AUTHORIZED', async () => {
       // Arrange
       const staleUpdatedAt = new Date(Date.now() - 20_000);
       (prisma.paymentOrder.findFirst as jest.Mock).mockResolvedValue({
@@ -874,12 +874,8 @@ describe('PaymentsService', () => {
       (prisma.paymentOrder.updateMany as jest.Mock).mockResolvedValue({
         count: 1,
       });
-      (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
       razorpayGatewayMock.fetchOrderStatus.mockResolvedValue(
         GatewayOrderStatus.AUTHORIZED,
-      );
-      razorpayGatewayMock.fetchCapturedPaymentId.mockResolvedValue(
-        'pay_rzp_auth_123',
       );
 
       // Act
@@ -887,13 +883,10 @@ describe('PaymentsService', () => {
 
       // Assert
       expect(result).toEqual({
-        status: PaymentOrderStatus.PAID,
-        creditsGranted: 10,
+        status: PaymentOrderStatus.PENDING,
+        creditsGranted: null,
       });
-      expect(razorpayGatewayMock.fetchOrderStatus).toHaveBeenCalledWith(
-        'order_rzp_123',
-      );
-      expect(creditsServiceMock.grantCredits).toHaveBeenCalledTimes(1);
+      expect(creditsServiceMock.grantCredits).not.toHaveBeenCalled();
     });
 
     it('should mark order FAILED when gateway reports FAILED during self-heal', async () => {
@@ -986,6 +979,7 @@ describe('PaymentsService', () => {
         currency: 'INR',
         countryCode: 'IN',
         gateway: PaymentGateway.RAZORPAY,
+        gatewayOrderId: 'order_rzp_123',
         status: PaymentOrderStatus.PENDING,
         plan: { id: planId, creditsGranted: 10, validityDays: 30 },
         transaction: null,
@@ -1060,6 +1054,7 @@ describe('PaymentsService', () => {
         userId,
         planId,
         gateway: PaymentGateway.RAZORPAY,
+        gatewayOrderId: 'order_rzp_123',
         status: PaymentOrderStatus.PENDING,
         plan: { id: planId, creditsGranted: 10, validityDays: 30 },
       });
@@ -1069,6 +1064,45 @@ describe('PaymentsService', () => {
       await expect(
         service.verifyPayment(userId, orderId, verifyDto),
       ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('should throw UnauthorizedException when razorpay_order_id does not match order.gatewayOrderId', async () => {
+      // Arrange — prevents cheap-order signature substitution on an expensive order
+      (prisma.paymentOrder.findFirst as jest.Mock).mockResolvedValue({
+        id: orderId,
+        userId,
+        planId,
+        gateway: PaymentGateway.RAZORPAY,
+        gatewayOrderId: 'order_rzp_expensive',
+        status: PaymentOrderStatus.PENDING,
+        plan: { id: planId, creditsGranted: 500, validityDays: 30 },
+      });
+
+      // Act & Assert
+      await expect(
+        service.verifyPayment(userId, orderId, verifyDto),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(razorpayGatewayMock.verifySignature).not.toHaveBeenCalled();
+      expect(creditsServiceMock.grantCredits).not.toHaveBeenCalled();
+    });
+
+    it('should throw BadRequestException when verifying a FAILED or EXPIRED order', async () => {
+      // Arrange
+      (prisma.paymentOrder.findFirst as jest.Mock).mockResolvedValue({
+        id: orderId,
+        userId,
+        planId,
+        gateway: PaymentGateway.RAZORPAY,
+        gatewayOrderId: 'order_rzp_123',
+        status: PaymentOrderStatus.FAILED,
+        plan: { id: planId, creditsGranted: 10, validityDays: 30 },
+      });
+
+      // Act & Assert
+      await expect(
+        service.verifyPayment(userId, orderId, verifyDto),
+      ).rejects.toThrow(BadRequestException);
+      expect(razorpayGatewayMock.verifySignature).not.toHaveBeenCalled();
     });
 
     it('should verify Cashfree order on-demand via fetchOrderStatus and fulfill', async () => {
