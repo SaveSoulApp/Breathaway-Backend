@@ -60,7 +60,8 @@ sequenceDiagram
     Client->>API: POST /api/v1/users/me/export { passphrase?, force? }
     API->>DB: Check active exports & 24h cooldown
     API->>DB: INSERT DsarExport (status: PENDING)
-    API->>PubSub: publish(dsar-export, { exportId, userId, passphrase })
+    API->>API: Envelope-encrypt passphrase (CRYPTO_AAD.DSAR_PASSPHRASE)
+    API->>PubSub: publish(dsar-export, { exportId, userId, encryptedPassphrase })
     API-->>Client: 202 Accepted { id, status: "PENDING", passphrase }
     end
 
@@ -68,6 +69,7 @@ sequenceDiagram
     rect rgb(245, 255, 245)
     Note over PubSub, GCS: Phase 2: Multi-Store Extraction & Streaming Encryption
     PubSub->>Worker: Push Job (@PubSubListener)
+    Worker->>KMS: Decrypt encryptedPassphrase (CRYPTO_AAD.DSAR_PASSPHRASE)
     Worker->>DB: Idempotency check: Verify PENDING, update to PROCESSING
 
     par Multi-Store Data Extraction (Chunked)
@@ -231,10 +233,12 @@ export-01JB0Z9G4K3V8W2N7Q1M9P6R5T.zip
 
 Long-running jobs are never processed synchronously within the HTTP request lifecycle. The API creates a `DsarExport` record with status `PENDING` and immediately returns `202 Accepted`. Clients are not left waiting, and mobile connections can disconnect safely.
 
-### 2. Rate Limiting, Cooldown & Force Override
+### 2. Rate Limiting, Cooldown, & Forced-Export Cap
 
-- **24-Hour Cooldown**: Completed exports enforce a 24-hour rate limit mutex to prevent abuse of heavy multi-store extraction resources.
-- **Lost Passphrase Recovery (`force: true`)**: Because BreathAway adheres to a zero-knowledge architecture and does not store the passphrase, users who lose their passphrase can submit `{ force: true }` to immediately invalidate the cooldown and trigger a fresh export.
+- **Endpoint Throttling (`AUTH_STRICT_THROTTLE`)**: `POST /api/v1/users/me/export` enforces `AUTH_STRICT_THROTTLE` (`1/1s`, `3/10s`, `5/60s`).
+- **24-Hour Cooldown**: Completed exports enforce a 24-hour cooldown window (`DSAR_EXPORT_COOLDOWN_HOURS`), returning the existing active export and fresh signed URL if requested again.
+- **Lost Passphrase Recovery (`force: true`) & Daily Cap**: Users who lose their passphrase can submit `{ force: true }` to bypass the cooldown, capped at **`MAX_DAILY_FORCED_EXPORTS = 3`** per 24 hours in Redis (`dsar:force_daily:<userId>`), returning `429 Too Many Requests` if exceeded.
+- **Envelope-Encrypted Pub/Sub Transit**: `DsarExportService` encrypts the passphrase with `CRYPTO_AAD.DSAR_PASSPHRASE` before publishing `encryptedPassphrase` to Pub/Sub, and `PINO_REDACT_PATHS` redacts both `passphrase` and `encryptedPassphrase` from all logs.
 
 ### 3. Worker Idempotency & Concurrency Mutex
 

@@ -73,22 +73,17 @@ The pool registers lifecycle listeners for `connect`, `remove`, and `error`. Add
 
 ### 4. Terminus Readiness Probe Integration
 
-The `/ready` health probe (`DatabaseHealthIndicator`) executes `SELECT 1` and embeds `prisma.getPoolStatus()` in the health indicator payload. GCP Cloud Run and SRE dashboards gain immediate insight into connection headroom on every health check:
+The `/ready` health probe (`DatabaseHealthIndicator`) executes `SELECT 1` to confirm PostgreSQL connectivity. To avoid leaking internal infrastructure capacity on unauthenticated health endpoints, `prisma.getPoolStatus()` telemetry and raw driver error messages are omitted from the HTTP `/ready` payload and recorded solely in structured Cloud Logging (`pool_contention_detected`, `slow_query_detected`). The `/ready` endpoint returns clean status indicators:
 
 ```json
 {
   "status": "ok",
   "info": {
     "database": {
-      "status": "up",
-      "pool": {
-        "totalCount": 2,
-        "idleCount": 2,
-        "activeCount": 0,
-        "waitingCount": 0,
-        "max": 4,
-        "utilizationPercent": 0
-      }
+      "status": "up"
+    },
+    "redis": {
+      "status": "up"
     }
   }
 }
@@ -238,7 +233,8 @@ sequenceDiagram
     participant DB as Cloud SQL (Prisma $transaction)
 
     Client->>Service: Spend Credits (action: SUPER_LIKE, idempotencyKey)
-    Service->>DB: Check idempotency record
+    Service->>DB: SELECT id FROM "User" WHERE id = $1 FOR UPDATE
+    Service->>DB: Check idempotency record & FIFO balance
     Service->>DB: Verify available balance >= amount
     Service->>DB: Insert CreditLedgerEntry (DEBIT)
     Service->>DB: Update CreditAccount (balance -= amount)
@@ -265,7 +261,7 @@ Beyond database-level encryption at rest (Cloud SQL / Supabase AES-256), BreathA
 2. **User Profile Names (Zero-Knowledge Invariant)**: Storing customer names (`firstName`, `lastName`) under application-level envelope encryption prevents plaintext PII exposure across database snapshots, replication streams, support tooling, and hosting provider infrastructure (Supabase/PostgreSQL).
 3. **GDPR & Privacy Compliance**: Prevents unconsented third-party PII storage and shields personal names and relationship data (GDPR Articles 5, 6, 9, 25, 32, and 34).
 4. **KMS Key Isolation**: Decryption requires authorized IAM access to Google Cloud KMS. Even in the event of an arbitrary database dump exfiltration, ciphertext cannot be decrypted without GCP KMS credentials.
-5. **Batch Decryption & Interceptor Pipeline**: High-throughput list queries leverage `IdentityCryptoService.decryptBatch()` (KMS key deduplication with in-memory DEK caching), while outbound HTTP responses are automatically processed by `DecryptionInterceptor`.
+5. **Batch Decryption, Route-Scoped `@DecryptResponse`, & `CRYPTO_AAD` Domain Separation**: High-throughput list queries leverage `IdentityCryptoService.decryptBatch()` (KMS key deduplication with in-memory DEK caching), while `ProfilesController`, `LikesController`, and `MatchesController` explicitly opt into `DecryptionInterceptor` via `@DecryptResponse(fieldAadMap)`. Every AES-256-GCM ciphertext enforces strict 32-byte key / 12-byte IV / 16-byte tag validation and domain-specific Additional Authenticated Data (`CRYPTO_AAD` in `src/core/crypto/crypto.constants.ts`) to prevent cross-column ciphertext substitution.
 6. **Binary `Bytes` Storage & TypeScript 5.7/Prisma 7 Augmentation (`src/types/prisma-bytes.d.ts`)**: Cryptographic hashes and envelope components are stored as raw PostgreSQL `BYTEA` (`Bytes @db.ByteA` / `Uint8Array`) via `CryptoUtils` (`src/core/crypto/crypto.utils.ts`)—cutting digest storage by 50% compared to 64-char hex strings. Because TypeScript 5.7+ distinguishes `Buffer<ArrayBufferLike>` from Prisma v7's `Uint8Array<ArrayBuffer>`, `src/types/prisma-bytes.d.ts` provides a documented global `Uint8Array.slice` augmentation (`@techdebt TS57-PRISMA7-BYTES-AUGMENTATION`) until Prisma widens its generated `Bytes` type.
 
 ---
