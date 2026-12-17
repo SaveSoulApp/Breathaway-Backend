@@ -73,12 +73,14 @@ sequenceDiagram
     end
 
     rect rgb(245, 255, 250)
-    Note over Service, DB: Phase 3: Identity & Self-Like Validation
+    Note over Service, DB: Phase 3: Identity, Ownership, Block & Self-Like Validation
     Service->>DB: identity.findUnique({ id: targetIdentityId })
-    alt Target Identity Does Not Exist
+    alt Target Identity Does Not Exist (or caller passed targetIdentityId without a prior Like)
         Service-->>Controller: throw IdentityNotFoundException (404)
     else Target Belongs to Sender (targetIdentity.userId === userId)
         Service-->>Controller: throw SelfLikeException (400)
+    else Active Bidirectional Block Exists (BlocksService.isBlocked)
+        Service-->>Controller: throw LikeBlockedException (403)
     end
     end
 
@@ -150,7 +152,10 @@ sequenceDiagram
 1. **Guard Execution**: `JwtAuthGuard` validates the caller's JWT token and extracts the authenticated `userId`. `RequireTimezoneGuard` extracts and validates the client's `x-timezone` header, attaching it to `req.timezone` to compute accurate midnight expiration dates. `CreateLikeQueryDto` extracts the optional `?async` boolean query parameter (default `false`).
 2. **Phase 1 (Credit Pre-Check)**: Before performing database queries or mutations, `CreditsService.hasSufficientCredits` ensures the user possesses at least `CREDITS_PER_LIKE` credits. If insufficient, an audit log (`USAGE_DENIED`) is recorded and `InsufficientCreditsException` is thrown.
 3. **Phase 2 (Target Identity Resolution)**: If the client passed raw identity details (`targetIdentity`) rather than a known UUID, phone numbers are normalized to E.164 (using the caller's verified country code if omitted). SHA-256 hashing and AES-256 envelope encryption are performed by `IdentityCryptoService`. If no matching row exists, an unresolved "Ghost Identity" (`userId = null`) is created so intent can be registered even before the target registers.
-4. **Phase 3 (Identity & Self-Like Validation)**: Verifies the target identity exists and ensures `targetIdentity.userId !== userId` (self-liking is rejected with `SelfLikeException`).
+4. **Phase 3 (Identity, Ownership, Block & Self-Like Validation)**:
+   - Verifies the target identity exists and ensures `targetIdentity.userId !== userId` (self-liking is rejected with `SelfLikeException`).
+   - **IDOR / Enumeration Guard on `targetIdentityId`**: When a caller supplies a raw `targetIdentityId` UUID/ULID directly (instead of a raw `targetIdentity` value), `LikesService.create()` verifies the caller already owns a prior `Like` targeting that identity (`senderUserId_targetIdentityId`), throwing `IdentityNotFoundException` (`404`) otherwise to prevent probing arbitrary identity IDs.
+   - **Bidirectional Block Enforcement**: Calls `BlocksService.isBlocked(userId, targetIdentity.userId)` in both `create()` (throwing `LikeBlockedException` / `403 Forbidden`) and `canCreate()` (returning `{ canCreate: false }` before credit deduction).
 5. **Phase 4 (Duplicate & Active Match Pre-Flight Guards)**:
    - Rejects existing active `PENDING` likes with `AlreadyLikedException`.
    - Checks for reusable soft-deleted, withdrawn, or voided rows to prepare for resurrection.

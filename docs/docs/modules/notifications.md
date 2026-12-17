@@ -787,7 +787,7 @@ All WhatsApp templates must be approved by Meta before dispatch. Template config
 | `LIKE_RECEIVED_WITH_HINT` | `breathaway_someone_liked_you_hint_v1` | Liked recipient (when sender shares masked hint) | `en` | Static CTA (`https://www.breathaway.app/`) | Anonymous alert including formatted clue (`•`-masked digits or `@handle`) in `{{2}}`; uses shared `whatsapp:like_buffer:<hash>` lock |
 
 > [!IMPORTANT]
-> **Mutual Match WhatsApp Policy**: When a match is created, the alert is sent concurrently to **both** `userOneId` and `userTwoId`. Neither user is excluded, ensuring immediate re-engagement on mobile channels.
+> **Mutual Match & Block Suppression Policy**: When a match is created, the alert is sent concurrently to **both** `userOneId` and `userTwoId`. For anonymous like alerts (`LIKE_RECEIVED` / `LIKE_RECEIVED_WITH_HINT`), `NotificationEventsListener` checks for active `Block` rows between sender and registered target user (`deletedAt: null`) and suppresses the recipient WhatsApp notification if a block exists.
 
 ---
 

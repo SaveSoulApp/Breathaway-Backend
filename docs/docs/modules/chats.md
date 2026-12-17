@@ -90,10 +90,11 @@ Users cannot message themselves. Evaluated synchronously before database operati
 
 #### B. Bidirectional Block Enforcement (Zero-Tolerance Safety)
 
-A user cannot message someone they have blocked, nor can they message someone who has blocked them:
+A user cannot message, read history, mark read receipts, delete messages, or unwrap room keys for someone they have blocked or who has blocked them:
 
-- Evaluates `BlocksService.isBlocked(senderId, targetUserId)` which checks for active blocks (`deletedAt: null`) in either direction.
-- If a block exists, immediately throws `UserBlockedException` (`403 Forbidden` / `USER_BLOCKED`).
+- Evaluates `BlocksService.isBlocked(senderId, targetUserId)` across `sendMessage()`, `getRoomKey()`, `getMessages()`, `markMessageRead()`, and `deleteMessages()`.
+- If an active block exists (`deletedAt: null`) in either direction, immediately throws `UserBlockedException` (`403 Forbidden` / `USER_BLOCKED`).
+- Supabase Realtime RLS (`public.can_access_chat_room()`) mirrors this check directly in PostgreSQL.
 
 #### C. Active Match Requirement
 
@@ -107,11 +108,9 @@ Messages can only be exchanged between users who currently hold a valid, mutual 
 
 ---
 
-### 3. Inbox Block Filtering in `getRooms()`
+### 3. Fail-Closed Inbox Block Filtering in `getRooms()`
 
-When a user calls `GET /api/v1/chats/rooms`, the service queries active blocks involving the caller (`prisma.block.findMany`). Any chat rooms where the other participant is blocked are **filtered out in-memory** before profile enrichment.
-
-This ensures that blocked users never appear in the active conversation list, preventing accidental contact or harassment triggers in the UI.
+When a user calls `GET /api/v1/chats/rooms`, the service queries active blocks involving the caller (`prisma.block.findMany`). Any chat rooms where the other participant is blocked are **filtered out in-memory** before profile enrichment. If the block lookup fails, `filterBlockedRooms()` **fails closed** by throwing `500 InternalServerErrorException` rather than exposing blocked conversations.
 
 ---
 
@@ -164,6 +163,8 @@ const [isBlocked, activeMatch] = await Promise.all([
 While Supabase Realtime handles client WebSockets, the NestJS backend handles all message creation using the `SUPABASE_SERVICE_ROLE_KEY`. This bypasses Supabase RLS for server writes, guaranteeing that business rules, blocks, and active matches are authoritatively checked before any row is written.
 
 - **Fail-Fast Startup Guarantee**: `ChatsService` validates non-empty `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` at construction time. If either variable is missing or whitespace, the service throws an explicit `InternalServerErrorException` with structured error logging, preventing silent client instantiation and cryptic downstream `TypeError: Invalid URL` failures.
+- **Short-Lived ES256 Tokens (`SupabaseAuthService`)**: Mints 15-minute (`expiresIn: '15m'`) `ES256` JWTs carrying `sub`, `role: 'authenticated'`, `aud: 'authenticated'`, and explicit `iss` (`JWT_ISSUER`).
+- **Column-Scoped PostgREST & Public Schema Lockdown (`20261217000000_lockdown_public_rls_and_blocks.sql`)**: Revokes `anon`/`authenticated`/`PUBLIC` privileges across schema `public`, enables default-deny RLS on all 25 non-chat tables, grants `authenticated` column-scoped `SELECT` on `ChatRoom` (`id, userOneId, userTwoId, createdAt, updatedAt` — excluding `wrappedRoomKey` and `roomKeyId`), and enforces active block & soft-delete filtering via `public.can_access_chat_room()`.
 - **Joi Environment Validation**: Both variables, along with `SUPABASE_JWT_PRIVATE_KEY` and `SUPABASE_JWT_KEY_ID`, are registered in `envValidationSchema` (`src/config/env.validation.ts`) ensuring URI validation and early deployment verification.
 
 ### 2. Idempotent Room Ordering

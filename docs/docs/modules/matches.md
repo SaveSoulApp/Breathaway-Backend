@@ -41,13 +41,13 @@ sequenceDiagram
     participant Audit as AuditModule
 
     Likes->>Resolver: resolveFromLike(newLike) [Synchronous by default, or ?async=true]
-    Note over Resolver: Step 1: Verify target identity is registered
-    alt targetIdentity.userId is null (Ghost Identity)
-        Resolver-->>Likes: Skip resolution (unresolved target)
+    Note over Resolver: Step 1: Verify target identity is registered & verified
+    alt targetIdentity.userId is null or targetIdentity.isVerified is false
+        Resolver-->>Likes: Skip resolution (unresolved or unverified target)
     end
 
     Note over Resolver, DB: Step 2: Lookup Reciprocal Like
-    Resolver->>DB: like.findFirst(sender: targetUserId, target: senderUserId,<br/>status: PENDING, expiresAt > now, deletedAt: null)
+    Resolver->>DB: like.findFirst(sender: targetUserId, target: senderUserId,<br/>targetIdentity.isVerified: true, status: PENDING, expiresAt > now, deletedAt: null)
     Note over DB: VOIDED and WITHDRAWN likes are excluded;<br/>users must explicitly re-initiate a like to PENDING before re-matching.
     alt No reverse like found
         Resolver-->>Likes: End pipeline (no mutual interest yet)
@@ -194,6 +194,14 @@ To track whether each participant has seen/acknowledged a newly formed match (e.
 
 - **Perspective-Mapped Visibility**: `MatchesService` exposes `isAcknowledged` (`boolean`) and `acknowledgedAt` (`Date | null`) in `MatchResponseDto` strictly from the calling user's perspective (`userOne` cannot see whether `userTwo` has acknowledged).
 - **Idempotent & Race-Safe Persistence**: `MatchesService.acknowledgeMatch(matchId, userId)` verifies active participation (`status: ACTIVE`, `deletedAt: null`), returns immediately if already acknowledged, and otherwise performs a conditional `updateMany` (`where: { id, status: ACTIVE, deletedAt: null, [userAckField]: null }`). If a concurrent request wins the update race (`count === 0`), it re-queries the active match (ensuring neither participant was deleted) and returns the persisted `acknowledgedAt` timestamp (`MatchAcknowledgeResponseDto`), emitting `AuditActionType.MATCH_ACKNOWLEDGED`.
+
+### 6. Bidirectional Block Enforcement & Query Indexing
+
+All match read and mutation paths (`findAllForUser`, `findOneForUser`, `acknowledgeMatch`, `unmatch`) enforce bidirectional block safety:
+
+- **`findAllForUser()`**: Fetches `blocksService.getBlockedPartnerIds(userId)` and excludes `status: MatchStatus.BLOCKED` as well as any match involving a blocked partner ID. Backed by composite indexes `@@index([userOneId, deletedAt, status])`, `@@index([userTwoId, deletedAt, status])`, and `@@index([status])` on `Match`.
+- **`findOneForUser()`, `acknowledgeMatch()`, & `unmatch()`**: Filter out `MatchStatus.BLOCKED` and run `blocksService.isBlocked(match.userOneId, match.userTwoId)`, throwing `404 MatchNotFoundException` if an active block exists.
+- **Atomic Sync on Block**: Whenever a user creates or reactivates a block (`BlocksService.create()`), any active `Match` between the two users transitions atomically to `MatchStatus.BLOCKED` inside the same `$transaction`.
 
 ---
 

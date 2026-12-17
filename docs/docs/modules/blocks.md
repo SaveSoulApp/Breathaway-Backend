@@ -32,20 +32,16 @@ The internal `isBlocked` guard method is exposed to other modules (like Liking a
 
 The module acts as a gatekeeper across the platform. Whenever a query is run or an action is initiated, other modules consult the `BlocksService` to filter results:
 
-- **Search & Discovery**: Blocked users are hidden from matching pools and search recommendations.
-- **Likes**: Users cannot send likes to users who have blocked them, or whom they have blocked.
-- **Chats**: Text routing is blocked if a block relation exists between the participants.
+- **Search & Discovery / Matching**: Blocked users are hidden from match queries (`MatchesService` excludes `MatchStatus.BLOCKED` and `getBlockedPartnerIds()`) and blocked from acknowledging or unmatching.
+- **Likes**: Users cannot send likes to users who have blocked them, or whom they have blocked (`LikesService.create()` throws `LikeBlockedException` / `403`, and `canCreate()` returns `false`).
+- **Notifications**: `NotificationEventsListener` suppresses anonymous WhatsApp like alerts if an active block exists between sender and target user.
+- **Chats & Supabase Realtime**: Both NestJS (`ChatsService`) and Supabase PostgreSQL RLS (`can_access_chat_room()`) block room listing, message reads, read receipts, message deletions, and key unwrapping whenever an active block exists.
 
-### 2. Automatic Match Severing (Cascade Deletions)
+### 5. Atomic Match Transition on Block (`MatchStatus.BLOCKED`)
 
-When User A blocks User B, the system must immediately terminate any active connection to prevent further contact. The service runs a cascade transaction that:
+When User A blocks User B (either creating a new block or reactivating a soft-deleted block), `BlocksService.create()` executes inside a Prisma `$transaction` that atomically locates any existing `Match` between the two users and updates `Match.status` to `MatchStatus.BLOCKED`, immediately severing match visibility and Supabase chat access.
 
-1. Locates any existing `Match` record between the two users.
-2. Updates the `Match` status column from `ACTIVE` to `BLOCKED`.
-3. Voids any pending `Like` records sent between the two profiles.
-4. Revokes active chat channel access.
-
-### 3. Soft-Delete Auditing (Unblocking Lifecycle)
+### 6. Soft-Delete Auditing (Unblocking Lifecycle)
 
 When a user decides to unblock another profile, the block record is not permanently deleted from the database. Instead:
 
@@ -53,7 +49,7 @@ When a user decides to unblock another profile, the block record is not permanen
 - **Moderation History**: Soft-deleting block records preserves a full audit trail of blocking activities, which is critical for support teams to analyze harassment patterns or report loops.
 - **Access Restored**: An unblocked user immediately regains normal platform visibility, allowing them to appear in search pools and send likes again.
 
-### 4. Account Deletion & Anti-Evasion Protection
+### 7. Account Deletion & Anti-Evasion Protection
 
 To prevent malicious actors from circumventing blocks by deleting their account and recreating a new profile with the same phone number:
 
