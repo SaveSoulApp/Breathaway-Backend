@@ -16,12 +16,14 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 
 import { ApiStandardErrors, CurrentUserId } from '@common/decorators';
 import { JwtAuthGuard } from '@common/guards';
 import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
+import { AUTH_STRICT_THROTTLE } from '@modules/auth/constants';
 
 import {
   CreateIdentityRequestDto,
@@ -135,6 +137,7 @@ export class IdentitiesController extends BaseController {
    * @throws {NotFoundException} When no identity with the given type + value exists for this user.
    */
   @Post('lookup')
+  @Throttle(AUTH_STRICT_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:

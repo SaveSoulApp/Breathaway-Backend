@@ -10,10 +10,7 @@ import { GoogleAuth, OAuth2Client } from 'google-auth-library';
 import { ClsModule, ClsService } from 'nestjs-cls';
 
 import { ClientIdentityGuard } from '@common/guards/client-identity.guard';
-import {
-  DecryptionInterceptor,
-  TimezoneResponseInterceptor,
-} from '@common/interceptors';
+import { TimezoneResponseInterceptor } from '@common/interceptors';
 import { GlobalExceptionFilter } from '@core/exception-filters/global-exception.filter';
 import { GcpSecretManagerModule } from '@core/gcp-secret-manager/gcp-secret-manager.module';
 import { GcpSecretManagerService } from '@core/gcp-secret-manager/gcp-secret-manager.service';
@@ -432,7 +429,6 @@ export async function createAuthTestApp(
         provide: APP_GUARD,
         useClass: ClientIdentityGuard,
       },
-      DecryptionInterceptor,
       TimezoneResponseInterceptor,
     ],
   })
@@ -504,10 +500,7 @@ export async function createAuthTestApp(
     ),
     new PrismaExceptionFilter(logger, app.get(ClsService)),
   );
-  app.useGlobalInterceptors(
-    app.get(TimezoneResponseInterceptor),
-    app.get(DecryptionInterceptor),
-  );
+  app.useGlobalInterceptors(app.get(TimezoneResponseInterceptor));
   app.useGlobalPipes(new AppValidationPipe());
   app.enableVersioning({
     type: VersioningType.URI,

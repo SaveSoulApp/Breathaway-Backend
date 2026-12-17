@@ -19,7 +19,8 @@ import {
 
 import { CurrentUserId, ApiStandardErrors } from '@common/decorators';
 import { JwtAuthGuard } from '@common/guards';
-import { SerializeExpose } from '@common/interceptors';
+import { DecryptResponse, SerializeExpose } from '@common/interceptors';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 
@@ -42,6 +43,10 @@ import { ProfilesService } from './profiles.service';
 @ApiTags('Profiles')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+@DecryptResponse({
+  firstName: CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+  lastName: CRYPTO_AAD.USER_PROFILE_LAST_NAME,
+})
 @ApiStandardErrors()
 @Controller({
   path: 'profiles',

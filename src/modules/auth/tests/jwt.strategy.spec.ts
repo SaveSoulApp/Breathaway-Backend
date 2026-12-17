@@ -173,6 +173,31 @@ describe('JwtStrategy', () => {
         familyId: 'family-xyz',
       });
     });
+
+    it('should reject tokens carrying token_type (e.g. refresh tokens)', async () => {
+      await expect(
+        strategy.validate({
+          ...payload,
+          token_type: 'refresh',
+        }),
+      ).rejects.toThrow('Invalid access token claims');
+    });
+
+    it('should check PostgreSQL userSession when cache misses and familyId is present', async () => {
+      jwtAuthCacheService.isTokenRevoked.mockResolvedValue(false);
+      jwtAuthCacheService.isUserActive.mockResolvedValue(false);
+      prisma.user.findFirst.mockResolvedValue({ id: 'user-uuid-1' });
+      (prisma as any).userSession = {
+        findFirst: jest.fn().mockResolvedValue(null),
+      };
+
+      await expect(
+        strategy.validate({
+          ...payload,
+          familyId: 'revoked-family',
+        }),
+      ).rejects.toThrow('Session has been revoked');
+    });
   });
 
   describe('Integration: RedisService failure fallback resilience', () => {

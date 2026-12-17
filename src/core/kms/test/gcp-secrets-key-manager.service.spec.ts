@@ -151,6 +151,18 @@ describe('GcpSecretsKeyManager', () => {
       // Act & Assert
       expect(() => manager.unwrapDataKey(wrappedKey, keyId)).toThrow();
     });
+
+    it('should reject malformed short wrappedKey buffers and invalid key sizes', async () => {
+      const configService = createConfigService();
+      const manager = new GcpSecretsKeyManager(configService);
+
+      expect(() => manager.wrapDataKey(randomBytes(16))).toThrow(
+        /32-byte plaintext key/,
+      );
+      expect(() => manager.unwrapDataKey(randomBytes(30), 'key-v1')).toThrow(
+        /Malformed wrapped key/,
+      );
+    });
   });
 
   describe('computeHash', () => {

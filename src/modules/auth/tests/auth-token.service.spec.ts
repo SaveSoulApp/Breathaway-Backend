@@ -816,7 +816,8 @@ describe('AuthTokenService', () => {
 
     it('should revoke specific family lineage and purge grace cache when refresh token is provided', async () => {
       // Arrange
-      jwtService.decode.mockReturnValue({
+      jwtService.verify.mockReturnValue({
+        sub: 'user-auth-123',
         jti: 'logout-jti',
         familyId: 'target-family',
       });

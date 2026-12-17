@@ -147,6 +147,27 @@ export class RedisService {
   }
 
   /**
+   * Atomically fetches and deletes a key in a single Redis round-trip (`GETDEL`).
+   * Used for single-use secret/OTP consumption to eliminate GET-then-DEL races.
+   *
+   * @param key - Cache key.
+   * @returns The deleted value as a string, null if absent, or null if Redis is unconfigured.
+   */
+  async getdel(key: string): Promise<string | null> {
+    if (!this.client) return null;
+    try {
+      return await this.client.getdel(key);
+    } catch (error) {
+      this.logger.error('Redis GETDEL failed', {
+        step: 'redis_getdel',
+        key,
+        err: serializeError(error),
+      });
+      throw error;
+    }
+  }
+
+  /**
    * Adds one or more members to a set stored at key.
    *
    * @param key - The set key.

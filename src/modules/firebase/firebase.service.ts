@@ -80,7 +80,7 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
    */
   async verifyIdToken(idToken: string): Promise<admin.auth.DecodedIdToken> {
     try {
-      return await this.firebaseApp.auth().verifyIdToken(idToken);
+      return await this.firebaseApp.auth().verifyIdToken(idToken, true);
     } catch (error) {
       this.logger.error('Firebase ID token verification failed', {
         step: 'verify_token',
@@ -222,8 +222,10 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
         step: 'validate',
       });
 
-      // Verify the Firebase ID token
-      const decodedToken = await this.firebaseApp.auth().verifyIdToken(idToken);
+      // Verify the Firebase ID token and check revocation status
+      const decodedToken = await this.firebaseApp
+        .auth()
+        .verifyIdToken(idToken, true);
 
       // Verify that the UID matches the token
       if (decodedToken.uid !== uid) {

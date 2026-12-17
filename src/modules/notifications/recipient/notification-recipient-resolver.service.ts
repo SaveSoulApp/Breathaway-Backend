@@ -4,6 +4,7 @@ import { parsePhoneNumberWithError } from 'libphonenumber-js';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -91,6 +92,7 @@ export class NotificationRecipientResolverService extends BaseService {
             cred.user?.profile?.firstName
               ? this.identityCryptoService.decryptText(
                   cred.user.profile.firstName,
+                  CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
                 )
               : Promise.resolve(null),
           ]);
@@ -160,6 +162,7 @@ export class NotificationRecipientResolverService extends BaseService {
               identity.user?.profile?.firstName
                 ? this.identityCryptoService.decryptText(
                     identity.user.profile.firstName,
+                    CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
                   )
                 : Promise.resolve(null),
             ]);
@@ -248,6 +251,7 @@ export class NotificationRecipientResolverService extends BaseService {
             cred.user?.profile?.firstName
               ? this.identityCryptoService.decryptText(
                   cred.user.profile.firstName,
+                  CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
                 )
               : Promise.resolve(null),
           ]);
@@ -316,6 +320,7 @@ export class NotificationRecipientResolverService extends BaseService {
               identity.user?.profile?.firstName
                 ? this.identityCryptoService.decryptText(
                     identity.user.profile.firstName,
+                    CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
                   )
                 : Promise.resolve(null),
             ]);

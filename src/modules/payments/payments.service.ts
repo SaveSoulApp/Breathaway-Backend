@@ -20,6 +20,7 @@ import {
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -869,8 +870,10 @@ export class PaymentsService extends BaseService {
       ]);
 
       const decryptedName = profile?.firstName
-        ? ((await this.identityCryptoService.decryptText(profile.firstName)) ??
-          undefined)
+        ? ((await this.identityCryptoService.decryptText(
+            profile.firstName,
+            CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+          )) ?? undefined)
         : undefined;
 
       return {

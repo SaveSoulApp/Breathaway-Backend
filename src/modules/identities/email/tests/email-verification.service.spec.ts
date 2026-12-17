@@ -283,15 +283,7 @@ describe('EmailVerificationService', () => {
       const plainOtp = '482910';
       const otpHash = hashString(plainOtp);
 
-      redisService.get.mockResolvedValue(
-        JSON.stringify({
-          otpHash,
-          userId: mockUserId,
-          email: mockEmail,
-          attempts: 0,
-          maxAttempts: 5,
-        }),
-      );
+      redisService.eval.mockResolvedValue([1, 'OK']);
 
       identitiesService.claimOrCreateIdentity.mockResolvedValue(
         mockIdentityResponse,
@@ -306,7 +298,11 @@ describe('EmailVerificationService', () => {
       const result = await service.verifyEmailOtp(mockUserId, dto);
 
       // Assert
-      expect(redisService.del).toHaveBeenCalled();
+      expect(redisService.eval).toHaveBeenCalledWith(
+        expect.any(String),
+        [expect.stringContaining(`email_verification_otp:${mockUserId}:`)],
+        [otpHash],
+      );
       expect(identitiesService.claimOrCreateIdentity).toHaveBeenCalledWith(
         IdentityType.EMAIL,
         mockEmail,
@@ -327,17 +323,8 @@ describe('EmailVerificationService', () => {
     it('should throw IdentityAlreadyClaimedException when OTP is valid but email is already claimed by another user', async () => {
       // Arrange
       const plainOtp = '482910';
-      const otpHash = hashString(plainOtp);
 
-      redisService.get.mockResolvedValue(
-        JSON.stringify({
-          otpHash,
-          userId: mockUserId,
-          email: mockEmail,
-          attempts: 0,
-          maxAttempts: 5,
-        }),
-      );
+      redisService.eval.mockResolvedValue([1, 'OK']);
 
       identitiesService.claimOrCreateIdentity.mockRejectedValue(
         new IdentityAlreadyClaimedException(),
@@ -352,7 +339,7 @@ describe('EmailVerificationService', () => {
       await expect(service.verifyEmailOtp(mockUserId, dto)).rejects.toThrow(
         IdentityAlreadyClaimedException,
       );
-      expect(redisService.del).toHaveBeenCalled();
+      expect(redisService.eval).toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalledWith(
         IDENTITY_ADDED_EVENT,
         expect.anything(),
@@ -361,7 +348,7 @@ describe('EmailVerificationService', () => {
 
     it('should throw InvalidOtpException if OTP is expired or not found in Redis', async () => {
       // Arrange
-      redisService.get.mockResolvedValue(null);
+      redisService.eval.mockResolvedValue([0, 'EXPIRED_OR_MISSING']);
 
       const dto: VerifyEmailOtpRequestDto = {
         email: mockEmail,
@@ -374,20 +361,9 @@ describe('EmailVerificationService', () => {
       );
     });
 
-    it('should increment attempts and throw InvalidOtpException on OTP mismatch', async () => {
+    it('should report remaining attempts and throw InvalidOtpException on OTP mismatch', async () => {
       // Arrange
-      const wrongOtpHash = hashString('999999');
-
-      redisService.get.mockResolvedValue(
-        JSON.stringify({
-          otpHash: wrongOtpHash,
-          userId: mockUserId,
-          email: mockEmail,
-          attempts: 1,
-          maxAttempts: 5,
-        }),
-      );
-      redisService.ttl.mockResolvedValue(450);
+      redisService.eval.mockResolvedValue([0, 'MISMATCH', '2', '3']);
 
       const dto: VerifyEmailOtpRequestDto = {
         email: mockEmail,
@@ -398,28 +374,11 @@ describe('EmailVerificationService', () => {
       await expect(service.verifyEmailOtp(mockUserId, dto)).rejects.toThrow(
         /Invalid verification code\. 3 attempts remaining\./,
       );
-
-      expect(redisService.set).toHaveBeenCalledWith(
-        expect.stringContaining(`email_verification_otp:${mockUserId}:`),
-        expect.stringContaining('"attempts":2'),
-        'EX',
-        450,
-      );
     });
 
-    it('should burn OTP and throw InvalidOtpException when attempts reach maxAttempts', async () => {
+    it('should throw InvalidOtpException when attempts reach maxAttempts', async () => {
       // Arrange
-      const wrongOtpHash = hashString('999999');
-
-      redisService.get.mockResolvedValue(
-        JSON.stringify({
-          otpHash: wrongOtpHash,
-          userId: mockUserId,
-          email: mockEmail,
-          attempts: 4,
-          maxAttempts: 5,
-        }),
-      );
+      redisService.eval.mockResolvedValue([0, 'MAX_ATTEMPTS', '5']);
 
       const dto: VerifyEmailOtpRequestDto = {
         email: mockEmail,
@@ -430,63 +389,6 @@ describe('EmailVerificationService', () => {
       await expect(service.verifyEmailOtp(mockUserId, dto)).rejects.toThrow(
         'Maximum verification attempts exceeded. Please request a new code.',
       );
-
-      expect(redisService.del).toHaveBeenCalled();
-    });
-
-    it('should burn OTP immediately if already at max attempts upon lookup', async () => {
-      // Arrange
-      const wrongOtpHash = hashString('999999');
-
-      redisService.get.mockResolvedValue(
-        JSON.stringify({
-          otpHash: wrongOtpHash,
-          userId: mockUserId,
-          email: mockEmail,
-          attempts: 5,
-          maxAttempts: 5,
-        }),
-      );
-
-      const dto: VerifyEmailOtpRequestDto = {
-        email: mockEmail,
-        otp: '482910',
-      };
-
-      // Act & Assert
-      await expect(service.verifyEmailOtp(mockUserId, dto)).rejects.toThrow(
-        'Maximum verification attempts exceeded. Please request a new code.',
-      );
-
-      expect(redisService.del).toHaveBeenCalled();
-    });
-
-    it('should burn OTP and throw InvalidOtpException if remaining TTL is 0 or negative on mismatch', async () => {
-      // Arrange
-      const wrongOtpHash = hashString('999999');
-
-      redisService.get.mockResolvedValue(
-        JSON.stringify({
-          otpHash: wrongOtpHash,
-          userId: mockUserId,
-          email: mockEmail,
-          attempts: 1,
-          maxAttempts: 5,
-        }),
-      );
-      redisService.ttl.mockResolvedValue(0);
-
-      const dto: VerifyEmailOtpRequestDto = {
-        email: mockEmail,
-        otp: '482910',
-      };
-
-      // Act & Assert
-      await expect(service.verifyEmailOtp(mockUserId, dto)).rejects.toThrow(
-        'Verification code has expired or is invalid',
-      );
-
-      expect(redisService.del).toHaveBeenCalled();
     });
   });
 });

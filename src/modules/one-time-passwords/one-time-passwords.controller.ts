@@ -103,9 +103,13 @@ export class OneTimePasswordsController extends BaseController {
     description: 'Invalid or expired OTP',
   })
   @SerializeExpose(VerifyOtpResponseDto)
-  async verifyOtp(@Body() body: VerifyOtpDto): Promise<VerifyOtpResponseDto> {
+  async verifyOtp(
+    @CurrentUserId() currentUserId: string,
+    @Body() body: VerifyOtpDto,
+  ): Promise<VerifyOtpResponseDto> {
     const userId = await this.oneTimePasswordsService.verifyAndConsumeOtp(
       body.otp,
+      currentUserId,
     );
     return { userId };
   }

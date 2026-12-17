@@ -129,9 +129,15 @@ export class GcpSecretsKeyManager implements IKeyManager {
   wrapDataKey(
     plaintextKey: Buffer,
   ): Promise<{ wrappedKey: Buffer; keyId: string }> {
+    if (plaintextKey.length !== 32) {
+      throw new Error('Data key wrapping requires a 32-byte plaintext key');
+    }
     const masterKey = this.masterKeys.get(this.activeKeyId)!;
     const iv = randomBytes(12); // 96-bit IV for GCM mode
-    const cipher = createCipheriv('aes-256-gcm', masterKey, iv);
+    const cipher = createCipheriv('aes-256-gcm', masterKey, iv, {
+      authTagLength: 16,
+    });
+    cipher.setAAD(Buffer.from(this.activeKeyId, 'utf8'));
 
     // Encrypt the data key
     const ciphertext = Buffer.concat([
@@ -167,13 +173,19 @@ export class GcpSecretsKeyManager implements IKeyManager {
   unwrapDataKey(wrappedKey: Buffer, keyId: string): Promise<Buffer> {
     const masterKey = this.masterKeys.get(keyId);
     if (!masterKey) throw new Error(`Unknown keyId: ${keyId}`);
+    if (wrappedKey.length < 60) {
+      throw new Error('Malformed wrapped key buffer');
+    }
 
     // Parse the wrapped key components
     const iv = wrappedKey.subarray(0, 12); // First 12 bytes: IV
     const tag = wrappedKey.subarray(12, 28); // Next 16 bytes: Auth Tag
     const ct = wrappedKey.subarray(28); // Remaining bytes: Ciphertext
 
-    const decipher = createDecipheriv('aes-256-gcm', masterKey, iv);
+    const decipher = createDecipheriv('aes-256-gcm', masterKey, iv, {
+      authTagLength: 16,
+    });
+    decipher.setAAD(Buffer.from(keyId, 'utf8'));
     decipher.setAuthTag(tag); // Set authentication tag for integrity verification
 
     return Promise.resolve(

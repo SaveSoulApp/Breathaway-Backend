@@ -21,6 +21,7 @@ describe('OneTimePasswordsService', () => {
   let service: OneTimePasswordsService;
   let mockRedisService: {
     get: jest.Mock;
+    getdel: jest.Mock;
     set: jest.Mock;
     del: jest.Mock;
     isConfigured: boolean;
@@ -37,6 +38,7 @@ describe('OneTimePasswordsService', () => {
   beforeEach(async () => {
     mockRedisService = {
       get: jest.fn(),
+      getdel: jest.fn(),
       set: jest.fn(),
       del: jest.fn(),
       isConfigured: true,
@@ -131,24 +133,24 @@ describe('OneTimePasswordsService', () => {
   });
 
   describe('verifyAndConsumeOtp', () => {
-    it('should verify OTP, delete it from redis, and return userId', async () => {
+    it('should atomically verify and consume OTP via getdel and return userId', async () => {
       // Arrange
-      mockRedisService.get.mockResolvedValue(userId);
-      mockRedisService.del.mockResolvedValue(1);
+      mockRedisService.getdel.mockResolvedValue(userId);
 
       // Act
       const result = await service.verifyAndConsumeOtp(plainOtp);
 
       // Assert
       expect(hashString).toHaveBeenCalledWith(plainOtp);
-      expect(mockRedisService.get).toHaveBeenCalledWith(`otp:${hashedOtpMock}`);
-      expect(mockRedisService.del).toHaveBeenCalledWith(`otp:${hashedOtpMock}`);
+      expect(mockRedisService.getdel).toHaveBeenCalledWith(
+        `otp:${hashedOtpMock}`,
+      );
       expect(result).toBe(userId);
     });
 
     it('should throw InvalidOtpException if OTP is invalid or expired', async () => {
       // Arrange
-      mockRedisService.get.mockResolvedValue(null);
+      mockRedisService.getdel.mockResolvedValue(null);
 
       // Act & Assert
       await expect(service.verifyAndConsumeOtp(plainOtp)).rejects.toThrow(
@@ -156,8 +158,17 @@ describe('OneTimePasswordsService', () => {
       );
 
       expect(hashString).toHaveBeenCalledWith(plainOtp);
-      expect(mockRedisService.get).toHaveBeenCalledWith(`otp:${hashedOtpMock}`);
-      expect(mockRedisService.del).not.toHaveBeenCalled();
+      expect(mockRedisService.getdel).toHaveBeenCalledWith(
+        `otp:${hashedOtpMock}`,
+      );
+    });
+
+    it('should throw InvalidOtpException if expectedUserId does not match token owner', async () => {
+      mockRedisService.getdel.mockResolvedValue('other-user-id');
+
+      await expect(
+        service.verifyAndConsumeOtp(plainOtp, userId),
+      ).rejects.toThrow(new InvalidOtpException());
     });
   });
 });

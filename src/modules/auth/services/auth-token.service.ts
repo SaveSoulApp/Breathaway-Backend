@@ -262,8 +262,18 @@ export class AuthTokenService extends BaseService {
   async revokeSession(userId: string, refreshToken?: string) {
     if (refreshToken) {
       try {
-        const decoded: unknown = this.jwtService.decode(refreshToken);
-        const record = decoded as Record<string, unknown> | null;
+        const record = this.jwtService.verify<Partial<RefreshTokenClaims>>(
+          refreshToken,
+          {
+            audience: `${this.audience}:refresh`,
+            ignoreExpiration: true,
+            ...(this.issuer && { issuer: this.issuer }),
+          },
+        );
+
+        if (record?.sub && record.sub !== userId) {
+          throw new UnauthorizedException('Token subject mismatch');
+        }
 
         if (typeof record?.jti === 'string') {
           this.inMemoryGraceCache.delete(record.jti);
@@ -279,6 +289,7 @@ export class AuthTokenService extends BaseService {
             where: { userId, familyId: record.familyId, revokedAt: null },
             data: { revokedAt: DateUtil.now() },
           });
+          await this.jwtAuthCacheService?.revokeFamily?.(record.familyId);
           await this.jwtAuthCacheService?.revokeUser(userId);
           return;
         }
@@ -292,6 +303,7 @@ export class AuthTokenService extends BaseService {
       data: { revokedAt: DateUtil.now() },
     });
 
+    await this.jwtAuthCacheService?.revokeAllBefore?.(userId);
     await this.jwtAuthCacheService?.revokeUser(userId);
   }
 
@@ -487,8 +499,9 @@ export class AuthTokenService extends BaseService {
         {
           ...metadata,
           familyId: session.familyId,
+          // Pin the original session's deviceId so spoofed headers on refresh cannot hijack device lineage
           deviceId:
-            (metadata?.deviceId as string | undefined) ?? session.deviceId,
+            session.deviceId ?? (metadata?.deviceId as string | undefined),
           isRefresh: true,
         },
         tx,
@@ -568,6 +581,7 @@ export class AuthTokenService extends BaseService {
       data: { revokedAt: DateUtil.now() },
     });
 
+    await this.jwtAuthCacheService?.revokeFamily?.(familyId);
     await this.jwtAuthCacheService?.revokeUser(userId);
 
     this.logger.warn(

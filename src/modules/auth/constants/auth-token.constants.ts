@@ -47,6 +47,18 @@ export const DEFAULT_JWT_CACHE_TTL_SECONDS = 300;
 export const AUTH_REVOKED_TOKEN_PREFIX = 'auth:revoked:';
 
 /**
+ * Key prefix for tracking explicitly revoked session family IDs in Redis.
+ * Key shape: auth:revoked:family:<familyId>
+ */
+export const AUTH_REVOKED_FAMILY_PREFIX = 'auth:revoked:family:';
+
+/**
+ * Key prefix for tracking user-wide revocation cutoff timestamps (epoch seconds).
+ * Key shape: auth:revoked:before:<userId>
+ */
+export const AUTH_REVOKED_BEFORE_PREFIX = 'auth:revoked:before:';
+
+/**
  * TTL in seconds for keeping revoked access token JTIs blacklisted in Redis (15 minutes).
  * Covers the natural lifespan of standard access tokens.
  */

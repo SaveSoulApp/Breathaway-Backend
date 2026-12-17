@@ -914,6 +914,7 @@ export class AuthService extends BaseService {
     if (refreshToken && accessJti) {
       await this.jwtAuthCacheService?.revokeUser(userId, accessJti);
     } else {
+      await this.jwtAuthCacheService?.revokeAllBefore?.(userId);
       await this.jwtAuthCacheService?.revokeUser(userId);
     }
     this.emitAuditLog({
@@ -1192,6 +1193,7 @@ export class AuthService extends BaseService {
     }
 
     // Step 3: Supabase Realtime & External Teardown
+    await this.jwtAuthCacheService?.revokeAllBefore?.(userId);
     await this.jwtAuthCacheService?.revokeUser(userId);
     this.eventEmitter.emit(USER_DELETED_EVENT, new UserDeletedEvent(userId));
 

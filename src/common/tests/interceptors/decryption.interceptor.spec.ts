@@ -1,10 +1,12 @@
-import { lastValueFrom, Observable } from 'rxjs';
+import { lastValueFrom } from 'rxjs';
 
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
+import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import {
   DecryptionInterceptor,
+  DECRYPT_RESPONSE_FIELDS_KEY,
   DecryptResponse,
 } from '@common/interceptors/decryption.interceptor';
-import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 
 import {
   createMockCallHandler,
@@ -43,36 +45,10 @@ describe('DecryptionInterceptor', () => {
     interceptor = new DecryptionInterceptor(identityCryptoServiceMock);
   });
 
-  it('should return untouched response when payload is null, undefined, or primitive non-encrypted', async () => {
-    const context = createMockExecutionContext();
-    const callHandler = createMockCallHandler({ count: 42, active: true });
-
-    const resultObservable = interceptor.intercept(context, callHandler);
-    const result = await lastValueFrom(resultObservable);
-
-    expect(result).toEqual({ count: 42, active: true });
-    expect(identityCryptoServiceMock.decryptBatch).not.toHaveBeenCalled();
-  });
-
-  it('should decrypt a single string payload when it is encrypted', async () => {
-    const context = createMockExecutionContext();
-    const callHandler = createMockCallHandler('enc:v1:single-secret');
-
-    const resultObservable = interceptor.intercept(context, callHandler);
-    const result = await lastValueFrom(resultObservable);
-
-    expect(result).toBe('decrypted:single-secret');
-    expect(identityCryptoServiceMock.decryptText).toHaveBeenCalledWith(
-      'enc:v1:single-secret',
-    );
-  });
-
-  it('should return untouched payload if no encrypted strings are found', async () => {
+  it('should pass through untouched when handler/class has no @DecryptResponse metadata', async () => {
     const context = createMockExecutionContext();
     const payload = {
-      id: '123',
-      name: 'Plaintext Name',
-      date: new Date('2026-01-01'),
+      firstName: 'enc:v1:should-not-decrypt-without-decorator',
     };
     const callHandler = createMockCallHandler(payload);
 
@@ -83,12 +59,28 @@ describe('DecryptionInterceptor', () => {
     expect(identityCryptoServiceMock.decryptBatch).not.toHaveBeenCalled();
   });
 
-  it('should discover encrypted strings in a flat object and replace them using decryptBatch', async () => {
-    const context = createMockExecutionContext();
+  it('should decrypt only explicitly allowlisted fields via Reflector metadata with bound AAD', async () => {
+    const fieldMap = {
+      firstName: CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      lastName: CRYPTO_AAD.USER_PROFILE_LAST_NAME,
+    };
+
+    class DummyController {
+      @DecryptResponse(fieldMap)
+      handle() {}
+    }
+
+    const context = createMockExecutionContext(
+      {},
+      {},
+      DummyController.prototype.handle,
+      DummyController,
+    );
     const payload = {
       id: 'profile-1',
       firstName: 'enc:v1:encrypted-first',
       lastName: 'enc:v1:encrypted-last',
+      unlistedSecret: 'enc:v1:must-stay-encrypted',
       bio: 'Public bio',
     };
     const callHandler = createMockCallHandler(payload);
@@ -100,76 +92,97 @@ describe('DecryptionInterceptor', () => {
       id: 'profile-1',
       firstName: 'decrypted:encrypted-first',
       lastName: 'decrypted:encrypted-last',
+      unlistedSecret: 'enc:v1:must-stay-encrypted',
       bio: 'Public bio',
     });
-    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledWith([
-      'enc:v1:encrypted-first',
-      'enc:v1:encrypted-last',
-    ]);
+    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledWith(
+      ['enc:v1:encrypted-first'],
+      CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+    );
+    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledWith(
+      ['enc:v1:encrypted-last'],
+      CRYPTO_AAD.USER_PROFILE_LAST_NAME,
+    );
   });
 
-  it('should handle nested structures, arrays, and deduplicate identical encrypted strings', async () => {
-    const context = createMockExecutionContext();
+  it('should decrypt nested dot-paths across paginated { data: [...] } responses and deduplicate identical strings', async () => {
     const sharedEncrypted = 'enc:v1:shared-name';
     const payload = {
       data: [
         {
-          id: 'user-1',
-          name: sharedEncrypted,
-          secret: 'enc:v1:unique-secret-1',
+          id: 'match-1',
+          me: { firstName: sharedEncrypted },
+          otherUser: {
+            firstName: 'enc:v1:other-1',
+            label: 'enc:v1:label-1',
+          },
         },
         {
-          id: 'user-2',
-          name: sharedEncrypted,
-          secret: 'enc:v1:unique-secret-2',
+          id: 'match-2',
+          me: { firstName: sharedEncrypted },
+          otherUser: {
+            firstName: 'enc:v1:other-2',
+            label: 'Plain Label',
+          },
         },
       ],
       meta: { total: 2 },
     };
-    const callHandler = createMockCallHandler(payload);
 
-    const resultObservable = interceptor.intercept(context, callHandler);
-    const result = (await lastValueFrom(resultObservable)) as typeof payload;
+    const result = await interceptor.decryptPayload(payload, {
+      'me.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'otherUser.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'otherUser.label': CRYPTO_AAD.LIKE_LABEL,
+    });
 
-    expect(result.data[0].name).toBe('decrypted:shared-name');
-    expect(result.data[1].name).toBe('decrypted:shared-name');
-    expect(result.data[0].secret).toBe('decrypted:unique-secret-1');
-    expect(result.data[1].secret).toBe('decrypted:unique-secret-2');
+    expect(result.data[0].me.firstName).toBe('decrypted:shared-name');
+    expect(result.data[1].me.firstName).toBe('decrypted:shared-name');
+    expect(result.data[0].otherUser.firstName).toBe('decrypted:other-1');
+    expect(result.data[1].otherUser.firstName).toBe('decrypted:other-2');
+    expect(result.data[0].otherUser.label).toBe('decrypted:label-1');
+    expect(result.data[1].otherUser.label).toBe('Plain Label');
 
-    // Verify deduplication in decryptBatch call
-    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledWith([
-      sharedEncrypted,
-      'enc:v1:unique-secret-1',
-      'enc:v1:unique-secret-2',
-    ]);
+    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledWith(
+      [sharedEncrypted, 'enc:v1:other-1', 'enc:v1:other-2'],
+      CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+    );
+    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledWith(
+      ['enc:v1:label-1'],
+      CRYPTO_AAD.LIKE_LABEL,
+    );
   });
 
-  it('should preserve Date, RegExp, and Buffer instances without attempting to inspect them', async () => {
-    const context = createMockExecutionContext();
+  it('should guard against cyclic object references and Date/Buffer instances', async () => {
     const now = new Date();
     const buffer = Buffer.from('test-buffer');
-    const regex = /^test$/;
-
-    const payload = {
+    const cyclic: Record<string, unknown> = {
       createdAt: now,
       raw: buffer,
-      pattern: regex,
-      secret: 'enc:v1:secret',
+      firstName: 'enc:v1:alice',
     };
-    const callHandler = createMockCallHandler(payload);
+    cyclic.self = cyclic;
 
-    const resultObservable = interceptor.intercept(context, callHandler);
-    const result = (await lastValueFrom(resultObservable)) as typeof payload;
+    const result = await interceptor.decryptPayload(cyclic, {
+      firstName: CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'self.self.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+    });
 
     expect(result.createdAt).toBe(now);
     expect(result.raw).toBe(buffer);
-    expect(result.pattern).toBe(regex);
-    expect(result.secret).toBe('decrypted:secret');
+    expect(result.firstName).toBe('decrypted:alice');
   });
 
-  it('should expose the DecryptResponse decorator helper', () => {
-    const decorator = DecryptResponse();
-    expect(decorator).toBeDefined();
-    expect(typeof decorator).toBe('function');
+  it('should expose DecryptResponse decorator with metadata', () => {
+    class TestClass {
+      @DecryptResponse({ firstName: CRYPTO_AAD.USER_PROFILE_FIRST_NAME })
+      testMethod() {}
+    }
+
+    const meta = Reflect.getMetadata(
+      DECRYPT_RESPONSE_FIELDS_KEY,
+      TestClass.prototype.testMethod,
+    ) as Record<string, string>;
+
+    expect(meta).toEqual({ firstName: CRYPTO_AAD.USER_PROFILE_FIRST_NAME });
   });
 });

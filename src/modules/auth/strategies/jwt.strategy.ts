@@ -12,6 +12,8 @@ interface JwtPayload {
   email?: string;
   jti?: string;
   familyId?: string;
+  iat?: number;
+  token_type?: string;
   [key: string]: unknown;
 }
 
@@ -32,6 +34,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
+      algorithms: ['HS256'],
       secretOrKey: configService.getOrThrow<string>('JWT_SECRET'),
       audience: configService.getOrThrow<string>('JWT_AUDIENCE'),
       issuer: configService.get<string>('JWT_ISSUER'),
@@ -48,11 +51,27 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
    * @throws {UnauthorizedException} When the user does not exist or has been soft-deleted.
    */
   async validate(payload: JwtPayload) {
-    // 1. Check Redis cache first (if enabled and operational)
-    const isCachedActive = await this.jwtAuthCacheService.isUserActive(
-      payload.sub,
-      payload.jti,
-    );
+    if (
+      typeof payload?.sub !== 'string' ||
+      payload.sub.length === 0 ||
+      typeof payload.token_type === 'string'
+    ) {
+      throw new UnauthorizedException('Invalid access token claims');
+    }
+
+    // 1 & 2. Check explicit revocation (JTI, familyId, revokedBefore) and active cache in parallel
+    const [isRevoked, isCachedActive] = await Promise.all([
+      this.jwtAuthCacheService.isTokenRevoked(payload.jti, {
+        familyId: payload.familyId,
+        userId: payload.sub,
+        iat: typeof payload.iat === 'number' ? payload.iat : undefined,
+      }),
+      this.jwtAuthCacheService.isUserActive(payload.sub, payload.jti),
+    ]);
+
+    if (isRevoked) {
+      throw new UnauthorizedException('Session has been revoked');
+    }
 
     if (isCachedActive) {
       return {
@@ -63,15 +82,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       };
     }
 
-    // 2. Cache miss: verify whether this specific token has been explicitly revoked
-    const isRevoked = await this.jwtAuthCacheService.isTokenRevoked(
-      payload.jti,
-    );
-    if (isRevoked) {
-      throw new UnauthorizedException('Session has been revoked');
-    }
-
-    // 3. Cache miss or cache disabled: query PostgreSQL via Prisma
+    // 3. Cache miss or cache disabled/unavailable: verify active user and session family in PostgreSQL
     const user = await this.prisma.user.findFirst({
       where: {
         id: payload.sub,
@@ -86,6 +97,25 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException(
         'User account is invalid or has been deactivated',
       );
+    }
+
+    if (
+      typeof payload.familyId === 'string' &&
+      typeof this.prisma.userSession?.findFirst === 'function'
+    ) {
+      const activeSession = await this.prisma.userSession.findFirst({
+        where: {
+          userId: payload.sub,
+          familyId: payload.familyId,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      });
+
+      if (!activeSession) {
+        throw new UnauthorizedException('Session has been revoked');
+      }
     }
 
     // 4. Populate Redis cache for subsequent requests within the configured TTL

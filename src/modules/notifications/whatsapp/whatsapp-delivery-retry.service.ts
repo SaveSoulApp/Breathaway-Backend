@@ -11,6 +11,7 @@ import { serializeError } from '@common/utils/error.utils';
 import { normalizeIdentityValue } from '@common/utils/identity.utils';
 import { maskPhoneNumber } from '@common/utils/phone.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -920,10 +921,16 @@ export class WhatsAppDeliveryRetryService extends BaseService {
   }> {
     const [recipientPhoneEncrypted, recipientPhoneHash, paramsEncrypted] =
       await Promise.all([
-        this.identityCryptoService.encryptText(to),
+        this.identityCryptoService.encryptText(
+          to,
+          CRYPTO_AAD.WHATSAPP_TRACKER_PHONE,
+        ),
         this.computePhoneHash(to),
         params !== undefined
-          ? this.identityCryptoService.encryptText(JSON.stringify(params))
+          ? this.identityCryptoService.encryptText(
+              JSON.stringify(params),
+              CRYPTO_AAD.WHATSAPP_TRACKER_PARAMS,
+            )
           : Promise.resolve(null),
       ]);
 
@@ -947,9 +954,15 @@ export class WhatsAppDeliveryRetryService extends BaseService {
   } | null> {
     try {
       const [phone, paramsJson] = await Promise.all([
-        this.identityCryptoService.decryptText(row.recipientPhoneEncrypted),
+        this.identityCryptoService.decryptText(
+          row.recipientPhoneEncrypted,
+          CRYPTO_AAD.WHATSAPP_TRACKER_PHONE,
+        ),
         row.paramsEncrypted
-          ? this.identityCryptoService.decryptText(row.paramsEncrypted)
+          ? this.identityCryptoService.decryptText(
+              row.paramsEncrypted,
+              CRYPTO_AAD.WHATSAPP_TRACKER_PARAMS,
+            )
           : Promise.resolve(null),
       ]);
 

@@ -4,6 +4,7 @@ import { AuthCredentialType, MatchStatus, Prisma } from '@prisma/client';
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -446,10 +447,16 @@ export class BlocksService extends BaseService {
 
     const [decryptedFirst, decryptedLast] = await Promise.all([
       rawFirst
-        ? this.identityCryptoService.decryptText(rawFirst)
+        ? this.identityCryptoService.decryptText(
+            rawFirst,
+            CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+          )
         : Promise.resolve(null),
       rawLast
-        ? this.identityCryptoService.decryptText(rawLast)
+        ? this.identityCryptoService.decryptText(
+            rawLast,
+            CRYPTO_AAD.USER_PROFILE_LAST_NAME,
+          )
         : Promise.resolve(null),
     ]);
 

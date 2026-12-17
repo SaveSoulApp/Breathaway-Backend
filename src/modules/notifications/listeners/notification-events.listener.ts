@@ -11,6 +11,7 @@ import {
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { CryptoUtils } from '@core/crypto/crypto.utils';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
@@ -107,6 +108,7 @@ export class NotificationEventsListener extends BaseService {
       }
       const decrypted = await this.identityCryptoService.decryptText(
         profile.firstName,
+        CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
       );
       return decrypted ?? '';
     } catch {
@@ -403,6 +405,7 @@ export class NotificationEventsListener extends BaseService {
       try {
         const decryptedName = await this.identityCryptoService.decryptText(
           targetIdentity.user.profile.firstName,
+          CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
         );
         if (decryptedName && decryptedName.trim().length > 0) {
           recipientFirstName = decryptedName.trim();
@@ -678,10 +681,16 @@ export class NotificationEventsListener extends BaseService {
       const [decryptedOne, decryptedTwo, targetOneIdentity, targetTwoIdentity] =
         await Promise.all([
           profileOne?.firstName
-            ? this.identityCryptoService.decryptText(profileOne.firstName)
+            ? this.identityCryptoService.decryptText(
+                profileOne.firstName,
+                CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+              )
             : Promise.resolve(null),
           profileTwo?.firstName
-            ? this.identityCryptoService.decryptText(profileTwo.firstName)
+            ? this.identityCryptoService.decryptText(
+                profileTwo.firstName,
+                CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+              )
             : Promise.resolve(null),
           match?.likeOne?.targetIdentity
             ? this.decryptAndFormatIdentity(match.likeOne.targetIdentity)

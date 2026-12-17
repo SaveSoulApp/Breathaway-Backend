@@ -5,8 +5,11 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { DsarExport, DsarExportStatus } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
+import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { RedisService } from '@infrastructure/redis';
 import { GcpStorageService } from '@infrastructure/storage/gcp-storage.service';
 import { PubSubEvent, PubSubTopic } from '@modules/pubsub/enums';
 import { PubSubPublisherService } from '@modules/pubsub/pubsub-publisher.service';
@@ -18,6 +21,8 @@ describe('DsarExportService', () => {
   let prisma: jest.Mocked<PrismaService>;
   let pubSubPublisher: jest.Mocked<PubSubPublisherService>;
   let storageService: jest.Mocked<GcpStorageService>;
+  let identityCryptoService: { encryptText: jest.Mock };
+  let redisService: { isConfigured: boolean; incrWithTtl: jest.Mock };
 
   const userId = '01JB0Z9G4K3V8W2N7Q1M9P6R5U';
   const exportId = '01JB0Z9G4K3V8W2N7Q1M9P6R5T';
@@ -79,12 +84,25 @@ describe('DsarExportService', () => {
       }),
     };
 
+    const mockIdentityCrypto = {
+      encryptText: jest.fn(
+        async (text: string) => `enc:v1:key:iv:tag:wrap:${text}`,
+      ),
+    };
+
+    const mockRedisService = {
+      isConfigured: true,
+      incrWithTtl: jest.fn().mockResolvedValue(1),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DsarExportService,
         { provide: PrismaService, useValue: mockPrisma },
         { provide: PubSubPublisherService, useValue: mockPubSub },
         { provide: GcpStorageService, useValue: mockStorage },
+        { provide: IdentityCryptoService, useValue: mockIdentityCrypto },
+        { provide: RedisService, useValue: mockRedisService },
         { provide: LoggerService, useValue: mockLoggerService },
         { provide: ConfigService, useValue: mockConfigService },
         { provide: EventEmitter2, useValue: { emit: jest.fn() } },
@@ -96,6 +114,8 @@ describe('DsarExportService', () => {
     prisma = module.get(PrismaService);
     pubSubPublisher = module.get(PubSubPublisherService);
     storageService = module.get(GcpStorageService);
+    identityCryptoService = module.get(IdentityCryptoService);
+    redisService = module.get(RedisService);
   });
 
   it('should be defined', () => {
@@ -186,15 +206,31 @@ describe('DsarExportService', () => {
       expect(result.id).toBe(exportId);
       expect(result.status).toBe(DsarExportStatus.PENDING);
       expect(result.passphrase).toBe('MyCustomPassphrase123!');
+      expect(identityCryptoService.encryptText).toHaveBeenCalledWith(
+        'MyCustomPassphrase123!',
+        CRYPTO_AAD.DSAR_PASSPHRASE,
+      );
       expect(pubSubPublisher.publish).toHaveBeenCalledWith(
         PubSubTopic.DSAR_EXPORT,
         PubSubEvent.DSAR_EXPORT_REQUESTED,
         expect.objectContaining({
           exportId,
           userId,
-          passphrase: 'MyCustomPassphrase123!',
+          encryptedPassphrase: 'enc:v1:key:iv:tag:wrap:MyCustomPassphrase123!',
         }),
         expect.objectContaining({ userId, exportId }),
+      );
+    });
+
+    it('should enforce daily cap of 3 forced exports per user via Redis', async () => {
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue(mockUser);
+      (prisma.dsarExport.findFirst as jest.Mock).mockResolvedValue(null);
+      redisService.incrWithTtl.mockResolvedValueOnce(4);
+
+      await expect(
+        service.requestExport(userId, { force: true }),
+      ).rejects.toThrow(
+        'Daily limit for forced data export regeneration exceeded. Please try again tomorrow.',
       );
     });
 

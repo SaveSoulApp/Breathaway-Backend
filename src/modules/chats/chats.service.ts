@@ -6,6 +6,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -370,9 +371,15 @@ export class ChatsService extends BaseService {
         profiles = await Promise.all(
           rawProfiles.map(async (p) => {
             const [decryptedFirst, decryptedLast] = await Promise.all([
-              this.identityCryptoService.decryptText(p.firstName),
+              this.identityCryptoService.decryptText(
+                p.firstName,
+                CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+              ),
               p.lastName
-                ? this.identityCryptoService.decryptText(p.lastName)
+                ? this.identityCryptoService.decryptText(
+                    p.lastName,
+                    CRYPTO_AAD.USER_PROFILE_LAST_NAME,
+                  )
                 : Promise.resolve(null),
             ]);
             return {

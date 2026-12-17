@@ -230,7 +230,8 @@ export class SessionsService extends BaseService {
       }
     });
 
-    // 3. Invalidate Redis active status for this specific refresh token JTI
+    // 3. Invalidate Redis active status for this specific refresh token JTI and session family
+    await this.jwtAuthCacheService.revokeFamily?.(session.familyId);
     if (session.jti) {
       await this.jwtAuthCacheService.revokeUser(userId, session.jti);
     }
@@ -281,6 +282,22 @@ export class SessionsService extends BaseService {
       ...(currentFamilyId && { familyId: { not: currentFamilyId } }),
     };
 
+    // Derive exempted deviceId from persisted current session when available rather than trusting request headers
+    let resolvedExemptDeviceId = currentDeviceId;
+    if (currentFamilyId) {
+      const currentSession = await this.prisma.userSession.findFirst({
+        where: { userId, familyId: currentFamilyId, revokedAt: null },
+        select: { deviceId: true },
+      });
+      resolvedExemptDeviceId = currentSession?.deviceId ?? undefined;
+    }
+
+    const sessionsToRevoke = await this.prisma.userSession.findMany({
+      where: whereClause,
+      select: { familyId: true },
+      distinct: ['familyId'],
+    });
+
     // 2. Revoke in PostgreSQL and deactivate other push devices in an atomic transaction
     const result = await this.prisma.$transaction(async (tx) => {
       const sessionResult = await tx.userSession.updateMany({
@@ -288,11 +305,11 @@ export class SessionsService extends BaseService {
         data: { revokedAt: now },
       });
 
-      if (currentDeviceId) {
+      if (resolvedExemptDeviceId) {
         await tx.device.updateMany({
           where: {
             userId,
-            deviceId: { not: currentDeviceId },
+            deviceId: { not: resolvedExemptDeviceId },
             isActive: true,
           },
           data: { isActive: false },
@@ -302,7 +319,15 @@ export class SessionsService extends BaseService {
       return sessionResult;
     });
 
-    // 3. Invalidate user's active session set in Redis so other devices are forced to revalidate against PostgreSQL
+    // 3. Invalidate revoked session families + user active set in Redis
+    await Promise.all(
+      (Array.isArray(sessionsToRevoke) ? sessionsToRevoke : []).map((s) =>
+        this.jwtAuthCacheService.revokeFamily?.(s.familyId),
+      ),
+    );
+    if (!currentFamilyId) {
+      await this.jwtAuthCacheService.revokeAllBefore?.(userId);
+    }
     await this.jwtAuthCacheService.revokeUser(userId);
 
     // 4. Emit security audit event

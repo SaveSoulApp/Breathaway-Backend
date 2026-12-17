@@ -22,8 +22,9 @@ import type { Request } from 'express';
 
 import { ApiStandardErrors, CurrentUserId } from '@common/decorators';
 import { JwtAuthGuard, RequireTimezoneGuard } from '@common/guards';
-import { SerializeExpose } from '@common/interceptors';
+import { DecryptResponse, SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { LoggerService } from '@core/logger';
 
 import {
@@ -47,6 +48,7 @@ import { LikesService } from './likes.service';
 @ApiTags('Likes')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+@DecryptResponse({ label: CRYPTO_AAD.LIKE_LABEL })
 @ApiStandardErrors()
 @Controller({
   path: 'likes',

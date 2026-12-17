@@ -112,17 +112,29 @@ export function generateDataKey(): Buffer {
 }
 
 /**
- * Encrypts a plaintext string using AES-256-GCM.
+ * Encrypts a plaintext string using AES-256-GCM with an explicit 16-byte auth tag
+ * and optional Additional Authenticated Data (AAD) context binding.
+ *
  * @param plaintext - The text to encrypt.
- * @param key - The 256-bit encryption key.
+ * @param key - The 256-bit (32-byte) encryption key.
+ * @param aad - Optional domain-separation AAD bound into the GCM authentication tag.
  * @returns An object containing the ciphertext, IV, and GCM authentication tag.
  */
 export function encryptAesGcm(
   plaintext: string,
   key: Buffer,
+  aad?: string | Buffer,
 ): { ciphertext: Buffer; iv: Buffer; tag: Buffer } {
+  if (key.length !== 32) {
+    throw new Error('AES-256-GCM encryption requires a 32-byte key');
+  }
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const cipher = createCipheriv('aes-256-gcm', key, iv, {
+    authTagLength: 16,
+  });
+  if (aad !== undefined) {
+    cipher.setAAD(Buffer.isBuffer(aad) ? aad : Buffer.from(aad, 'utf8'));
+  }
   const ciphertext = Buffer.concat([
     cipher.update(plaintext, 'utf8'),
     cipher.final(),
@@ -132,11 +144,14 @@ export function encryptAesGcm(
 }
 
 /**
- * Decrypts a ciphertext buffer using AES-256-GCM.
+ * Decrypts a ciphertext buffer using AES-256-GCM with strict parameter validation
+ * (32-byte key, 12-byte IV, 16-byte tag) and optional AAD verification.
+ *
  * @param ciphertext - The encrypted data.
- * @param iv - The Initialization Vector used during encryption.
- * @param tag - The GCM authentication tag.
- * @param key - The 256-bit decryption key.
+ * @param iv - The 12-byte Initialization Vector used during encryption.
+ * @param tag - The 16-byte GCM authentication tag.
+ * @param key - The 256-bit (32-byte) decryption key.
+ * @param aad - Optional domain-separation AAD that must match encryption.
  * @returns The decrypted plaintext string.
  */
 export function decryptAesGcm(
@@ -144,8 +159,23 @@ export function decryptAesGcm(
   iv: Buffer,
   tag: Buffer,
   key: Buffer,
+  aad?: string | Buffer,
 ): string {
-  const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  if (key.length !== 32) {
+    throw new Error('AES-256-GCM decryption requires a 32-byte key');
+  }
+  if (iv.length !== 12) {
+    throw new Error('AES-256-GCM decryption requires a 12-byte IV');
+  }
+  if (tag.length !== 16) {
+    throw new Error('AES-256-GCM decryption requires a 16-byte auth tag');
+  }
+  const decipher = createDecipheriv('aes-256-gcm', key, iv, {
+    authTagLength: 16,
+  });
+  if (aad !== undefined) {
+    decipher.setAAD(Buffer.isBuffer(aad) ? aad : Buffer.from(aad, 'utf8'));
+  }
   decipher.setAuthTag(tag);
   const plaintext = Buffer.concat([
     decipher.update(ciphertext),

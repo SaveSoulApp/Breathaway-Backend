@@ -12,6 +12,7 @@ import {
 import { ClsService } from 'nestjs-cls';
 
 import { DateUtil } from '@common/utils/date.utils';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -196,6 +197,7 @@ describe('LikesService', () => {
     prisma = module.get(PrismaService);
     creditsServiceMock = module.get(CreditsService);
     eventEmitterMock = module.get(EventEmitter2);
+    prisma.like.findUnique.mockResolvedValue({ id: 'prior-like-id' } as any);
     (prisma.$transaction as jest.Mock).mockImplementation(async (cb) => {
       return cb(prisma);
     });
@@ -699,6 +701,7 @@ describe('LikesService', () => {
       // Assert
       expect(identityCryptoServiceMock.encryptText).toHaveBeenCalledWith(
         'Angela',
+        CRYPTO_AAD.LIKE_LABEL,
       );
       expect(prisma.like.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -1221,6 +1224,7 @@ describe('LikesService', () => {
       // Assert
       expect(identityCryptoServiceMock.encryptText).toHaveBeenCalledWith(
         updateDto.label,
+        CRYPTO_AAD.LIKE_LABEL,
       );
       expect(prisma.like.update).toHaveBeenCalledWith({
         where: { id: likeId },
@@ -1283,6 +1287,15 @@ describe('LikesService', () => {
   });
 
   describe('block enforcement', () => {
+    it('should throw IdentityNotFoundException if targetIdentityId is supplied without a prior caller like', async () => {
+      prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
+      prisma.like.findUnique.mockResolvedValueOnce(null);
+
+      await expect(service.create(userId, dtoWithId)).rejects.toThrow(
+        IdentityNotFoundException,
+      );
+    });
+
     it('should throw LikeBlockedException in canCreate when an active block exists', async () => {
       prisma.identity.findUnique.mockResolvedValue(mockTargetIdentity);
       blocksServiceMock.isBlocked.mockResolvedValueOnce(true);

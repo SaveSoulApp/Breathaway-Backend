@@ -7,6 +7,7 @@ import { serializeError } from '@common/utils/error.utils';
 import { isE164Phone } from '@common/utils/identity.utils';
 import { buildMaskedIdentityHint } from '@common/utils/identity-hint.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { CryptoUtils } from '@core/crypto/crypto.utils';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
@@ -134,6 +135,21 @@ export class LikesService extends BaseService {
 
     if (targetIdentity.userId === userId) {
       throw new SelfLikeException();
+    }
+
+    if (dto.targetIdentityId) {
+      const priorLike = await this.prisma.like.findUnique({
+        where: {
+          senderUserId_targetIdentityId: {
+            senderUserId: userId,
+            targetIdentityId,
+          },
+        },
+        select: { id: true },
+      });
+      if (!priorLike) {
+        throw new IdentityNotFoundException();
+      }
     }
 
     if (
@@ -347,6 +363,31 @@ export class LikesService extends BaseService {
       throw new SelfLikeException();
     }
 
+    // Prevent arbitrary targetIdentityId probing/enumeration (H-10): direct ID submission
+    // is permitted only when the caller already owns a prior Like targeting that identity.
+    if (dto.targetIdentityId) {
+      const priorLike = await this.prisma.like.findUnique({
+        where: {
+          senderUserId_targetIdentityId: {
+            senderUserId: userId,
+            targetIdentityId,
+          },
+        },
+        select: { id: true },
+      });
+      if (!priorLike) {
+        this.logger.warn(
+          'Like creation failed: targetIdentityId has no prior caller like',
+          {
+            ...ctx,
+            step: 'identity_ownership_validation',
+            targetIdentityId,
+          },
+        );
+        throw new IdentityNotFoundException();
+      }
+    }
+
     if (
       targetIdentity.userId &&
       (await this.blocksService.isBlocked(userId, targetIdentity.userId))
@@ -485,7 +526,10 @@ export class LikesService extends BaseService {
         : null;
 
     const encryptedLabel = normalizedLabel
-      ? await this.identityCryptoService.encryptText(normalizedLabel)
+      ? await this.identityCryptoService.encryptText(
+          normalizedLabel,
+          CRYPTO_AAD.LIKE_LABEL,
+        )
       : null;
 
     try {
@@ -951,7 +995,10 @@ export class LikesService extends BaseService {
         : null;
 
     const encryptedLabel = normalizedLabel
-      ? await this.identityCryptoService.encryptText(normalizedLabel)
+      ? await this.identityCryptoService.encryptText(
+          normalizedLabel,
+          CRYPTO_AAD.LIKE_LABEL,
+        )
       : null;
 
     // Deliberately allow label updates on any non-deleted status (PENDING, MATCHED, VOIDED)

@@ -2,16 +2,22 @@ import { randomBytes } from 'crypto';
 
 import {
   ConflictException,
+  HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DsarExport, DsarExportStatus } from '@prisma/client';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
+import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { RedisService } from '@infrastructure/redis';
 import { GcpStorageService } from '@infrastructure/storage/gcp-storage.service';
 import { PubSubEvent, PubSubTopic } from '@modules/pubsub/enums';
 import { PubSubPublisherService } from '@modules/pubsub/pubsub-publisher.service';
@@ -30,12 +36,17 @@ export class DsarExportService extends BaseService {
   private readonly cooldownHours: number;
   private readonly signedUrlTtlMinutes: number;
 
+  private static readonly MAX_DAILY_FORCED_EXPORTS = 3;
+  private static readonly FORCE_DAILY_TTL_SECONDS = 86_400;
+
   constructor(
     logger: LoggerService,
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
     private readonly pubSubPublisher: PubSubPublisherService,
     private readonly storageService: GcpStorageService,
+    private readonly identityCryptoService: IdentityCryptoService,
+    @Optional() private readonly redisService?: RedisService,
   ) {
     super(logger);
     const configuredBucket = this.configService.get<string>(
@@ -153,10 +164,34 @@ export class DsarExportService extends BaseService {
       }
     }
 
+    // Enforce daily cap on forced exports to prevent ZIP encryption / GCS churn abuse
+    if (dto?.force && this.redisService?.isConfigured) {
+      const forcedCount = await this.redisService.incrWithTtl(
+        `dsar:force_daily:${userId}`,
+        DsarExportService.FORCE_DAILY_TTL_SECONDS,
+      );
+      if (forcedCount > DsarExportService.MAX_DAILY_FORCED_EXPORTS) {
+        this.logger.warn('Daily forced DSAR export cap exceeded', {
+          ...ctx,
+          forcedCount,
+          step: 'force_daily_cap_exceeded',
+        });
+        throw new HttpException(
+          'Daily limit for forced data export regeneration exceeded. Please try again tomorrow.',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    }
+
     // 3. Resolve or generate AES-256 encryption passphrase
     const passphrase =
       dto?.passphrase?.trim() ||
       randomBytes(12).toString('base64url').slice(0, 16);
+
+    const encryptedPassphrase = await this.identityCryptoService.encryptText(
+      passphrase,
+      CRYPTO_AAD.DSAR_PASSPHRASE,
+    );
 
     // 4. Create PENDING export record in database
     const exportRecord = await this.prisma.dsarExport.create({
@@ -167,7 +202,7 @@ export class DsarExportService extends BaseService {
       },
     });
 
-    // 5. Publish asynchronous job to Pub/Sub
+    // 5. Publish asynchronous job to Pub/Sub with envelope-encrypted passphrase
     try {
       await this.pubSubPublisher.publish(
         PubSubTopic.DSAR_EXPORT,
@@ -175,7 +210,7 @@ export class DsarExportService extends BaseService {
         {
           exportId: exportRecord.id,
           userId,
-          passphrase,
+          encryptedPassphrase,
         },
         { userId, exportId: exportRecord.id },
       );

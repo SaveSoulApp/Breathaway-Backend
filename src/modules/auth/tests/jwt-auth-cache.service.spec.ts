@@ -6,6 +6,8 @@ import { RedisService } from '@infrastructure/redis';
 import { UserDeletedEvent } from '@modules/profiles/events';
 
 import {
+  AUTH_REVOKED_BEFORE_PREFIX,
+  AUTH_REVOKED_FAMILY_PREFIX,
   AUTH_REVOKED_TOKEN_PREFIX,
   AUTH_USER_ACTIVE_PREFIX,
   DEFAULT_JWT_CACHE_TTL_SECONDS,
@@ -197,6 +199,39 @@ describe('JwtAuthCacheService', () => {
       );
     });
 
+    it('returns true when session familyId is blacklisted in Redis', async () => {
+      mockRedisService.get
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('1');
+
+      const result = await service.isTokenRevoked(jti, {
+        familyId: 'family-revoked',
+      });
+
+      expect(mockRedisService.get).toHaveBeenCalledWith(
+        `${AUTH_REVOKED_FAMILY_PREFIX}family-revoked`,
+      );
+      expect(result).toBe(true);
+    });
+
+    it('returns true when token iat is at or before user-wide revokedBefore timestamp', async () => {
+      mockRedisService.get
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('1700000100');
+
+      const result = await service.isTokenRevoked(jti, {
+        familyId: 'family-ok',
+        userId: 'user-1',
+        iat: 1700000100,
+      });
+
+      expect(mockRedisService.get).toHaveBeenCalledWith(
+        `${AUTH_REVOKED_BEFORE_PREFIX}user-1`,
+      );
+      expect(result).toBe(true);
+    });
+
     it('returns false and logs warning when Redis throws error', async () => {
       mockRedisService.sismember.mockRejectedValue(
         new Error('Connection reset'),
@@ -260,6 +295,39 @@ describe('JwtAuthCacheService', () => {
 
       expect(result).toBe(false);
       expect(mockRedisService.get).not.toHaveBeenCalled();
+    });
+
+    it('returns true when session familyId is blacklisted in Redis', async () => {
+      mockRedisService.get
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('1');
+
+      const result = await service.isTokenRevoked(jti, {
+        familyId: 'family-revoked',
+      });
+
+      expect(mockRedisService.get).toHaveBeenCalledWith(
+        `${AUTH_REVOKED_FAMILY_PREFIX}family-revoked`,
+      );
+      expect(result).toBe(true);
+    });
+
+    it('returns true when token iat is at or before user-wide revokedBefore timestamp', async () => {
+      mockRedisService.get
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('1700000100');
+
+      const result = await service.isTokenRevoked(jti, {
+        familyId: 'family-ok',
+        userId: 'user-1',
+        iat: 1700000100,
+      });
+
+      expect(mockRedisService.get).toHaveBeenCalledWith(
+        `${AUTH_REVOKED_BEFORE_PREFIX}user-1`,
+      );
+      expect(result).toBe(true);
     });
 
     it('returns false and logs warning when Redis throws error', async () => {

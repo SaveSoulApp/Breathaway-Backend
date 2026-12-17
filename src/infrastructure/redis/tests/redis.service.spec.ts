@@ -10,6 +10,7 @@ describe('RedisService', () => {
   let service: RedisService;
   let mockRedisClient: {
     get: jest.Mock;
+    getdel: jest.Mock;
     set: jest.Mock;
     del: jest.Mock;
     sadd: jest.Mock;
@@ -62,6 +63,7 @@ describe('RedisService', () => {
     beforeEach(async () => {
       const client = {
         get: jest.fn(),
+        getdel: jest.fn(),
         set: jest.fn(),
         del: jest.fn(),
         sadd: jest.fn(),
@@ -110,6 +112,14 @@ describe('RedisService', () => {
         'Redis GET failed',
         expect.objectContaining({ key: 'my-key' }),
       );
+    });
+
+    it('getdel atomically reads and deletes a key', async () => {
+      mockRedisClient!.getdel.mockResolvedValue('otp-user-1');
+      const result = await service.getdel('otp:hash');
+
+      expect(mockRedisClient!.getdel).toHaveBeenCalledWith('otp:hash');
+      expect(result).toBe('otp-user-1');
     });
 
     it('set handles positional arguments (key, val, "EX", ttl, "NX")', async () => {
