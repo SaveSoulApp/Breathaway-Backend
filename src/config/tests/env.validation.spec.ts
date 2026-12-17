@@ -523,7 +523,7 @@ describe('envValidationSchema', () => {
           ...baseValidEnv,
           NODE_ENV: 'production',
           GCP_PROJECT_ID: 'breathaway-prod',
-          JWT_SECRET: 'prod-jwt-secret-key-12345',
+          JWT_SECRET: 'prod-jwt-secret-key-1234567890ab',
           RAZORPAY_KEY_ID: 'rzp_live_test_123',
           RAZORPAY_KEY_SECRET: 'rzp_live_secret_456',
           RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',
@@ -537,17 +537,67 @@ describe('envValidationSchema', () => {
       expect(error).toBeUndefined();
       expect(value.NODE_ENV).toBe('production');
       expect(value.GCP_PROJECT_ID).toBe('breathaway-prod');
-      expect(value.JWT_SECRET).toBe('prod-jwt-secret-key-12345');
+      expect(value.JWT_SECRET).toBe('prod-jwt-secret-key-1234567890ab');
       expect(value.RAZORPAY_KEY_ID).toBe('rzp_live_test_123');
       expect(value.CASHFREE_APP_ID).toBe('cf_app_live_123');
       expect(value.REVENUECAT_WEBHOOK_SECRET).toBe('rc_whsec_live_789');
+    });
+
+    it('should fail when NODE_ENV is production and JWT_SECRET is shorter than 32 characters', () => {
+      const { error } = envValidationSchema.validate(
+        {
+          ...baseValidEnv,
+          NODE_ENV: 'production',
+          GCP_PROJECT_ID: 'breathaway-prod',
+          JWT_SECRET: 'short-secret',
+          RAZORPAY_KEY_ID: 'rzp_live_test_123',
+          RAZORPAY_KEY_SECRET: 'rzp_live_secret_456',
+          RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',
+          CASHFREE_APP_ID: 'cf_app_live_123',
+          CASHFREE_SECRET_KEY: 'cf_sec_live_456',
+          REVENUECAT_WEBHOOK_SECRET: 'rc_whsec_live_789',
+        },
+        envValidationOptions,
+      );
+
+      expect(error).toBeDefined();
+      expect(error?.message).toContain(
+        '"JWT_SECRET" length must be at least 32 characters long',
+      );
+    });
+
+    it('should validate GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS as comma-separated emails when provided', () => {
+      const { error: validError, value } = envValidationSchema.validate(
+        {
+          ...baseValidEnv,
+          GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS:
+            'pubsub-invoker@proj.iam.gserviceaccount.com, scheduler-invoker@proj.iam.gserviceaccount.com',
+        },
+        envValidationOptions,
+      );
+      expect(validError).toBeUndefined();
+      expect(value.GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS).toContain(
+        'pubsub-invoker@proj.iam.gserviceaccount.com',
+      );
+
+      const { error: invalidError } = envValidationSchema.validate(
+        {
+          ...baseValidEnv,
+          GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS: 'invalid-service-account',
+        },
+        envValidationOptions,
+      );
+      expect(invalidError).toBeDefined();
+      expect(invalidError?.message).toContain(
+        'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS',
+      );
     });
 
     it('should require rediss:// REDIS_URL and GCP_PROJECT_ID when NODE_ENV is production', () => {
       const prodCreds = {
         ...baseValidEnv,
         NODE_ENV: 'production',
-        JWT_SECRET: 'prod-jwt-secret-key-12345',
+        JWT_SECRET: 'prod-jwt-secret-key-1234567890ab',
         RAZORPAY_KEY_ID: 'rzp_live_test_123',
         RAZORPAY_KEY_SECRET: 'rzp_live_secret_456',
         RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',

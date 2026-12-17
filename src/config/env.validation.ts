@@ -80,7 +80,7 @@ export const envValidationSchema = Joi.object({
   CLIENT_IDS: Joi.string().optional(),
   JWT_SECRET: Joi.string().when('NODE_ENV', {
     is: 'production',
-    then: Joi.required(),
+    then: Joi.string().min(32).required(),
     otherwise: Joi.optional(),
   }),
   JWT_EXPIRES_IN: Joi.string().default('15m'),
@@ -218,7 +218,28 @@ export const envValidationSchema = Joi.object({
   GCP_BUCKET_NAME: Joi.string().default('breathaway-documents'),
   GCP_SECRET_CACHE_TTL_MS: Joi.number().integer().min(0).default(60000),
   GCP_OIDC_AUDIENCE: Joi.string().empty('').optional(),
-  GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS: Joi.string().empty('').optional(),
+  GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS: Joi.string()
+    .empty('')
+    .custom((value: string, helpers) => {
+      const entries = value
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      if (entries.length === 0) {
+        return helpers.error('any.invalid');
+      }
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      const invalidEntry = entries.find((entry) => !emailRegex.test(entry));
+      if (invalidEntry) {
+        return helpers.error('any.invalid');
+      }
+      return value;
+    }, 'comma-separated service account email validation')
+    .messages({
+      'any.invalid':
+        '"GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS" must be a comma-separated list of valid service account emails',
+    })
+    .optional(),
   GCP_ADMIN_OIDC_AUDIENCE: Joi.string().optional(),
   GCP_ADMIN_IAM_ROLES: Joi.string().optional(),
 

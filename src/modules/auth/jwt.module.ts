@@ -18,6 +18,7 @@ import { JwtModule } from '@nestjs/jwt';
       useFactory: (configService: ConfigService) => ({
         secret: configService.get<string>('JWT_SECRET'),
         signOptions: {
+          algorithm: 'HS256',
           expiresIn: configService.get('JWT_EXPIRES_IN', '15m'),
         },
       }),

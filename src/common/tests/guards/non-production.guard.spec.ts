@@ -118,6 +118,29 @@ describe('NonProductionGuard', () => {
     );
   });
 
+  it('should ignore spoofed leftmost X-Forwarded-For values when logging clientIp', () => {
+    mockConfigService.get.mockImplementation((key: string) => {
+      if (key === 'NODE_ENV') return 'production';
+      return undefined;
+    });
+
+    const context = createMockExecutionContext({
+      originalUrl: '/api/v1/admin/dev-login',
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '1.2.3.4, 198.51.100.1, 192.168.1.1',
+      },
+    });
+
+    expect(() => guard.canActivate(context)).toThrow(NotFoundException);
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      'Blocked attempt to access non-production endpoint in production environment',
+      expect.objectContaining({
+        clientIp: '198.51.100.1',
+      }),
+    );
+  });
+
   it('should throw NotFoundException when environment variable contains uppercase or surrounding whitespace', () => {
     // Arrange
     mockConfigService.get.mockImplementation((key: string) => {

@@ -31,6 +31,7 @@ fi
 export APP_NAME="${APP_NAME:-BreathAway}"
 export APP_URL="${APP_URL:-https://breathaway.app/app}"
 export DEPLOYMENT_ENV="${DEPLOYMENT_ENV:-gcp}"
+export TRUST_PROXY_HOPS="${TRUST_PROXY_HOPS:-1}"
 export LOG_LEVEL="${LOG_LEVEL:-info}"
 export SHOULD_LOG_RESPONSE="${SHOULD_LOG_RESPONSE:-false}"
 export IS_THROTTLING_ENABLED_VIA_REDIS="${IS_THROTTLING_ENABLED_VIA_REDIS:-true}"

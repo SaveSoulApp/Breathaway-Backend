@@ -96,12 +96,16 @@ export class DecryptionInterceptor implements NestInterceptor {
       return data;
     }
 
-    const entries = Object.entries(fieldAadMap).map(([path, aad]) => ({
-      segments: path
-        .split('.')
-        .filter((s) => s.length > 0 && !FORBIDDEN_PATH_KEYS.has(s)),
-      aad,
-    }));
+    const entries = Object.entries(fieldAadMap).map(([path, aad]) => {
+      const rawSegments = path.split('.');
+      const hasInvalidSegment = rawSegments.some(
+        (s) => s.length === 0 || FORBIDDEN_PATH_KEYS.has(s),
+      );
+      return {
+        segments: hasInvalidSegment ? [] : rawSegments,
+        aad,
+      };
+    });
 
     // Step 1: Collect unique encrypted values grouped by AAD context and cache matched paths per item
     const valuesByAad = new Map<string, Set<string>>();
@@ -114,29 +118,36 @@ export class DecryptionInterceptor implements NestInterceptor {
 
     for (const item of targets) {
       if (totalCollected >= MAX_BATCH_SIZE) break;
-      for (const { segments, aad } of entries) {
-        if (segments.length === 0) continue;
-        const val = this.getPathValue(item, segments, 0, visitedCollect);
-        if (
-          typeof val === 'string' &&
-          this.identityCryptoService.isEncryptedText(val)
-        ) {
-          let set = valuesByAad.get(aad);
-          if (!set) {
-            set = new Set<string>();
-            valuesByAad.set(aad, set);
+      if (matchesByItem.has(item)) continue;
+
+      visitedCollect.add(item);
+      try {
+        for (const { segments, aad } of entries) {
+          if (segments.length === 0) continue;
+          const val = this.getPathValue(item, segments, 0, visitedCollect);
+          if (
+            typeof val === 'string' &&
+            this.identityCryptoService.isEncryptedText(val)
+          ) {
+            let set = valuesByAad.get(aad);
+            if (!set) {
+              set = new Set<string>();
+              valuesByAad.set(aad, set);
+            }
+            if (!set.has(val) && totalCollected < MAX_BATCH_SIZE) {
+              set.add(val);
+              totalCollected++;
+            }
+            let itemMatches = matchesByItem.get(item);
+            if (!itemMatches) {
+              itemMatches = [];
+              matchesByItem.set(item, itemMatches);
+            }
+            itemMatches.push({ segments, aad, rawValue: val });
           }
-          if (!set.has(val) && totalCollected < MAX_BATCH_SIZE) {
-            set.add(val);
-            totalCollected++;
-          }
-          let itemMatches = matchesByItem.get(item);
-          if (!itemMatches) {
-            itemMatches = [];
-            matchesByItem.set(item, itemMatches);
-          }
-          itemMatches.push({ segments, aad, rawValue: val });
         }
+      } finally {
+        visitedCollect.delete(item);
       }
     }
 
@@ -199,6 +210,10 @@ export class DecryptionInterceptor implements NestInterceptor {
     }
 
     const key = segments[depth];
+    if (!Object.prototype.hasOwnProperty.call(current, key)) {
+      return undefined;
+    }
+
     const next = (current as Record<string, unknown>)[key];
     if (depth === segments.length - 1) {
       return next;
@@ -209,9 +224,11 @@ export class DecryptionInterceptor implements NestInterceptor {
     }
 
     visited.add(next);
-    const result = this.getPathValue(next, segments, depth + 1, visited);
-    visited.delete(next);
-    return result;
+    try {
+      return this.getPathValue(next, segments, depth + 1, visited);
+    } finally {
+      visited.delete(next);
+    }
   }
 
   private applyReplacements(
@@ -301,6 +318,12 @@ export class DecryptionInterceptor implements NestInterceptor {
     let cursor = target;
     for (let i = 0; i < segments.length - 1; i++) {
       const key = segments[i];
+      if (
+        FORBIDDEN_PATH_KEYS.has(key) ||
+        !Object.prototype.hasOwnProperty.call(cursor, key)
+      ) {
+        return;
+      }
       const next = cursor[key];
       if (!this.isPlainInspectableObject(next)) {
         return;

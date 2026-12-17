@@ -164,12 +164,87 @@ describe('DecryptionInterceptor', () => {
 
     const result = await interceptor.decryptPayload(cyclic, {
       firstName: CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'self.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
       'self.self.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
     });
 
     expect(result.createdAt).toBe(now);
     expect(result.raw).toBe(buffer);
     expect(result.firstName).toBe('decrypted:alice');
+    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledTimes(1);
+    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledWith(
+      ['enc:v1:alice'],
+      CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+    );
+  });
+
+  it('should not attempt decryption or throw errors for invalid, missing, primitive, or forbidden prototype paths', async () => {
+    const payload = {
+      firstName: 'enc:v1:alice',
+      count: 42,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      me: {
+        firstName: 'enc:v1:me-alice',
+      },
+    };
+
+    const result = await interceptor.decryptPayload(payload, {
+      '': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      '.': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'me..firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      nonExistent: CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'nonExistent.nested.field': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'count.nested': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'createdAt.nested': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      '__proto__.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'constructor.prototype.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'me.constructor.name': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      toString: CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+    });
+
+    expect(result).toEqual(payload);
+    expect(identityCryptoServiceMock.decryptBatch).not.toHaveBeenCalled();
+  });
+
+  it('should skip decryption when path depth exceeds MAX_TRAVERSAL_DEPTH or contains nested cycles', async () => {
+    let deep: Record<string, unknown> = {
+      secret: 'enc:v1:too-deep',
+    };
+    const deepPathSegments = ['secret'];
+    for (let i = 0; i < 18; i++) {
+      deep = { child: deep };
+      deepPathSegments.unshift('child');
+    }
+
+    const nodeA: Record<string, unknown> = { firstName: 'enc:v1:nested' };
+    const nodeB: Record<string, unknown> = { backToA: nodeA };
+    nodeA.b = nodeB;
+    deep.loop = nodeA;
+
+    const result = await interceptor.decryptPayload(deep, {
+      [deepPathSegments.join('.')]: CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+      'loop.b.backToA.firstName': CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+    });
+
+    expect(result).toBe(deep);
+    expect(identityCryptoServiceMock.decryptBatch).not.toHaveBeenCalled();
+  });
+
+  it('should handle duplicate object references in arrays and null decryption fallbacks cleanly', async () => {
+    identityCryptoServiceMock.decryptBatch.mockResolvedValueOnce([null]);
+    const shared = { firstName: 'enc:v1:tampered' };
+    const payload = [shared, shared];
+
+    const result = await interceptor.decryptPayload(payload, {
+      firstName: CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+    });
+
+    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledTimes(1);
+    expect(identityCryptoServiceMock.decryptBatch).toHaveBeenCalledWith(
+      ['enc:v1:tampered'],
+      CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
+    );
+    expect(result).toEqual([{ firstName: null }, { firstName: null }]);
   });
 
   it('should expose DecryptResponse decorator with metadata', () => {

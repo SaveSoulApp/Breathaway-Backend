@@ -133,13 +133,15 @@ CREATE POLICY "Participants can view their chat rooms"
 
 DROP POLICY IF EXISTS "Users can read messages in their chat rooms" ON public."Message";
 DROP POLICY IF EXISTS "Participants can view messages in their chat rooms" ON public."Message";
+-- PostgreSQL enforces security_barrier semantics on RLS policy predicates by default,
+-- preventing non-LEAKPROOF caller expressions from bypassing access checks.
+-- `public."Message"` uses hard deletion (no `deletedAt` column) and joins `ChatRoom(id)` PK via `(roomId)`.
 CREATE POLICY "Participants can view messages in their chat rooms"
   ON public."Message"
   FOR SELECT
   TO authenticated
   USING (
-    "deletedAt" IS NULL
-    AND EXISTS (
+    EXISTS (
       SELECT 1
       FROM public."ChatRoom" r
       WHERE r.id = "Message"."roomId"

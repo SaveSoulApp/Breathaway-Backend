@@ -137,19 +137,32 @@ export class GcpOidcAuthGuard implements CanActivate {
       const allowedServiceAccountsRaw = this.configService.get<string>(
         'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS',
       );
-      if (allowedServiceAccountsRaw) {
+      if (
+        allowedServiceAccountsRaw !== undefined &&
+        allowedServiceAccountsRaw !== ''
+      ) {
         const allowedServiceAccounts = allowedServiceAccountsRaw
           .split(',')
           .map((s) => s.trim().toLowerCase())
           .filter(Boolean);
-        if (
-          allowedServiceAccounts.length > 0 &&
-          !allowedServiceAccounts.includes(normalizedEmail)
-        ) {
+        if (allowedServiceAccounts.length === 0) {
+          throw new Error(
+            'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS is configured but contains no valid service account emails',
+          );
+        }
+        if (!allowedServiceAccounts.includes(normalizedEmail)) {
           throw new Error(
             `Service account ${payload.email} is not in GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS`,
           );
         }
+      } else if (this.configService.get<string>('NODE_ENV') === 'production') {
+        this.logger.warn(
+          'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS is not configured in production; falling back to project-wide service account check',
+          {
+            step: 'authenticate',
+            email: payload.email,
+          },
+        );
       }
 
       // Attach the payload to the request for downstream audit logging if needed
