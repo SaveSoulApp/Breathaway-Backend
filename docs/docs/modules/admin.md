@@ -51,7 +51,7 @@ sequenceDiagram
         Redis-->>Guard: Return authorized emails JSON
     else Redis Cache Miss / Degradation
         Guard->>GCPIAM: 2. POST /v1/projects/{projectId}:getIamPolicy (Singleflight)
-        GCPIAM-->>Guard: Return project IAM bindings (roles/owner, roles/editor)
+        GCPIAM-->>Guard: Return project IAM bindings (roles/owner, orgAdmin)
         Guard->>Redis: SETEX admin:iam:authorized_emails:{projectId} (300 ± 30s Jittered TTL)
         Guard->>Guard: Update in-memory fallback cache
     end
@@ -72,14 +72,14 @@ sequenceDiagram
 1. **Tier 1 (Authentication via Google JWKS)**:
    - Validates the token's cryptographic signature against Google's public JWKS certificates (`https://www.googleapis.com/oauth2/v3/certs`).
    - Ensures `iss` is `accounts.google.com` and `email_verified` is `true`.
-   - Accepts tokens targeted to either configured audiences (`GCP_ADMIN_OIDC_AUDIENCE` / `GCP_OIDC_AUDIENCE`) or Google Cloud SDK's canonical client ID (`32555940559.apps.googleusercontent.com`).
+   - Accepts tokens targeted strictly to configured `GCP_ADMIN_OIDC_AUDIENCE` (comma-separated Web OAuth Client IDs; fails closed if unset, ignores `REPLACE_WITH_*` placeholders, and rejects end-user OAuth client IDs). Does **not** fall back to `GCP_OIDC_AUDIENCE` or shared `gcloud` CLI client IDs (`32555940559.apps.googleusercontent.com`).
 2. **Tier 2 (Authorization via GCP IAM & Distributed Caching)**:
    - **Distributed Redis Cache**: Queries `admin:iam:authorized_emails:{projectId}` in Redis. If found, caller email is checked directly without hitting GCP APIs.
    - **Jittered Expiry (Stampede Prevention)**: When populating Redis, writes with a randomized jittered TTL ($300 \pm 30$ seconds, between 270s and 330s) to prevent concurrent Cloud Run instances from simultaneously expiring and stampeding the GCP Cloud Resource Manager IAM API quota.
    - **Singleflight Promise Deduplication**: If multiple concurrent requests hit the same instance on a cache miss, only one request fetches the IAM policy while all others await the same promise.
    - **Degraded In-Memory Fallback**: If Redis is unconfigured or experiences a transient outage, the guard falls back seamlessly to process-local in-memory caching.
    - On cache miss, queries the GCP Cloud Resource Manager API (`POST https://cloudresourcemanager.googleapis.com/v1/projects/{projectId}:getIamPolicy`).
-   - Verifies the user email has `roles/owner`, `roles/editor`, or roles defined in `GCP_ADMIN_IAM_ROLES`.
+   - Verifies the `user:<email>` principal has `roles/owner`, `roles/resourcemanager.organizationAdmin`, or roles defined in `GCP_ADMIN_IAM_ROLES` (`roles/editor` is excluded by default, and `serviceAccount:` principals are not authorized).
 
 ---
 
@@ -91,7 +91,7 @@ sequenceDiagram
 | **Token Issued By**        | BreathAway Backend (Custom JWT Access/Refresh)            | Google Accounts (`accounts.google.com` OIDC token)           |
 | **Token Lifetime**         | 15 minutes (Access) / 14 days (Refresh Token)             | 1 hour (Google standard OIDC token)                          |
 | **Client Ingress Headers** | `x-api-key`, `x-client-id`, `x-user-agent`, `x-device-id` | `@SkipClientIdentity()` applied (No client headers required) |
-| **Authorization Source**   | PostgreSQL database (`User`, `UserRole`)                  | GCP Project IAM Policy (`roles/owner`, `roles/editor`)       |
+| **Authorization Source**   | PostgreSQL database (`User`, `UserRole`)                  | GCP Project IAM Policy (`roles/owner`, `roles/resourcemanager.organizationAdmin`) |
 | **Revocation**             | Deleting session from DB / token rotation                 | Removing user from GCP Project IAM in GCP Console            |
 | **Audit Actor**            | Internal User ULID (`sub`)                                | Verified Google email (`adminEmail: "engineer@company.com"`) |
 | **Audit Log Target**       | Application database & standard access logs               | GCP Cloud Logging & BigQuery Log Sink                        |
@@ -123,18 +123,12 @@ Any service extending `BaseService` (`src/core/base/base.service.ts`) automatica
 
 ## 💻 Developer & Operator Runbook
 
-### Generating an Admin Token
+### Obtaining an Admin Token
 
-```bash
-# 1. Log in to Google Cloud with your authorized account
-gcloud auth login
-
-# 2. Print a 1-hour Google OIDC identity token
-export TOKEN=$(gcloud auth print-identity-token)
-```
+Mint a Google OIDC ID token whose `aud` claim matches the configured `GCP_ADMIN_OIDC_AUDIENCE` (via the admin portal Google Sign-In flow or an authorized OAuth client).
 
 > [!NOTE]
-> Do **not** use the `--audiences` flag with `gcloud auth print-identity-token` for human accounts. `--audiences` is restricted to service accounts. Omitting it generates a token targeted to the Google Cloud SDK client ID (`32555940559.apps.googleusercontent.com`), which `AdminOidcAuthGuard` natively accepts.
+> Default `gcloud auth print-identity-token` tokens (without `--audiences`) carry the shared Google Cloud SDK client ID (`32555940559.apps.googleusercontent.com`), which `AdminOidcAuthGuard` intentionally rejects.
 
 ### Using Swagger UI
 
@@ -166,7 +160,7 @@ When an administrator deletes an account (e.g. for trust & safety violations, fr
 
 - **Endpoint**: `DELETE /api/v1/admin/users/:userId`
 - **HTTP Status**: `204 No Content`
-- **Security Guard**: `AdminOidcAuthGuard` (Requires Google OIDC identity token with `roles/owner` or `roles/editor` in GCP project IAM)
+- **Security Guard**: `AdminOidcAuthGuard` (Requires Google OIDC identity token with `roles/owner` or `roles/resourcemanager.organizationAdmin` in GCP project IAM)
 - **Request Body**: `DeleteAccountRequestDto` (`{ reason: string }`)
 
 ### User-Initiated Deletion vs. Admin-Initiated Deletion

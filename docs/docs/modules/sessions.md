@@ -87,7 +87,7 @@ To provide users with meaningful context on where their account is being accesse
 - **Data Points**: City, administrative region/state, ISO 3166-1 alpha-2 country code, localized English country name (resolved via Node.js native `Intl.DisplayNames`), timezone, and a pre-formatted human-readable display string (e.g. `"Mumbai, India"`).
 - **Sub-Millisecond Distributed Caching**: IP geolocations are cached in Redis (`ip:geo:<ip>`) with a 30-day TTL. Subsequent requests for the same IP address execute in sub-millisecond time and consume zero external API quota.
 - **Deduplicated Parallel Resolution**: When a user holds multiple active sessions across the same IP address, distinct IP addresses are deduplicated and queried concurrently via `Promise.all`.
-- **Private & Reserved IP Bypass**: Localhost, loopback (`127.0.0.1`, `::1`), RFC 1918 private subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), and link-local ranges immediately evaluate to `null` without network calls.
+- **Private, CGNAT & Reserved IP Bypass**: Localhost, loopback (`127.0.0.1`, `::1`), RFC 1918 private subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), CGNAT (`100.64.0.0/10`), IPv6 link-local/ULA (`fe80::/10`, `fc00::/7`), and non-IP strings (rejected via `net.isIP()`) immediately evaluate to `null` without network calls. `IPINFO_TOKEN` is transmitted in the `Authorization: Bearer` header rather than query parameters.
 - **Fail-Safe Operation**: If the IPinfo service times out or is unreachable, or if an IP cannot be resolved, the `location` field gracefully defaults to `null` without failing the session query.
 
 ---
@@ -105,8 +105,8 @@ To prevent users from accidentally terminating their current session or to displ
 
 When a session is revoked:
 
-- **Targeted Revocation (`DELETE /api/v1/sessions/:id`)**: The session's `deviceId` is queried, and matching `Device` records are updated to `isActive: false`.
-- **All-Other-Sessions Revocation (`DELETE /api/v1/sessions`)**: All `Device` records with `deviceId !== currentDeviceId` are updated to `isActive: false`.
+- **Targeted Revocation (`DELETE /api/v1/sessions/:id`)**: The session's `deviceId` is queried, matching `Device` records are updated to `isActive: false`, and `JwtAuthCacheService.revokeFamily(session.familyId)` + `revokeUser(userId, session.jti)` immediately invalidate active access tokens in Redis.
+- **All-Other-Sessions Revocation (`DELETE /api/v1/sessions`)**: Instead of trusting the caller's `x-device-id` header directly, `SessionsService.revokeAllOtherSessions` resolves `resolvedExemptDeviceId` from the persisted `UserSession` matching `currentFamilyId`, deactivates all other `Device` records (`deviceId !== resolvedExemptDeviceId`), revokes every invalidated `familyId` in Redis via `revokeFamily()`, and records `revokeAllBefore(userId)` if `currentFamilyId` is absent.
 
 This guarantees that push notifications are immediately halted to logged-out devices even if the client app is closed.
 

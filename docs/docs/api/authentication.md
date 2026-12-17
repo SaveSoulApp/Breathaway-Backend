@@ -47,7 +47,7 @@ To prevent client impersonation and cross-platform key leakage, `API_KEYS` and `
 
 1. **Authoritative Platform Resolution**: The client's operational platform is resolved authoritatively from `x-client-id` (`keyPlatformMap.get(clientId)`).
 2. **Symmetrical Key-Platform Alignment**: The `x-api-key`'s registered platform is compared against the resolved `x-client-id` platform. If a mismatch is detected (e.g. an Android API key passed with a Web Client ID), the request is immediately rejected with HTTP `401 Unauthorized` (`API Key platform (android) does not match Client ID platform (web)`).
-3. **Whitelisted Platform Checking ($O(1)$)**: The resolved platform is validated against `REQUIRED_PLATFORMS` (configured in lowercase via JSON array or bracketed/comma-separated list, e.g. `["ios", "android", "web", "postman"]`). Pre-normalized into an internal `Set<string>` at startup for instant $O(1)$ verification without per-request memory allocation. **Production Kill-Switch**: When `NODE_ENV === 'production'` or `DEPLOYMENT_ENV === 'production'`, `Platform.POSTMAN` is automatically stripped and rejected even if present in `REQUIRED_PLATFORMS`.
+3. **Whitelisted Platform Checking ($O(1)$)**: The resolved platform is validated against `REQUIRED_PLATFORMS` (configured in lowercase via JSON array or bracketed/comma-separated list; production deploys set `["web"]`, while dev includes `["ios","android","web","postman"]`). Pre-normalized into an internal `Set<string>` at startup for instant $O(1)$ verification without per-request memory allocation. **Production Kill-Switch**: When `NODE_ENV === 'production'` or `DEPLOYMENT_ENV === 'production'`, `Platform.POSTMAN` is automatically stripped and rejected even if present in `REQUIRED_PLATFORMS`.
 4. **Configuration Collision Guardrail**: During startup parsing, if a key is accidentally duplicated across multiple platforms in Secret Manager, `ClientIdentityGuard` emits a structured warning to Cloud Logging with the masked key (`keyMasked: "d290..."`) and locks the key to its first-declared platform, preventing silent overwrites.
 
 ---
@@ -234,105 +234,31 @@ In a stateless deployment on Google Cloud Run with horizontal autoscaling, authe
 
 BreathAway resolves this by coupling Passport's cryptographic JWT signature verification with a high-performance in-memory cache managed by `JwtAuthCacheService`.
 
-#### The 4-Step `JwtStrategy` Verification Lifecycle
+#### The `JwtStrategy` Verification Lifecycle
 
-When a request decorated with `JwtAuthGuard` reaches the server, `JwtStrategy.validate(req, payload)` executes a strict 4-step verification sequence:
+When a request decorated with `JwtAuthGuard` reaches the server, `JwtStrategy` (`src/modules/auth/strategies/jwt.strategy.ts`) pins `algorithms: ['HS256']` (preventing `alg: none` or asymmetric confusion), validates `audience` and `issuer`, and `JwtStrategy.validate(payload)` executes:
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Client as Authenticated Client
-    participant Guard as JwtAuthGuard / JwtStrategy
-    participant Cache as JwtAuthCacheService
-    participant Redis as Redis Cache (user:active / auth:revoked)
-    participant PostgreSQL as Cloud SQL PostgreSQL
-
-    Client ->> Guard: HTTP Request + Bearer <token>
-    activate Guard
-    Note over Guard: Step 1: Cryptographic signature & audience verified
-    Guard ->> Cache: isUserActive(payload.sub, payload.jti)
-    activate Cache
-    Cache ->> Redis: SISMEMBER user:active:<userId> <jti>
-    activate Redis
-    Redis -->> Cache: Set membership result (1 or 0)
-    deactivate Redis
-    Cache -->> Guard: Cache Hit / Miss
-    deactivate Cache
-
-    alt Step 2: Warm Cache Hit (isUserActive == true)
-        Note over Guard: ✅ Sub-millisecond return (~1.16ms)<br/>Zero DB queries executed
-        Guard -->> Client: 200 OK (Request proceeds to controller)
-    else Cache Miss (isUserActive == false)
-        Guard ->> Cache: isTokenRevoked(payload.jti)
-        activate Cache
-        Cache ->> Redis: EXISTS auth:revoked:<jti>
-        activate Redis
-        Redis -->> Cache: 1 (Revoked) or 0 (Not Revoked)
-        deactivate Redis
-        Cache -->> Guard: Revocation status
-        deactivate Cache
-
-        alt Step 3: Token Explicitly Revoked (Signed Out Device)
-            Note over Guard: 🚨 Immediate Rejection: Zero DB queries executed
-            Guard -->> Client: 401 Unauthorized ("Session has been revoked")
-        else Step 4: Token Not Revoked (Cold Start / Cache Expiry)
-            Guard ->> PostgreSQL: Query User record (findUnique)
-            activate PostgreSQL
-            PostgreSQL -->> Guard: User record or null
-            deactivate PostgreSQL
-
-            alt User Inactive or Soft-Deleted
-                Guard -->> Client: 401 Unauthorized ("User inactive or deleted")
-            else User Active & Healthy
-                Guard ->> Cache: addToken(payload.sub, payload.jti)
-                activate Cache
-                Note over Cache, Redis: Atomic Pipeline: saddWithExpire (1 RTT)
-                Cache ->> Redis: SADD user:active:<userId> <jti> + EXPIRE 300s
-                activate Redis
-                Redis -->> Cache: OK
-                deactivate Redis
-                Cache -->> Guard: Cache populated
-                deactivate Cache
-                Guard -->> Client: 200 OK (Request proceeds to controller)
-            end
-        end
-    end
-    deactivate Guard
-```
-
-#### Multi-Device Set Storage (`user:active:<userId>`)
-
-Active tokens are stored in an in-memory **Redis Set**:
-
-- **Key Pattern**: `user:active:<userId>`
-- **Set Members**: Active access token `jti` strings (32-character nanoids).
-- **Multi-Device Support**: When a user logs in from their mobile device and subsequently signs in on their desktop laptop, each access token's `jti` is added to the same Redis Set via `SADD`. Because sets hold unique members, multiple devices remain warm simultaneously without overwriting or evicting one another.
-- **$O(1)$ Time Complexity**: Validating whether an access token belongs to an active user executes via `SISMEMBER user:active:<userId> <jti>` in $O(1)$ time, yielding an average execution latency of **1.16 ms**.
-
-#### Atomic Pipelining (`saddWithExpire`)
-
-Refreshing cache entries requires adding the member and extending the key TTL. Rather than issuing `SADD` and `EXPIRE` over two distinct network roundtrips, `RedisService.saddWithExpire` pipelines them into a single TCP packet:
-
-```typescript
-const pipeline = this.redisClient.pipeline();
-pipeline.sadd(key, member);
-pipeline.expire(key, ttlSeconds);
-await pipeline.exec();
-```
+1. **Strict Claim Guard**: Requires non-empty string `sub` and `familyId`, and **rejects any token carrying a `token_type` claim** (so refresh tokens with `token_type: 'refresh'` can never pass access-token validation even if audiences were misconfigured).
+2. **Parallel Revocation & Active Cache Check (`Promise.all`)**: Concurrently runs `isTokenRevoked(jti, { familyId, userId, iat })` and `isUserActive(userId, jti)` against Redis:
+   - `isTokenRevoked` checks `auth:revoked:<jti>`, `auth:revoked:family:<familyId>`, and `auth:revoked:user:<userId>` (user-wide `revokedBefore` cutoff timestamp compared with `iat < revokedBefore`) in a single `mget` call.
+   - If revoked, immediately throws `401 Unauthorized ("Session has been revoked")` with zero DB queries.
+   - If not revoked and `isUserActive` hits `user:active:<userId>`, returns immediately (~1.16 ms).
+3. **PostgreSQL Fallback (`user` + `userSession`)**: On cache miss or Redis outage, verifies both `prisma.user.findFirst({ id: payload.sub, deletedAt: null })` **and** an active `prisma.userSession.findFirst({ userId, familyId, revokedAt: null, expiresAt: { gt: new Date() } })`.
+4. **Warm Cache Population**: Calls `setUserActive(sub, jti)` (`SADD` + `EXPIRE`) for subsequent requests.
 
 #### Targeted Single-Device Signout vs. Global Logout Mechanics
 
 Session invalidation is differentiated between individual client devices and global emergency signouts:
 
 1. **Targeted Single-Device Signout (`POST /api/v1/auth/signout` with `refreshToken`)**:
-   - The route handler inspects the incoming access token via `@CurrentJti()`.
-   - `JwtAuthCacheService.removeToken(userId, accessJti)` executes `SREM user:active:<userId> <accessJti>`.
-   - `JwtAuthCacheService.revokeAccessToken(accessJti)` creates `auth:revoked:<accessJti> = 1` with a 15-minute TTL (`REVOKED_TOKEN_TTL_SECONDS = 900`).
-   - The signed-out device is immediately blocked from the API even if its access token has remaining validity, while sessions on the user's other devices remain active and cached.
+   - `AuthTokenService.revokeSession(userId, refreshToken)` **cryptographically verifies** the `refreshToken` signature, `${JWT_AUDIENCE}:refresh` audience, `issuer`, and `sub === userId` before revoking.
+   - Marks PostgreSQL `UserSession` rows sharing `familyId` as revoked (`revokedAt = now()`).
+   - Calls `JwtAuthCacheService.revokeFamily(familyId)` (`auth:revoked:family:<familyId> = 1`, TTL 900s) and `revokeUser(userId)` (`DEL user:active:<userId>`).
+   - Refresh rotation also pins the original `session.deviceId` so spoofed `x-device-id` headers on `/refresh` cannot hijack device lineage.
 2. **Global Logout (`POST /api/v1/auth/signout` without `refreshToken`)**:
-   - `JwtAuthCacheService.revokeUser(userId)` executes `DEL user:active:<userId>`, immediately invalidating all active sessions across every device.
+   - `AuthTokenService` invalidates **all** active `UserSession` rows for `userId`, calls `JwtAuthCacheService.revokeAllBefore(userId)` (recording `auth:revoked:user:<userId>` cutoff timestamp, TTL 900s), and executes `DEL user:active:<userId>`.
 3. **Account Deletion & Soft-Delete**:
-   - The asynchronous `USER_DELETED_EVENT` listener in `AuthService` triggers `JwtAuthCacheService.revokeUser(userId)`, purging all cached sessions from Redis instantly.
+   - The asynchronous `USER_DELETED_EVENT` listener triggers `JwtAuthCacheService.revokeUser(userId)`, purging cached sessions from Redis, while `FirebaseService.verifyIdToken(idToken, true)` checks Firebase token revocation (`checkRevoked = true`).
 
 #### Configuration Flags & Safe Fallback
 
@@ -368,12 +294,11 @@ In serverless Google Cloud Run deployments fronted by Google Cloud Load Balancin
 
 To enforce per-client rate isolation:
 
-1. **Express Reverse Proxy Trust**: Configured via `app.set('trust proxy', true)` in `src/config/security.config.ts#L78`. This enables Express to accurately detect HTTPS protocol state (`req.secure`) and preserve header forwarding across Cloud Run and intermediate CDN/WAF layers (Cloudflare, Vercel, GCLB).
-2. **Deterministic IP Resolution (`extractClientIp`)**: Defined in `src/common/utils/request.utils.ts#L105-L155` and wired into `ThrottlerModule.forRootAsync` via `getTracker`:
-   - Prioritizes authoritative edge headers (`CF-Connecting-IP`, `X-Real-IP`).
-   - Filters out internal Google Front End (GFE) link-local (`169.254.x.x`) and RFC 1918 private proxy hops from `X-Forwarded-For`.
-   - Resolves the genuine originating client IP without succumbing to the single-hop proxy collapse flaw of `trust proxy: 1`.
-   - See [Reverse Proxy Trust & Client IP Architecture](/architecture/reverse-proxy-ip-resolution) for the comprehensive multi-hop topology analysis.
+1. **Bounded Reverse Proxy Trust**: Configured via `TRUST_PROXY_HOPS` (default `1` for Cloud Run GFE; `2` behind External HTTPS ALB) in `src/config/security.config.ts`. Never uses unbounded `trust proxy: true`.
+2. **Deterministic IP Resolution (`extractClientIp`)**: Defined in `src/common/utils/request.utils.ts` and wired into `ThrottlerModule.forRootAsync` via `getTracker`:
+   - Ignores spoofable `CF-Connecting-IP` and `X-Real-IP` headers on Cloud Run ingress.
+   - Validates IP syntax via Node's `net.isIP()` in `cleanIp()` and walks `X-Forwarded-For` **from right to left** to select the rightmost non-internal public IP appended by GCP infrastructure, skipping link-local (`169.254.x.x`), CGNAT (`100.64.0.0/10`), and RFC 1918 private proxy hops.
+   - See [Reverse Proxy Trust & Client IP Architecture](/architecture/reverse-proxy-ip-resolution) for details.
 
 #### Multi-Tier Throttling Profiles
 
@@ -395,7 +320,7 @@ Rather than a single coarse window, BreathAway configures three concurrent time 
 
 Infrastructure endpoints, health checks, cron triggers, Pub/Sub push workers, and server-to-server webhook ingests must never be throttled by user IP buckets. In `@nestjs/throttler` v5+, `@SkipThrottle()` defaults only to skipping `'default'`; to prevent multi-tier throttlers (`short`, `medium`, `long`) from intercepting server operations, BreathAway provides `@SkipAllThrottles()` (`src/common/decorators/skip-all-throttles.decorator.ts`):
 
-- `GET /health`, `GET /ready` (`HealthController`)
+- `GET /health` (`HealthController`; note `/ready` applies a dedicated `@Throttle` rather than `@SkipAllThrottles()`)
 - `POST /api/v1/internal/jobs/*` (`MaintenanceController`)
 - `POST /api/v1/pubsub` (`PubSubIngestionController`)
 - `POST /api/v1/webhooks/*` (`WebhooksController`)
@@ -479,7 +404,7 @@ These routes apply `@SkipClientIdentity()` (since requests originate from Google
 
 ### 🛡️ Defense Against "Confused Deputy" Attacks
 
-In Google Cloud, any GCP user can request an OIDC ID token targeting any public URL as the audience claim (`aud`). To prevent an external attacker in another GCP project from invoking our endpoints with a token signed for our URL, `GcpOidcAuthGuard` performs strict 5-point validation:
+In Google Cloud, any GCP user can request an OIDC ID token targeting any public URL as the audience claim (`aud`). To prevent an external attacker in another GCP project—or an unauthorized service account within the same project—from invoking internal endpoints, `GcpOidcAuthGuard` performs strict validation:
 
 ```mermaid
 flowchart TD
@@ -487,20 +412,20 @@ flowchart TD
     Step1 -- "Invalid" --> Reject["401 Unauthorized"]
     Step1 -- "Valid" --> Step2{"2. iss == accounts.google.com?"}
     Step2 -- "No" --> Reject
-    Step2 -- "Yes" --> Step3{"3. aud == GCP_OIDC_AUDIENCE?"}
+    Step2 -- "Yes" --> Step3{"3. aud in GCP_OIDC_AUDIENCE?"}
     Step3 -- "No" --> Reject
     Step3 -- "Yes" --> Step4{"4. email_verified == true?"}
     Step4 -- "No" --> Reject
-    Step4 -- "Yes" --> Step5{"5. Confused Deputy Defense:<br/>email ends with @GCP_PROJECT_ID.iam.gserviceaccount.com?"}
+    Step4 -- "Yes" --> Step5{"5. email ends with @GCP_PROJECT_ID.iam.gserviceaccount.com<br/>& in GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS (if set)?"}
     Step5 -- "No" --> Reject
     Step5 -- "Yes" --> Allow["Approve Request<br/>Attach oidcPayload"]
 ```
 
 1. **Cryptographic Signature**: Verified dynamically against Google's public JWKS certificates (`https://www.googleapis.com/oauth2/v3/certs`).
 2. **Issuer Claim (`iss`)**: Must strictly match `https://accounts.google.com` or `accounts.google.com`.
-3. **Audience Claim (`aud`)**: Must strictly match `GCP_OIDC_AUDIENCE` to prevent cross-service token reuse.
+3. **Audience Claim (`aud`)**: Must strictly match `GCP_OIDC_AUDIENCE` (single URL or comma-separated service URLs; fails closed if unset) to prevent cross-service token reuse.
 4. **Verified Email**: Ensures `email_verified: true` and `email` is present.
-5. **Caller Origin**: Ensures `email` ends with `@${GCP_PROJECT_ID}.iam.gserviceaccount.com`, immediately blocking tokens created in foreign GCP projects.
+5. **Caller Origin & Service Account Allowlist**: Ensures `email` ends with `@${GCP_PROJECT_ID}.iam.gserviceaccount.com` (requiring `GCP_PROJECT_ID`, which is mandatory in production) and, when `GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS` is configured (defaulting in `common.base.sh` to `pubsub-invoker@...` and `scheduler-invoker@...`), verifies exact membership in the allowlist.
 
 ---
 
@@ -556,7 +481,7 @@ This replaces legacy HTTP Basic Auth and shared static passwords with **Zero-Tru
 | **Token Type & Issuer**       | BreathAway Custom JWTs (HMAC/RSA issued by Backend)       | Google OIDC ID Token issued by `accounts.google.com`             |
 | **Token Lifetime**            | 15 minutes (Access) / 14 days (Refresh Token Family)      | 1 hour (Google standard OIDC lifetime, no refresh flow)          |
 | **Client Headers Required**   | `x-api-key`, `x-client-id`, `x-user-agent`, `x-device-id` | `@SkipClientIdentity()` applied (No client app headers required) |
-| **Authorization Source**      | PostgreSQL database tables (`User`, `UserRole`, status)   | Live GCP Project IAM Policy (`roles/owner`, `roles/editor`)      |
+| **Authorization Source**      | PostgreSQL database tables (`User`, `UserRole`, status)   | Live GCP Project IAM Policy (`roles/owner`, `roles/resourcemanager.organizationAdmin`) |
 | **Revocation Mechanism**      | Database session deletion / token blacklist               | Removing developer from GCP Project IAM in Google Cloud Console  |
 | **Audit Logging Actor**       | Internal User ULID (`sub: "01KY9DY8M1GARM..."`)           | Verified Google email (`adminEmail: "engineer@company.com"`)     |
 | **Audit Sink Destination**    | Application database & standard access logs               | GCP Cloud Logging & BigQuery Sink (`jsonPayload.adminEmail`)     |
@@ -573,15 +498,15 @@ When a request reaches a route protected by `AdminOidcAuthGuard`:
    - The token signature is verified against Google's public JWKS certificates (`https://www.googleapis.com/oauth2/v3/certs`) via `google-auth-library`.
    - Google certificates are automatically cached in-memory, requiring 0ms network latency on subsequent requests.
    - Verifies `iss` is `accounts.google.com` or `https://accounts.google.com`.
-   - Verifies `aud` matches either configured audiences (`GCP_ADMIN_OIDC_AUDIENCE` / `GCP_OIDC_AUDIENCE`) or Google Cloud SDK's canonical client ID (`32555940559.apps.googleusercontent.com`).
+   - Verifies `aud` strictly matches configured `GCP_ADMIN_OIDC_AUDIENCE` (comma-separated allowed Web OAuth Client IDs; fails closed if unset, ignores unreplaced `REPLACE_WITH_*` placeholders, and rejects end-user OAuth client IDs such as `GOOGLE_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_ID`, and `FIREBASE_WEB_CLIENT_ID`). Does **not** fall back to `GCP_OIDC_AUDIENCE` or shared `gcloud` CLI client IDs.
    - Verifies `email_verified: true` and extracts `payload.email`.
 3. **Dynamic GCP IAM Authorization**:
    - **Step 3A (Distributed Redis Cache)**: Checks `admin:iam:authorized_emails:{projectId}` in Redis. If present, authorizes caller immediately without external network roundtrips.
    - **Step 3B (GCP Cloud Resource Manager Query on Miss)**: When the cache expires, queries the GCP Resource Manager API (`POST https://cloudresourcemanager.googleapis.com/v1/projects/{projectId}:getIamPolicy`) using Application Default Credentials (ADC) locally or Cloud Run service account in cloud environments.
    - **Step 3C (Singleflight & Jittered Cache Population)**: In-flight requests on the same instance are deduplicated via a singleflight promise. Discovered emails are written to Redis with a jittered TTL ($300 \pm 30$ seconds, 270–330s) to prevent cross-instance cache stampedes upon expiry.
    - **Step 3D (Degraded Fallback)**: If Redis is unconfigured or unavailable, automatically falls back to process-local in-memory caching.
-   - Extracts all members bound to `roles/owner`, `roles/editor`, `roles/resourcemanager.organizationAdmin`, or roles specified in `GCP_ADMIN_IAM_ROLES`.
-   - If `user:<email>` or `serviceAccount:<email>` is found in the IAM policy bindings, updates the cache and grants access.
+   - Extracts `user:<email>` principals bound to `roles/owner`, `roles/resourcemanager.organizationAdmin`, or roles specified in `GCP_ADMIN_IAM_ROLES` (`roles/editor` is **not** included by default, and `serviceAccount:` principals are excluded).
+   - If the verified `user:<email>` is found in the IAM policy bindings, updates the cache and grants access.
    - If not found, logs a warning and throws `403 Forbidden: Caller does not have administrative permissions in GCP`.
 4. **Context Propagation & Structured Audit Logging**:
    - Injects `adminEmail`, `adminSub`, and `adminEmailHash` (SHA-256) into Continuation-Local Storage (CLS) via `ClsService`.
@@ -620,7 +545,7 @@ sequenceDiagram
         Redis-->>Guard: Return authorized emails JSON
     else Redis Cache Miss / Degradation
         Guard->>GCPIAM: 2. POST /v1/projects/{projectId}:getIamPolicy (Singleflight)
-        GCPIAM-->>Guard: Return project IAM bindings (roles/owner, roles/editor)
+        GCPIAM-->>Guard: Return project IAM bindings (roles/owner, orgAdmin)
         Guard->>Redis: SETEX admin:iam:authorized_emails:{projectId} (300 ± 30s Jittered TTL)
         Guard->>Guard: Update in-memory fallback cache
     end
@@ -642,23 +567,17 @@ sequenceDiagram
 
 #### 1. Prerequisites
 
-- The engineer's Google account (`user@gmail.com` or `user@mycompany.com`) must be added to the GCP project (`breathaway-development` / `breathaway-prod`) with the **Editor** or **Owner** role.
-- Google Cloud CLI (`gcloud`) installed locally.
+- The engineer's Google account (`user@gmail.com` or `user@mycompany.com`) must be added to the GCP project (`breathaway-development` / `breathaway`) with `roles/owner` or `roles/resourcemanager.organizationAdmin` (or a role explicitly listed in `GCP_ADMIN_IAM_ROLES`).
+- An OIDC ID token targeted at the configured `GCP_ADMIN_OIDC_AUDIENCE` Web OAuth Client ID (e.g. via the admin portal Google Sign-In flow or a dedicated OAuth client credential).
 
 #### 2. Generating the Token
 
-Run the following in your terminal:
+Obtain an ID token whose `aud` claim matches `GCP_ADMIN_OIDC_AUDIENCE` (note: default `gcloud auth print-identity-token` without `--audiences` mints tokens for the shared gcloud CLI client ID, which `AdminOidcAuthGuard` intentionally rejects):
 
 ```bash
-# 1. Log in with your authorized Google account
-gcloud auth login
-
-# 2. Mint the short-lived 1-hour Google OIDC identity token
-export TOKEN=$(gcloud auth print-identity-token)
+# Example using a Web/Service OAuth flow or explicit audience configuration:
+export TOKEN="<google-oidc-id-token-for-GCP_ADMIN_OIDC_AUDIENCE>"
 ```
-
-> [!NOTE]
-> **Why no `--audiences` flag?**: The `--audiences` flag in `gcloud auth print-identity-token` is only permitted for Service Accounts. For human developer accounts, omitting `--audiences` produces a token targeted at the Google Cloud SDK client ID (`32555940559.apps.googleusercontent.com`), which `AdminOidcAuthGuard` natively accepts.
 
 #### 3. Using in Swagger UI
 
