@@ -13,6 +13,7 @@ import {
 } from './gcp-logger.config';
 import { LogEvent } from './log-event.constants';
 import { ContextualLogger } from './logger.interface';
+import { PINO_REDACT_PATHS } from './logger-redact.constants';
 
 /**
  * Provides a standardized, highly performant logging interface wrapping Pino.
@@ -74,6 +75,10 @@ export class LoggerService implements NestLoggerService, OnApplicationShutdown {
     } else {
       this.baseLogger = pino.default({
         level: logLevel,
+        redact: {
+          paths: PINO_REDACT_PATHS,
+          censor: '[Redacted]',
+        },
         transport,
         timestamp: pino.stdTimeFunctions.isoTime,
         formatters: {

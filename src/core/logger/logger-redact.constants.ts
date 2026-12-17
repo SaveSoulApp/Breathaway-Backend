@@ -45,6 +45,38 @@ export const PINO_REDACT_PATHS: string[] = [
   '*.apiSecret',
   '*.secret',
   '*.privateKey',
+  '*.*.password',
+  '*.*.token',
+  '*.*.accessToken',
+  '*.*.refreshToken',
+  '*.*.idToken',
+  '*.*.apiKey',
+  '*.*.secret',
+  '*.*.privateKey',
+
+  // Snake-case auth & credential fields
+  'access_token',
+  'refresh_token',
+  'id_token',
+  'api_key',
+  'api_secret',
+  '*.access_token',
+  '*.refresh_token',
+  '*.id_token',
+  '*.api_key',
+  '*.api_secret',
+  '*.*.access_token',
+  '*.*.refresh_token',
+  '*.*.id_token',
+  '*.*.api_key',
+
+  // DSAR & key-encryption secrets
+  'passphrase',
+  'encryptedPassphrase',
+  '*.passphrase',
+  '*.encryptedPassphrase',
+  '*.*.passphrase',
+  '*.*.encryptedPassphrase',
 
   // Payment & financial — top-level
   'cardNumber',
@@ -77,4 +109,7 @@ export const PINO_REDACT_PATHS: string[] = [
   '*.otp',
   '*.pin',
   '*.ssn',
+  '*.*.otp',
+  '*.*.pin',
+  '*.*.ssn',
 ];

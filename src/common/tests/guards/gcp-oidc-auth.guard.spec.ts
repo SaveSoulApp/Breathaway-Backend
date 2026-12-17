@@ -401,5 +401,35 @@ describe(GcpOidcAuthGuard.name, () => {
       });
       expect(req.oidcPayload).toEqual(mockPayload);
     });
+
+    it('should reject service accounts outside GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS allowlist', async () => {
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'GCP_OIDC_AUDIENCE') return mockAudience;
+        if (key === 'GCP_PROJECT_ID') return mockProjectId;
+        if (key === 'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS') {
+          return 'pubsub-invoker@breathaway-development.iam.gserviceaccount.com';
+        }
+        return undefined;
+      });
+
+      const mockPayload: Partial<TokenPayload> = {
+        iss: 'accounts.google.com',
+        aud: mockAudience,
+        email:
+          'scheduler-invoker@breathaway-development.iam.gserviceaccount.com',
+        email_verified: true,
+      };
+      spyOnVerifyIdToken().mockResolvedValue({
+        getPayload: jest.fn().mockReturnValue(mockPayload),
+      } as unknown as LoginTicket);
+
+      const context = createMockExecutionContext({
+        headers: { authorization: 'Bearer valid-oidc-jwt' },
+      });
+
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
   });
 });

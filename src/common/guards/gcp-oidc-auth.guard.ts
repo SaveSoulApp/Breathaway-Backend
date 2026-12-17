@@ -125,12 +125,31 @@ export class GcpOidcAuthGuard implements CanActivate {
         );
       }
 
+      const normalizedEmail = payload.email.toLowerCase();
       const expectedDomain =
         `@${expectedProjectId}.iam.gserviceaccount.com`.toLowerCase();
-      if (!payload.email.toLowerCase().endsWith(expectedDomain)) {
+      if (!normalizedEmail.endsWith(expectedDomain)) {
         throw new Error(
           `Confused deputy rejected: service account ${payload.email} does not belong to project ${expectedProjectId}`,
         );
+      }
+
+      const allowedServiceAccountsRaw = this.configService.get<string>(
+        'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS',
+      );
+      if (allowedServiceAccountsRaw) {
+        const allowedServiceAccounts = allowedServiceAccountsRaw
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean);
+        if (
+          allowedServiceAccounts.length > 0 &&
+          !allowedServiceAccounts.includes(normalizedEmail)
+        ) {
+          throw new Error(
+            `Service account ${payload.email} is not in GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS`,
+          );
+        }
       }
 
       // Attach the payload to the request for downstream audit logging if needed

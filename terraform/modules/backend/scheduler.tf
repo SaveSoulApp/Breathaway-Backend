@@ -32,39 +32,36 @@ resource "google_service_account" "maintenance_runner" {
   project      = var.project_id
 }
 
-# 4. IAM: Grant maintenance-runner rights to add new versions strictly to the Instagram secret
-resource "google_secret_manager_secret_iam_member" "maintenance_runner_instagram_adder" {
-  project   = var.project_id
-  secret_id = local.secret_names.instagram_access_token
-  role      = "roles/secretmanager.secretVersionAdder"
-  member    = "serviceAccount:${google_service_account.maintenance_runner.email}"
-}
+# 4. IAM: Grant maintenance-runner Secret Accessor strictly on required secrets (least privilege, no secretVersionAdder)
+resource "google_secret_manager_secret_iam_member" "maintenance_runner_secrets_accessor" {
+  for_each = toset(local.backend_common_secrets)
 
-# 5. IAM: Grant maintenance-runner rights to read the Instagram secret
-resource "google_secret_manager_secret_iam_member" "maintenance_runner_instagram_accessor" {
   project   = var.project_id
-  secret_id = local.secret_names.instagram_access_token
+  secret_id = each.value
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.maintenance_runner.email}"
 }
 
-# 6. IAM: Grant maintenance-runner Secret Accessor at project level to mount application secrets at boot
-resource "google_project_iam_member" "maintenance_runner_secrets_accessor" {
-  project = var.project_id
-  role    = "roles/secretmanager.secretAccessor"
-  member  = "serviceAccount:${google_service_account.maintenance_runner.email}"
-}
-
-# 7. IAM: Grant maintenance-runner Cloud SQL Client to allow connecting to Cloud SQL for maintenance jobs
+# 5. IAM: Grant maintenance-runner Cloud SQL Client to allow connecting to Cloud SQL for maintenance jobs
 resource "google_project_iam_member" "maintenance_runner_cloudsql" {
   project = var.project_id
   role    = "roles/cloudsql.client"
   member  = "serviceAccount:${google_service_account.maintenance_runner.email}"
 }
 
-# 8. IAM: Grant maintenance-runner Pub/Sub Publisher to publish domain events, notifications, and audit logs
-resource "google_project_iam_member" "maintenance_runner_pubsub_publisher" {
+# 6. IAM: Grant maintenance-runner Pub/Sub Publisher strictly on application topics and audit logs topic
+resource "google_pubsub_topic_iam_member" "maintenance_runner_app_topics_publisher" {
+  for_each = local.pubsub_push_subscriptions
+
   project = var.project_id
+  topic   = google_pubsub_topic.app_topics[each.key].name
+  role    = "roles/pubsub.publisher"
+  member  = "serviceAccount:${google_service_account.maintenance_runner.email}"
+}
+
+resource "google_pubsub_topic_iam_member" "maintenance_runner_audit_topic_publisher" {
+  project = var.project_id
+  topic   = google_pubsub_topic.audit_logs_topic.name
   role    = "roles/pubsub.publisher"
   member  = "serviceAccount:${google_service_account.maintenance_runner.email}"
 }

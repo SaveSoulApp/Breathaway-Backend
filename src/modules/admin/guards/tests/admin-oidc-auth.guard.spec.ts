@@ -148,14 +148,14 @@ describe('AdminOidcAuthGuard', () => {
       );
     });
 
-    it('should merge GCP_ADMIN_OIDC_AUDIENCE, GCP_OIDC_AUDIENCE, and gcloud CLI client ID', async () => {
+    it('should accept only GCP_ADMIN_OIDC_AUDIENCE and reject GCP_OIDC_AUDIENCE or gcloud CLI client ID', async () => {
       // Arrange
       configService.get.mockImplementation((key: string) => {
         if (key === 'GCP_ADMIN_OIDC_AUDIENCE') {
           return 'web-client-id.apps.googleusercontent.com, https://api.breathaway.com';
         }
         if (key === 'GCP_OIDC_AUDIENCE') {
-          return 'https://api.breathaway.com, https://maint.breathaway.com';
+          return 'https://maint.breathaway.com';
         }
         if (key === 'GCP_PROJECT_ID') return 'test-gcp-project';
         return undefined;
@@ -170,6 +170,7 @@ describe('AdminOidcAuthGuard', () => {
               email: defaultUserEmail,
               email_verified: true,
               sub: defaultUserSub,
+              aud: 'web-client-id.apps.googleusercontent.com',
             }) as any,
         } as any);
 
@@ -199,8 +200,6 @@ describe('AdminOidcAuthGuard', () => {
         audience: [
           'web-client-id.apps.googleusercontent.com',
           'https://api.breathaway.com',
-          'https://maint.breathaway.com',
-          '32555940559.apps.googleusercontent.com',
         ],
       });
     });
@@ -210,9 +209,6 @@ describe('AdminOidcAuthGuard', () => {
       configService.get.mockImplementation((key: string) => {
         if (key === 'GCP_ADMIN_OIDC_AUDIENCE') {
           return 'REPLACE_WITH_PROD_WEB_OAUTH_CLIENT_ID.apps.googleusercontent.com, user-app-client.apps.googleusercontent.com, admin-portal.apps.googleusercontent.com';
-        }
-        if (key === 'GCP_OIDC_AUDIENCE') {
-          return 'https://api.breathaway.com';
         }
         if (key === 'GOOGLE_CLIENT_ID') {
           return 'user-app-client.apps.googleusercontent.com';
@@ -230,6 +226,7 @@ describe('AdminOidcAuthGuard', () => {
               email: defaultUserEmail,
               email_verified: true,
               sub: defaultUserSub,
+              aud: 'admin-portal.apps.googleusercontent.com',
             }) as any,
         } as any);
 
@@ -256,11 +253,7 @@ describe('AdminOidcAuthGuard', () => {
       expect(result).toBe(true);
       expect(verifySpy).toHaveBeenCalledWith({
         idToken: 'valid.google.token',
-        audience: [
-          'admin-portal.apps.googleusercontent.com',
-          'https://api.breathaway.com',
-          '32555940559.apps.googleusercontent.com',
-        ],
+        audience: ['admin-portal.apps.googleusercontent.com'],
       });
     });
   });
@@ -276,6 +269,7 @@ describe('AdminOidcAuthGuard', () => {
               email: defaultUserEmail,
               email_verified: true,
               sub: defaultUserSub,
+              aud: 'https://api.breathaway.com',
             }) as any,
         } as any);
     });
@@ -318,7 +312,7 @@ describe('AdminOidcAuthGuard', () => {
         data: {
           bindings: [
             {
-              role: 'roles/editor',
+              role: 'roles/owner',
               members: [`user:${defaultUserEmail}`],
             },
           ],
@@ -390,7 +384,7 @@ describe('AdminOidcAuthGuard', () => {
       );
     });
 
-    it('should authorize serviceAccount members discovered in IAM policy', async () => {
+    it('should reject serviceAccount members and roles/editor even if present in IAM policy', async () => {
       const saEmail = 'service-runner@test-gcp-project.iam.gserviceaccount.com';
 
       jest
@@ -409,8 +403,12 @@ describe('AdminOidcAuthGuard', () => {
         data: {
           bindings: [
             {
-              role: 'roles/editor',
+              role: 'roles/owner',
               members: [`serviceAccount:${saEmail}`],
+            },
+            {
+              role: 'roles/editor',
+              members: [`user:${saEmail}`],
             },
           ],
         },
@@ -427,11 +425,9 @@ describe('AdminOidcAuthGuard', () => {
       };
       const context = createMockExecutionContext(req);
 
-      const result = await guard.canActivate(context);
-
-      expect(result).toBe(true);
-      expect(mockRequest).toHaveBeenCalledTimes(1);
-      expect(clsService.set).toHaveBeenCalledWith('adminEmail', saEmail);
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        ForbiddenException,
+      );
     });
 
     it('should deduplicate concurrent in-flight IAM policy fetches (singleflight)', async () => {
@@ -520,6 +516,7 @@ describe('AdminOidcAuthGuard', () => {
               email: defaultUserEmail,
               email_verified: true,
               sub: defaultUserSub,
+              aud: 'https://api.breathaway.com',
             }),
           });
       });
@@ -638,7 +635,7 @@ describe('AdminOidcAuthGuard', () => {
           data: {
             bindings: [
               {
-                role: 'roles/editor',
+                role: 'roles/owner',
                 members: [`user:${defaultUserEmail}`],
               },
             ],

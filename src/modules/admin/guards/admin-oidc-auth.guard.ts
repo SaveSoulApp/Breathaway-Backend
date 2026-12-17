@@ -88,9 +88,6 @@ export class AdminOidcAuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid or missing Bearer token');
     }
 
-    // Canonical Google Cloud SDK OAuth client ID used by `gcloud auth print-identity-token`
-    const GCLOUD_CLI_CLIENT_ID = '32555940559.apps.googleusercontent.com';
-
     const disallowedUserAudiences = new Set([
       ...this.parseAudiences(
         this.configService.get<string>('GOOGLE_CLIENT_ID'),
@@ -103,24 +100,25 @@ export class AdminOidcAuthGuard implements CanActivate {
       ),
     ]);
 
-    const adminAudiences = this.parseAudiences(
-      this.configService.get<string>('GCP_ADMIN_OIDC_AUDIENCE'),
-      {
-        label: 'GCP_ADMIN_OIDC_AUDIENCE',
-        disallowedAudiences: disallowedUserAudiences,
-      },
-    );
-    const serviceAudiences = this.parseAudiences(
-      this.configService.get<string>('GCP_OIDC_AUDIENCE'),
-      {
-        label: 'GCP_OIDC_AUDIENCE',
-        disallowedAudiences: disallowedUserAudiences,
-      },
+    const allowedAudiences = Array.from(
+      new Set(
+        this.parseAudiences(
+          this.configService.get<string>('GCP_ADMIN_OIDC_AUDIENCE'),
+          {
+            label: 'GCP_ADMIN_OIDC_AUDIENCE',
+            disallowedAudiences: disallowedUserAudiences,
+          },
+        ),
+      ),
     );
 
-    const allowedAudiences = Array.from(
-      new Set([...adminAudiences, ...serviceAudiences, GCLOUD_CLI_CLIENT_ID]),
-    );
+    if (allowedAudiences.length === 0) {
+      this.logger.warn(
+        'Rejecting admin OIDC request: GCP_ADMIN_OIDC_AUDIENCE is not configured',
+        { step: 'authenticate' },
+      );
+      throw new UnauthorizedException('Admin OIDC audience is not configured');
+    }
 
     let payload: TokenPayload | undefined;
     try {
@@ -139,6 +137,14 @@ export class AdminOidcAuthGuard implements CanActivate {
 
     if (!payload) {
       throw new UnauthorizedException('Missing token payload');
+    }
+
+    if (!payload.aud || !allowedAudiences.includes(payload.aud)) {
+      this.logger.warn('Invalid token audience for admin portal', {
+        step: 'authenticate',
+        aud: payload.aud,
+      });
+      throw new UnauthorizedException('Invalid token audience');
     }
 
     // Verify token issuer is Google
@@ -443,11 +449,7 @@ export class AdminOidcAuthGuard implements CanActivate {
           .split(',')
           .map((r) => r.trim())
           .filter(Boolean)
-      : [
-          'roles/owner',
-          'roles/editor',
-          'roles/resourcemanager.organizationAdmin',
-        ];
+      : ['roles/owner', 'roles/resourcemanager.organizationAdmin'];
 
     const authorizedEmails = new Set<string>();
 
@@ -457,10 +459,6 @@ export class AdminOidcAuthGuard implements CanActivate {
           if (member.startsWith('user:')) {
             authorizedEmails.add(
               member.slice('user:'.length).trim().toLowerCase(),
-            );
-          } else if (member.startsWith('serviceAccount:')) {
-            authorizedEmails.add(
-              member.slice('serviceAccount:'.length).trim().toLowerCase(),
             );
           }
         }

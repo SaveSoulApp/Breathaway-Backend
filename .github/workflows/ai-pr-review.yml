@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
 
@@ -30,12 +30,16 @@ jobs:
         id: pr-context
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_BASE_REF_ENV: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER_ENV: ${{ github.event.pull_request.number }}
           PR_TITLE_ENV: ${{ github.event.pull_request.title }}
           PR_BODY_ENV: ${{ github.event.pull_request.body }}
         run: |
           if [ "${{ github.event_name }}" == "pull_request" ]; then
-            echo "BASE_REF=${{ github.event.pull_request.base.ref }}" >> $GITHUB_ENV
-            echo "PR_NUMBER=${{ github.event.pull_request.number }}" >> $GITHUB_ENV
+            SAFE_BASE_REF=$(printf '%s' "$PR_BASE_REF_ENV" | tr -cd 'A-Za-z0-9._/-')
+            SAFE_PR_NUM=$(printf '%s' "$PR_NUMBER_ENV" | tr -cd '0-9')
+            printf 'BASE_REF=%s\n' "$SAFE_BASE_REF" >> "$GITHUB_ENV"
+            printf 'PR_NUMBER=%s\n' "$SAFE_PR_NUM" >> "$GITHUB_ENV"
             printf '%s' "$PR_TITLE_ENV" > pr_title.txt
             printf '%s' "$PR_BODY_ENV"  > pr_body.txt
           else
@@ -45,8 +49,10 @@ jobs:
               echo "Error: No open PR found for branch $GITHUB_REF_NAME. Cannot run review."
               exit 1
             fi
-            echo "BASE_REF=$(echo "$PR_JSON" | jq -r .baseRefName)" >> $GITHUB_ENV
-            echo "PR_NUMBER=$(echo "$PR_JSON" | jq -r .number)" >> $GITHUB_ENV
+            SAFE_BASE_REF=$(printf '%s' "$(echo "$PR_JSON" | jq -r .baseRefName)" | tr -cd 'A-Za-z0-9._/-')
+            SAFE_PR_NUM=$(printf '%s' "$(echo "$PR_JSON" | jq -r .number)" | tr -cd '0-9')
+            printf 'BASE_REF=%s\n' "$SAFE_BASE_REF" >> "$GITHUB_ENV"
+            printf 'PR_NUMBER=%s\n' "$SAFE_PR_NUM" >> "$GITHUB_ENV"
             echo "$PR_JSON" | jq -r .title > pr_title.txt
             echo "$PR_JSON" | jq -r .body > pr_body.txt
           fi
@@ -217,7 +223,7 @@ jobs:
       # ── 4. Update PR Description ────────────────────────────────────────────
       - name: Update PR Description
         if: steps.gemini.outcome == 'success'
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           PR_NUMBER: ${{ env.PR_NUMBER }}
         with:

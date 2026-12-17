@@ -56,7 +56,18 @@ export const envValidationSchema = Joi.object({
   // ============================================================================
   // 3. Redis Cache & Distributed Throttling
   // ============================================================================
-  REDIS_URL: Joi.string().optional(),
+  REDIS_URL: Joi.string()
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.string()
+        .pattern(/^rediss:\/\//i)
+        .messages({
+          'string.pattern.base':
+            'REDIS_URL must use rediss:// (TLS) in production',
+        }),
+      otherwise: Joi.string(),
+    })
+    .optional(),
   REDIS_CONNECT_TIMEOUT_MS: Joi.number().integer().positive().default(5000),
   REDIS_COMMAND_TIMEOUT_MS: Joi.number().integer().positive().default(3000),
   IS_THROTTLING_ENABLED_VIA_REDIS: Joi.boolean().default(true),
@@ -199,10 +210,15 @@ export const envValidationSchema = Joi.object({
   // ============================================================================
   // 10. GCP Infrastructure & Cloud Run
   // ============================================================================
-  GCP_PROJECT_ID: Joi.string().default('breathaway-development'),
+  GCP_PROJECT_ID: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().required(),
+    otherwise: Joi.string().default('breathaway-development'),
+  }),
   GCP_BUCKET_NAME: Joi.string().default('breathaway-documents'),
   GCP_SECRET_CACHE_TTL_MS: Joi.number().integer().min(0).default(60000),
   GCP_OIDC_AUDIENCE: Joi.string().optional(),
+  GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS: Joi.string().optional(),
   GCP_ADMIN_OIDC_AUDIENCE: Joi.string().optional(),
   GCP_ADMIN_IAM_ROLES: Joi.string().optional(),
 

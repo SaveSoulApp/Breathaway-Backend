@@ -263,5 +263,56 @@ describe('GlobalExceptionFilter', () => {
         .calls[0][0] as Error;
       expect(loggedError.stack).toContain('token=[REDACTED]');
     });
+
+    it('should scrub sensitive query parameters from request URL in response instance and logs', () => {
+      const exception = new NotFoundException('Not found');
+      const host = {
+        switchToHttp: () => ({
+          getResponse: () => mockResponse,
+          getRequest: () => ({
+            url: '/api/v1/auth/callback?token=secret_jwt&email=user@example.com',
+            method: 'GET',
+          }),
+        }),
+      } as any;
+
+      filter.catch(exception, host);
+
+      expect(mockResponse.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          instance:
+            '/api/v1/auth/callback?token=[REDACTED]&email=[REDACTED_EMAIL]',
+        }),
+      );
+      expect(loggerMock.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Request failed: GET /api/v1/auth/callback?token=[REDACTED]&email=[REDACTED_EMAIL]',
+        ),
+        expect.any(Object),
+      );
+    });
+
+    it('should sanitize 5xx detail when DEPLOYMENT_ENV is production even if NODE_ENV is not', () => {
+      const prodFilter = new GlobalExceptionFilter(
+        { forContext: jest.fn().mockReturnValue(loggerMock) } as any,
+        {
+          get: jest.fn((key: string) =>
+            key === 'DEPLOYMENT_ENV' ? 'production' : 'development',
+          ),
+        } as any,
+        clsMock as any,
+      );
+
+      prodFilter.catch(
+        new Error('Sensitive DB error'),
+        mockArgumentsHost(mockResponse),
+      );
+
+      expect(mockResponse.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          detail: 'An unexpected error occurred.',
+        }),
+      );
+    });
   });
 });

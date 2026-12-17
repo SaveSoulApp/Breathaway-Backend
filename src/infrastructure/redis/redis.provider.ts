@@ -31,6 +31,13 @@ export const redisProvider: Provider = {
       return null;
     }
 
+    const isProduction = config.get<string>('NODE_ENV') === 'production';
+    if (isProduction && !redisUrl.toLowerCase().startsWith('rediss://')) {
+      throw new Error(
+        'Insecure Redis URL in production: REDIS_URL must use rediss:// (TLS)',
+      );
+    }
+
     const connectTimeout = Number(
       config.get<number>('REDIS_CONNECT_TIMEOUT_MS', 5000),
     );
@@ -42,6 +49,9 @@ export const redisProvider: Provider = {
       lazyConnect: true,
       maxRetriesPerRequest: 1,
       enableReadyCheck: true,
+      ...(redisUrl.toLowerCase().startsWith('rediss://') && {
+        tls: { rejectUnauthorized: true },
+      }),
       connectTimeout:
         Number.isFinite(connectTimeout) && connectTimeout > 0
           ? connectTimeout

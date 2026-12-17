@@ -36,20 +36,17 @@ gcloud iam service-accounts create "$SERVICE_ACCOUNT_NAME" \
 
 SA_EMAIL="$SERVICE_ACCOUNT_NAME@$PROJECT_ID.iam.gserviceaccount.com"
 
-# Grant required CI/CD deployment roles
+# Grant minimal CI/CD deployment roles (project-level storage.admin and viewer omitted)
 ROLES=(
   "roles/run.admin"
   "roles/artifactregistry.writer"
   "roles/cloudbuild.builds.editor"
-  "roles/iam.serviceAccountUser"
-  "roles/storage.admin"
   "roles/secretmanager.viewer"
   "roles/logging.viewer"
   "roles/serviceusage.serviceUsageConsumer"
-  "roles/viewer"
 )
 
-echo "Granting deployment IAM roles to $SA_EMAIL..."
+echo "Granting least-privilege deployment IAM roles to $SA_EMAIL..."
 for role in "${ROLES[@]}"; do
   echo " - Assigning $role..."
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
@@ -58,6 +55,24 @@ for role in "${ROLES[@]}"; do
     --condition=None \
     --quiet >/dev/null
 done
+
+# Grant serviceAccountUser strictly on Cloud Run runtime service accounts (not all SAs in project)
+for runtime_sa in "backend-service@${PROJECT_ID}.iam.gserviceaccount.com" "maintenance-runner@${PROJECT_ID}.iam.gserviceaccount.com"; do
+  echo " - Binding roles/iam.serviceAccountUser on ${runtime_sa}..."
+  gcloud iam service-accounts add-iam-policy-binding "$runtime_sa" \
+    --project="$PROJECT_ID" \
+    --member="serviceAccount:$SA_EMAIL" \
+    --role="roles/iam.serviceAccountUser" \
+    --quiet >/dev/null || echo "Runtime SA ${runtime_sa} not yet created; bind roles/iam.serviceAccountUser after Terraform apply."
+done
+
+# Scope Cloud Build bucket access strictly to the Cloud Build staging bucket
+CLOUDBUILD_BUCKET="gs://${PROJECT_ID}_cloudbuild"
+echo " - Binding roles/storage.objectAdmin on ${CLOUDBUILD_BUCKET}..."
+gcloud storage buckets add-iam-policy-binding "$CLOUDBUILD_BUCKET" \
+  --member="serviceAccount:$SA_EMAIL" \
+  --role="roles/storage.objectAdmin" \
+  --quiet >/dev/null || echo "Cloud Build bucket ${CLOUDBUILD_BUCKET} does not exist yet; run once Cloud Build initializes."
 
 # 3. Create the Workload Identity Pool
 echo "Creating Workload Identity Pool ($POOL_NAME)..."
@@ -69,15 +84,15 @@ gcloud iam workload-identity-pools create "$POOL_NAME" \
 POOL_ID=$(gcloud iam workload-identity-pools describe "$POOL_NAME" \
   --location="global" --project="$PROJECT_ID" --format="value(name)")
 
-# 4. Create the Workload Identity Provider
+# 4. Create the Workload Identity Provider (restricted to repo + protected deployment refs)
 echo "Creating Workload Identity Provider ($PROVIDER_NAME)..."
 gcloud iam workload-identity-pools providers create-oidc "$PROVIDER_NAME" \
     --location="global" \
     --workload-identity-pool="$POOL_NAME" \
     --project="$PROJECT_ID" \
     --display-name="GitHub Provider" \
-    --attribute-mapping="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository" \
-    --attribute-condition="assertion.repository == '$GITHUB_REPO'" \
+    --attribute-mapping="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+    --attribute-condition="assertion.repository == '$GITHUB_REPO' && (assertion.ref == 'refs/heads/main' || assertion.ref == 'refs/heads/develop' || assertion.ref.startsWith('refs/tags/'))" \
     --issuer-uri="https://token.actions.githubusercontent.com" || echo "Provider may already exist, continuing..."
 
 PROVIDER_ID=$(gcloud iam workload-identity-pools providers describe "$PROVIDER_NAME" \

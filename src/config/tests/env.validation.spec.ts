@@ -497,6 +497,7 @@ describe('envValidationSchema', () => {
         {
           ...baseValidEnv,
           NODE_ENV: 'production',
+          GCP_PROJECT_ID: 'breathaway-prod',
           JWT_SECRET: 'prod-jwt-secret-key-12345',
           RAZORPAY_KEY_ID: 'rzp_live_test_123',
           RAZORPAY_KEY_SECRET: 'rzp_live_secret_456',
@@ -510,10 +511,63 @@ describe('envValidationSchema', () => {
 
       expect(error).toBeUndefined();
       expect(value.NODE_ENV).toBe('production');
+      expect(value.GCP_PROJECT_ID).toBe('breathaway-prod');
       expect(value.JWT_SECRET).toBe('prod-jwt-secret-key-12345');
       expect(value.RAZORPAY_KEY_ID).toBe('rzp_live_test_123');
       expect(value.CASHFREE_APP_ID).toBe('cf_app_live_123');
       expect(value.REVENUECAT_WEBHOOK_SECRET).toBe('rc_whsec_live_789');
+    });
+
+    it('should require rediss:// REDIS_URL and GCP_PROJECT_ID when NODE_ENV is production', () => {
+      const prodCreds = {
+        ...baseValidEnv,
+        NODE_ENV: 'production',
+        JWT_SECRET: 'prod-jwt-secret-key-12345',
+        RAZORPAY_KEY_ID: 'rzp_live_test_123',
+        RAZORPAY_KEY_SECRET: 'rzp_live_secret_456',
+        RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',
+        CASHFREE_APP_ID: 'cf_app_live_123',
+        CASHFREE_SECRET_KEY: 'cf_sec_live_456',
+        REVENUECAT_WEBHOOK_SECRET: 'rc_whsec_live_789',
+      };
+
+      const { error: insecureRedisError } = envValidationSchema.validate(
+        {
+          ...prodCreds,
+          REDIS_URL: 'redis://redis.internal:6379',
+          GCP_PROJECT_ID: 'breathaway-prod',
+        },
+        envValidationOptions,
+      );
+
+      expect(insecureRedisError).toBeDefined();
+      expect(insecureRedisError?.message).toContain(
+        'REDIS_URL must use rediss:// (TLS) in production',
+      );
+
+      const { error: missingProjectError } = envValidationSchema.validate(
+        {
+          ...prodCreds,
+          REDIS_URL: 'rediss://redis.internal:6379',
+        },
+        envValidationOptions,
+      );
+
+      expect(missingProjectError).toBeDefined();
+      expect(missingProjectError?.message).toContain(
+        '"GCP_PROJECT_ID" is required',
+      );
+
+      const { error: validProdError } = envValidationSchema.validate(
+        {
+          ...prodCreds,
+          REDIS_URL: 'rediss://redis.internal:6379',
+          GCP_PROJECT_ID: 'breathaway-prod',
+        },
+        envValidationOptions,
+      );
+
+      expect(validProdError).toBeUndefined();
     });
   });
 

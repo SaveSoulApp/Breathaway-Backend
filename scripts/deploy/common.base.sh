@@ -51,9 +51,9 @@ export EMAIL_FROM_ADDRESS="${EMAIL_FROM_ADDRESS:-no-reply@breathaway.app}"
 export EMAIL_FROM_NAME="${EMAIL_FROM_NAME:-Breathaway}"
 export EMAIL_LOGO_URL="${EMAIL_LOGO_URL:-https://jxnkxtuewseugvgmikes.supabase.co/storage/v1/object/public/public-assets/logo/breathaway-wordmark.png}"
 export EMAIL_PROVIDERS="${EMAIL_PROVIDERS:-resend,brevo,mailgun}"
-export MAILGUN_API_KEY="${MAILGUN_API_KEY:-some-api-key}"
-export MAILGUN_DOMAIN="${MAILGUN_DOMAIN:-domain@domaincom}"
-export SENDGRID_API_KEY="${SENDGRID_API_KEY:-SG.some-api-key}"
+export MAILGUN_API_KEY="${MAILGUN_API_KEY:-}"
+export MAILGUN_DOMAIN="${MAILGUN_DOMAIN:-}"
+export SENDGRID_API_KEY="${SENDGRID_API_KEY:-}"
 
 # WhatsApp Provider Configuration
 export WHATSAPP_PROVIDER="${WHATSAPP_PROVIDER:-liteapp}"

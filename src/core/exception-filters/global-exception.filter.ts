@@ -49,7 +49,9 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     private readonly cls: ClsService,
   ) {
     this.logger = loggerService.forContext(GlobalExceptionFilter.name);
-    this.isProduction = configService.get('NODE_ENV') === 'production';
+    this.isProduction =
+      configService.get('NODE_ENV') === 'production' ||
+      configService.get('DEPLOYMENT_ENV') === 'production';
   }
 
   /**
@@ -67,12 +69,13 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       : undefined;
 
     const resolved = this.resolveException(exception);
+    const safeUrl = scrubPii(request.url);
 
     this.log(
       exception,
       resolved.status,
       request.method,
-      request.url,
+      safeUrl,
       requestId,
       resolved.invalidParams,
     );
@@ -85,7 +88,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         title: resolved.title,
         status: resolved.status,
         detail: this.sanitizeDetail(resolved.status, resolved.detail),
-        instance: request.url,
+        instance: safeUrl,
         timestamp: DateUtil.now().toISOString(),
         requestId,
         ...(resolved.invalidParams && {
