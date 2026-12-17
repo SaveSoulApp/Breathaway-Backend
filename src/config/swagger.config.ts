@@ -6,6 +6,7 @@ import { DocumentBuilder, OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import * as express from 'express';
 import redoc from 'redoc-express';
 
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { AdminModule } from '@modules/admin/admin.module';
 import { StatusModule } from '@modules/admin/status/status.module';
 import { AuthModule } from '@modules/auth/auth.module';
@@ -54,11 +55,7 @@ export function setupSwagger(
   app: INestApplication,
   configService: ConfigService,
 ): void {
-  const isProduction =
-    configService.get<string>('NODE_ENV') === 'production' ||
-    configService.get<string>('DEPLOYMENT_ENV') === 'production';
-
-  if (isProduction) {
+  if (isProductionEnvironment(configService)) {
     return;
   }
 

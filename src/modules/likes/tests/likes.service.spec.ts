@@ -1114,6 +1114,7 @@ describe('LikesService', () => {
     it('should dispatch LIKE_WITHDRAWN notification on successful deletion', async () => {
       prisma.like.findFirst.mockResolvedValue({
         ...mockLikeData,
+        label: 'enc:v1:encrypted-label',
         targetIdentity: mockTargetIdentity,
       } as never);
       prisma.like.update.mockResolvedValue({
@@ -1124,6 +1125,10 @@ describe('LikesService', () => {
 
       await service.delete(likeId, userId);
 
+      expect(identityCryptoServiceMock.decryptText).toHaveBeenCalledWith(
+        'enc:v1:encrypted-label',
+        CRYPTO_AAD.LIKE_LABEL,
+      );
       expect(eventEmitterMock.emit).toHaveBeenCalledWith(
         LIKE_WITHDRAWN_EVENT,
         expect.objectContaining({

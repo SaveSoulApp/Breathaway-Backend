@@ -7,6 +7,7 @@ import {
   TransactionStatus,
 } from '@prisma/client';
 
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { BaseHandler } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -76,7 +77,7 @@ export class RevenueCatPurchaseHandler
     }
 
     if (
-      this.configService.get<string>('NODE_ENV') === 'production' &&
+      isProductionEnvironment(this.configService) &&
       event.environment !== TransactionEnvironment.PRODUCTION
     ) {
       this.logger.warn(

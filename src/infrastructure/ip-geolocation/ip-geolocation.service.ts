@@ -1,9 +1,11 @@
-import { isIP } from 'net';
-
 import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { serializeError } from '@common/utils/error.utils';
+import {
+  cleanIp as normalizeClientIp,
+  isInternalOrLinkLocal,
+} from '@common/utils/request.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { HttpClientService } from '@infrastructure/http';
@@ -76,9 +78,9 @@ export class IpGeolocationService extends BaseService {
       return null;
     }
 
-    const cleanIp = this.cleanIp(ip);
+    const cleanIp = normalizeClientIp(ip);
 
-    if (!cleanIp || this.isPrivateOrReservedIp(cleanIp)) {
+    if (!cleanIp || isInternalOrLinkLocal(cleanIp)) {
       return null;
     }
 
@@ -143,9 +145,9 @@ export class IpGeolocationService extends BaseService {
       return null;
     }
 
-    const cleanIp = this.cleanIp(ip);
+    const cleanIp = normalizeClientIp(ip);
 
-    if (!cleanIp || this.isPrivateOrReservedIp(cleanIp)) {
+    if (!cleanIp || isInternalOrLinkLocal(cleanIp)) {
       return null;
     }
 
@@ -292,101 +294,5 @@ export class IpGeolocationService extends BaseService {
       return `${city}, ${countryName}`;
     }
     return city ?? countryName ?? null;
-  }
-
-  /**
-   * Normalizes and validates an IP string by stripping IPv4-mapped IPv6 prefixes
-   * and port numbers, rejecting non-IP payloads via `net.isIP()`.
-   */
-  private cleanIp(rawIp: string): string | null {
-    let ip = rawIp.trim();
-
-    if (ip.startsWith('[')) {
-      const closeBracket = ip.indexOf(']');
-      if (closeBracket === -1) return null;
-      ip = ip.slice(1, closeBracket);
-    } else if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(ip)) {
-      ip = ip.split(':')[0];
-    }
-
-    // Strip IPv4-mapped IPv6 prefix case-insensitively (e.g. "::FFFF:192.168.1.1" -> "192.168.1.1")
-    if (ip.toLowerCase().startsWith('::ffff:')) {
-      ip = ip.substring(7);
-    }
-
-    return isIP(ip) !== 0 ? ip : null;
-  }
-
-  /**
-   * Checks whether the given IP is a loopback, link-local, CGNAT, private, or reserved address.
-   */
-  private isPrivateOrReservedIp(ip: string): boolean {
-    const normalized = ip.toLowerCase();
-
-    // Loopback IPv4 & IPv6
-    if (
-      normalized === 'localhost' ||
-      normalized === '::1' ||
-      normalized.startsWith('127.')
-    ) {
-      return true;
-    }
-
-    // IPv6 link-local (fe80::/10) and unique local addresses (fc00::/7)
-    if (
-      normalized.startsWith('fe8') ||
-      normalized.startsWith('fe9') ||
-      normalized.startsWith('fea') ||
-      normalized.startsWith('feb') ||
-      normalized.startsWith('fc') ||
-      normalized.startsWith('fd')
-    ) {
-      return true;
-    }
-
-    // IPv4 private ranges (RFC 1918), link-local (RFC 3927), and CGNAT (RFC 6598)
-    // 10.0.0.0/8
-    if (normalized.startsWith('10.')) {
-      return true;
-    }
-
-    // 192.168.0.0/16
-    if (normalized.startsWith('192.168.')) {
-      return true;
-    }
-
-    // 169.254.0.0/16 (Link-local, including GCP metadata/router addresses)
-    if (normalized.startsWith('169.254.')) {
-      return true;
-    }
-
-    // 172.16.0.0/12 (172.16.0.0 - 172.31.255.255)
-    if (normalized.startsWith('172.')) {
-      const parts = normalized.split('.');
-      if (parts.length >= 2) {
-        const secondOctet = Number(parts[1]);
-        if (secondOctet >= 16 && secondOctet <= 31) {
-          return true;
-        }
-      }
-    }
-
-    // 100.64.0.0/10 (Carrier-Grade NAT)
-    if (normalized.startsWith('100.')) {
-      const parts = normalized.split('.');
-      if (parts.length >= 2) {
-        const secondOctet = Number(parts[1]);
-        if (secondOctet >= 64 && secondOctet <= 127) {
-          return true;
-        }
-      }
-    }
-
-    // Unspecified address
-    if (normalized === '0.0.0.0' || normalized === '::') {
-      return true;
-    }
-
-    return false;
   }
 }

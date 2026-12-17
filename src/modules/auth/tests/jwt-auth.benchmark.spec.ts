@@ -92,6 +92,14 @@ describe('JWT Authorization Benchmark (30 Requests under 3 mins)', () => {
         if (val !== null) redisHitCounter++;
         return val;
       }),
+      mget: jest.fn(async (...keys: string[]) => {
+        await simulateDelay(REDIS_MIN_LATENCY_MS, REDIS_MAX_LATENCY_MS);
+        return keys.map((k) => {
+          const val = inMemoryStorage.get(k) ?? null;
+          if (val !== null) redisHitCounter++;
+          return val;
+        });
+      }),
       set: jest.fn(async (key: string, val: string) => {
         await simulateDelay(REDIS_MIN_LATENCY_MS, REDIS_MAX_LATENCY_MS);
         inMemoryStorage.set(key, val);
@@ -241,6 +249,7 @@ describe('JWT Authorization Benchmark (30 Requests under 3 mins)', () => {
       sub: 'usr_bench_customer_789',
       email: 'customer@breathaway.app',
       jti: 'jti_session_token_xyz999',
+      familyId: 'family_bench_123',
     };
 
     console.log(

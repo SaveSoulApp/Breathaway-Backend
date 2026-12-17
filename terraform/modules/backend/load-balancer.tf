@@ -4,6 +4,13 @@
 # Enable by setting enable_load_balancer = true and api_domain = "<your-api-domain>"
 # in the environment tfvars, then switch BACKEND_INGRESS="internal-and-cloud-load-balancing"
 # and TRUST_PROXY_HOPS="2" in deployment configuration.
+#
+# IMPORTANT: Before restricting BACKEND_INGRESS to "internal-and-cloud-load-balancing",
+# update Pub/Sub push endpoints (pubsub.tf) and Cloud Scheduler HTTP targets (scheduler.tf)
+# to route through your Load Balancer domain (api_domain) or internal VPC routing, as
+# direct .a.run.app URLs reject external GCP push traffic under restricted ingress.
+# Also tune/exclude Cloud Armor WAF rules for signed webhook paths (/api/v1/webhooks/*,
+# /api/v1/subscriptions/webhooks/*) if JSON/ciphertext payloads trigger false positives.
 
 resource "google_compute_security_policy" "backend_waf" {
   count       = var.enable_load_balancer ? 1 : 0
@@ -141,6 +148,13 @@ resource "google_compute_managed_ssl_certificate" "backend_ssl_cert" {
 
   managed {
     domains = [var.api_domain]
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(trimspace(var.api_domain)) > 0
+      error_message = "api_domain must be non-empty when enable_load_balancer is true."
+    }
   }
 }
 

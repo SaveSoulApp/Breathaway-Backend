@@ -2,6 +2,7 @@ import { Provider } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { LoggerService } from '@core/logger';
 
@@ -31,7 +32,7 @@ export const redisProvider: Provider = {
       return null;
     }
 
-    const isProduction = config.get<string>('NODE_ENV') === 'production';
+    const isProduction = isProductionEnvironment(config);
     if (isProduction && !redisUrl.toLowerCase().startsWith('rediss://')) {
       throw new Error(
         'Insecure Redis URL in production: REDIS_URL must use rediss:// (TLS)',

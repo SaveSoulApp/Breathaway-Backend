@@ -22,6 +22,7 @@ export MAINTENANCE_SERVICE_NAME="${MAINTENANCE_SERVICE_NAME:-maintenance-service
 if [[ -n "${PROJECT_ID:-}" ]]; then
     export BACKEND_SERVICE_ACCOUNT="backend-service@${PROJECT_ID}.iam.gserviceaccount.com"
     export MAINTENANCE_SERVICE_ACCOUNT="maintenance-runner@${PROJECT_ID}.iam.gserviceaccount.com"
+    export GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS="${GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS:-pubsub-invoker@${PROJECT_ID}.iam.gserviceaccount.com,scheduler-invoker@${PROJECT_ID}.iam.gserviceaccount.com}"
     export IMAGE_BASE_URL="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${SERVICE_NAME}"
     export GCP_PROJECT_ID="${PROJECT_ID}"
 fi

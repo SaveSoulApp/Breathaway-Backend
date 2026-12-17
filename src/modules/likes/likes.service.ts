@@ -929,6 +929,7 @@ export class LikesService extends BaseService {
 
     const decryptedLabel = await this.identityCryptoService.decryptText(
       like.label,
+      CRYPTO_AAD.LIKE_LABEL,
     );
 
     this.eventEmitter.emit(

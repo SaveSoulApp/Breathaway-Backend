@@ -67,6 +67,27 @@ export class RedisService {
   }
 
   /**
+   * Retrieves multiple string values in a single Redis round-trip (`MGET`).
+   *
+   * @param keys - Cache keys to retrieve.
+   * @returns Array of string values or nulls aligned with `keys`.
+   */
+  async mget(...keys: string[]): Promise<(string | null)[]> {
+    if (keys.length === 0) return [];
+    if (!this.client) return keys.map(() => null);
+    try {
+      return await this.client.mget(...keys);
+    } catch (error) {
+      this.logger.error('Redis MGET failed', {
+        step: 'redis_mget',
+        keys,
+        err: serializeError(error),
+      });
+      throw error;
+    }
+  }
+
+  /**
    * Sets a key-value pair in Redis with optional TTL and conditional NX semantics.
    *
    * Overloaded to accept either an options object or standard ioredis arguments ('EX', ttl, 'NX').

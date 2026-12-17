@@ -103,8 +103,12 @@ export class DecryptionInterceptor implements NestInterceptor {
       aad,
     }));
 
-    // Step 1: Collect unique encrypted values grouped by AAD context
+    // Step 1: Collect unique encrypted values grouped by AAD context and cache matched paths per item
     const valuesByAad = new Map<string, Set<string>>();
+    const matchesByItem = new Map<
+      Record<string, unknown>,
+      { segments: string[]; aad: string; rawValue: string }[]
+    >();
     const visitedCollect = new WeakSet<object>();
     let totalCollected = 0;
 
@@ -126,6 +130,12 @@ export class DecryptionInterceptor implements NestInterceptor {
             set.add(val);
             totalCollected++;
           }
+          let itemMatches = matchesByItem.get(item);
+          if (!itemMatches) {
+            itemMatches = [];
+            matchesByItem.set(item, itemMatches);
+          }
+          itemMatches.push({ segments, aad, rawValue: val });
         }
       }
     }
@@ -150,7 +160,7 @@ export class DecryptionInterceptor implements NestInterceptor {
     );
 
     // Step 3: Clone only affected response structures with substituted plaintexts
-    return this.applyReplacements(data, entries, decryptedByAad) as T;
+    return this.applyReplacements(data, matchesByItem, decryptedByAad) as T;
   }
 
   private resolveTargetItems(data: unknown): Record<string, unknown>[] {
@@ -188,10 +198,6 @@ export class DecryptionInterceptor implements NestInterceptor {
       return depth === segments.length ? current : undefined;
     }
 
-    if (visited.has(current)) {
-      // Allow re-reading sibling paths on the same object; cycle check guards ancestor loops
-    }
-
     const key = segments[depth];
     const next = (current as Record<string, unknown>)[key];
     if (depth === segments.length - 1) {
@@ -210,7 +216,10 @@ export class DecryptionInterceptor implements NestInterceptor {
 
   private applyReplacements(
     data: unknown,
-    entries: { segments: string[]; aad: string }[],
+    matchesByItem: Map<
+      Record<string, unknown>,
+      { segments: string[]; aad: string; rawValue: string }[]
+    >,
     decryptedByAad: Map<string, Map<string, string | null>>,
   ): unknown {
     if (Array.isArray(data)) {
@@ -218,7 +227,7 @@ export class DecryptionInterceptor implements NestInterceptor {
         this.isPlainInspectableObject(item)
           ? this.cloneAndReplaceObject(
               item as Record<string, unknown>,
-              entries,
+              matchesByItem.get(item as Record<string, unknown>),
               decryptedByAad,
             )
           : item,
@@ -236,7 +245,7 @@ export class DecryptionInterceptor implements NestInterceptor {
         this.isPlainInspectableObject(item)
           ? this.cloneAndReplaceObject(
               item as Record<string, unknown>,
-              entries,
+              matchesByItem.get(item as Record<string, unknown>),
               decryptedByAad,
             )
           : item,
@@ -244,42 +253,50 @@ export class DecryptionInterceptor implements NestInterceptor {
       return cloned;
     }
 
-    return this.cloneAndReplaceObject(record, entries, decryptedByAad);
+    return this.cloneAndReplaceObject(
+      record,
+      matchesByItem.get(record),
+      decryptedByAad,
+    );
   }
 
   private cloneAndReplaceObject(
     obj: Record<string, unknown>,
-    entries: { segments: string[]; aad: string }[],
+    matches:
+      | { segments: string[]; aad: string; rawValue: string }[]
+      | undefined,
     decryptedByAad: Map<string, Map<string, string | null>>,
   ): Record<string, unknown> {
-    let clonedRoot: Record<string, unknown> | null = null;
+    if (!matches || matches.length === 0) {
+      return obj;
+    }
 
-    for (const { segments, aad } of entries) {
-      if (segments.length === 0) continue;
+    const clonedNodes = new WeakMap<object, Record<string, unknown>>();
+    const clonedRoot = this.shallowCloneWithPrototype(obj);
+    clonedNodes.set(obj, clonedRoot);
+
+    for (const { segments, aad, rawValue } of matches) {
       const lookup = decryptedByAad.get(aad);
-      if (!lookup) continue;
-
-      const rawValue = this.getPathValue(
-        obj,
-        segments,
-        0,
-        new WeakSet<object>(),
-      );
-      if (typeof rawValue !== 'string' || !lookup.has(rawValue)) {
+      if (!lookup || !lookup.has(rawValue)) {
         continue;
       }
 
-      clonedRoot ??= this.shallowCloneWithPrototype(obj);
-      this.setPathValue(clonedRoot, segments, lookup.get(rawValue) ?? null);
+      this.setPathValue(
+        clonedRoot,
+        segments,
+        lookup.get(rawValue) ?? null,
+        clonedNodes,
+      );
     }
 
-    return clonedRoot ?? obj;
+    return clonedRoot;
   }
 
   private setPathValue(
     target: Record<string, unknown>,
     segments: string[],
     value: string | null,
+    clonedNodes: WeakMap<object, Record<string, unknown>>,
   ): void {
     let cursor = target;
     for (let i = 0; i < segments.length - 1; i++) {
@@ -288,10 +305,14 @@ export class DecryptionInterceptor implements NestInterceptor {
       if (!this.isPlainInspectableObject(next)) {
         return;
       }
-      const nextClone = this.shallowCloneWithPrototype(
-        next as Record<string, unknown>,
-      );
-      cursor[key] = nextClone;
+      let nextClone = clonedNodes.get(next);
+      if (!nextClone) {
+        nextClone = this.shallowCloneWithPrototype(
+          next as Record<string, unknown>,
+        );
+        clonedNodes.set(next, nextClone);
+        cursor[key] = nextClone;
+      }
       cursor = nextClone;
     }
     cursor[segments[segments.length - 1]] = value;

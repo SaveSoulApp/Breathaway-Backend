@@ -3,9 +3,11 @@ import {
   Controller,
   HttpCode,
   HttpStatus,
+  Optional,
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -22,6 +24,7 @@ import {
 import { SkipAllThrottles } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { GcpOidcAuthGuard } from '@common/guards';
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
@@ -54,6 +57,7 @@ export class SubscriptionsWebhookController extends BaseController {
     private readonly subscriptionsService: SubscriptionsService,
     private readonly appleService: AppleSubscriptionService,
     private readonly googleService: GoogleSubscriptionService,
+    @Optional() private readonly configService?: ConfigService,
   ) {
     super(logger);
   }
@@ -186,6 +190,21 @@ export class SubscriptionsWebhookController extends BaseController {
         return { status: 'verification_failed' };
       }
 
+      if (
+        isProductionEnvironment(this.configService) &&
+        purchaseDetails.testPurchase
+      ) {
+        this.logger.warn(
+          'Rejected Google Play test purchase webhook in production environment',
+          {
+            packageName: notification.packageName,
+            purchaseToken: subscriptionNotification.purchaseToken,
+            step: 'reject_test_purchase',
+          },
+        );
+        return { status: 'rejected_test_purchase' };
+      }
+
       const currencyCode = this.resolveCurrencyCode(
         purchaseDetails.priceCurrencyCode,
       );
@@ -198,14 +217,32 @@ export class SubscriptionsWebhookController extends BaseController {
       const authoritativeExpiry =
         lineItem?.expiryTime ?? purchaseDetails.expiryTime;
 
+      const purchaseDate = new Date(purchaseDetails.startTime);
+      const expiresDate = authoritativeExpiry
+        ? new Date(authoritativeExpiry)
+        : new Date(NaN);
+
+      if (isNaN(purchaseDate.getTime()) || isNaN(expiresDate.getTime())) {
+        this.logger.warn(
+          'Received Google notification with missing or unparseable purchase/expiry dates — skipping',
+          {
+            purchaseToken: subscriptionNotification.purchaseToken,
+            startTime: purchaseDetails.startTime,
+            authoritativeExpiry,
+            step: 'validate_dates',
+          },
+        );
+        return { status: 'invalid_dates' };
+      }
+
       await this.routeSubscriptionEvent({
         eventType,
         storePlatform: StorePlatform.GOOGLE,
         storeTransactionId: subscriptionNotification.purchaseToken,
         storeProductId:
           lineItem?.productId ?? subscriptionNotification.subscriptionId,
-        purchaseDate: new Date(purchaseDetails.startTime),
-        expiresDate: new Date(authoritativeExpiry ?? ''),
+        purchaseDate,
+        expiresDate,
         currencyCode,
         pricePaid,
         countryCode: purchaseDetails.regionCode ?? purchaseDetails.countryCode,

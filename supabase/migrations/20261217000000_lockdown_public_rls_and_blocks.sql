@@ -69,7 +69,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_uid text := (SELECT auth.uid())::text;
+  v_uid text := NULLIF((SELECT auth.jwt()) ->> 'sub', '');
 BEGIN
   IF v_uid IS NULL OR (v_uid <> p_user_one_id AND v_uid <> p_user_two_id) THEN
     RETURN false;
@@ -109,7 +109,10 @@ GRANT EXECUTE ON FUNCTION public.can_access_chat_room(text, text) TO authenticat
 
 -- 4. Grant minimal USAGE and column-scoped SELECT needed for Supabase Realtime ChatRoom/Message listeners
 -- Excludes "wrappedRoomKey" and "roomKeyId" from ChatRoom to prevent direct PostgREST key-wrapping exposure.
-GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT USAGE ON SCHEMA public TO authenticated, service_role;
+
+GRANT ALL ON TABLE public."ChatRoom" TO service_role;
+GRANT ALL ON TABLE public."Message" TO service_role;
 
 GRANT SELECT (id, "userOneId", "userTwoId", "createdAt", "updatedAt")
   ON TABLE public."ChatRoom"
@@ -120,6 +123,7 @@ GRANT SELECT
   TO authenticated;
 
 -- 5. Replace permissive participant-only RLS policies with block- and soft-delete-aware policies
+DROP POLICY IF EXISTS "Users can read their own chat rooms" ON public."ChatRoom";
 DROP POLICY IF EXISTS "Participants can view their chat rooms" ON public."ChatRoom";
 CREATE POLICY "Participants can view their chat rooms"
   ON public."ChatRoom"
@@ -127,6 +131,7 @@ CREATE POLICY "Participants can view their chat rooms"
   TO authenticated
   USING (public.can_access_chat_room("userOneId", "userTwoId"));
 
+DROP POLICY IF EXISTS "Users can read messages in their chat rooms" ON public."Message";
 DROP POLICY IF EXISTS "Participants can view messages in their chat rooms" ON public."Message";
 CREATE POLICY "Participants can view messages in their chat rooms"
   ON public."Message"

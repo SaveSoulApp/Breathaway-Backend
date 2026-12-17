@@ -54,6 +54,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (
       typeof payload?.sub !== 'string' ||
       payload.sub.length === 0 ||
+      typeof payload.familyId !== 'string' ||
+      payload.familyId.length === 0 ||
       typeof payload.token_type === 'string'
     ) {
       throw new UnauthorizedException('Invalid access token claims');
@@ -99,10 +101,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       );
     }
 
-    if (
-      typeof payload.familyId === 'string' &&
-      typeof this.prisma.userSession?.findFirst === 'function'
-    ) {
+    if (typeof this.prisma.userSession?.findFirst === 'function') {
       const activeSession = await this.prisma.userSession.findFirst({
         where: {
           userId: payload.sub,

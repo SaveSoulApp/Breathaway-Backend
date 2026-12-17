@@ -198,21 +198,28 @@ export class JwtAuthCacheService {
     try {
       const checkCutoff =
         Boolean(context?.userId) && typeof context?.iat === 'number';
-      const [jtiVal, familyVal, revokedBeforeRaw] = await Promise.all([
-        jti
-          ? this.redisService.get(`${AUTH_REVOKED_TOKEN_PREFIX}${jti}`)
-          : Promise.resolve(null),
-        context?.familyId
-          ? this.redisService.get(
-              `${AUTH_REVOKED_FAMILY_PREFIX}${context.familyId}`,
-            )
-          : Promise.resolve(null),
-        checkCutoff
-          ? this.redisService.get(
-              `${AUTH_REVOKED_BEFORE_PREFIX}${context.userId}`,
-            )
-          : Promise.resolve(null),
-      ]);
+      const keysToFetch: string[] = [];
+      const jtiIndex = jti
+        ? keysToFetch.push(`${AUTH_REVOKED_TOKEN_PREFIX}${jti}`) - 1
+        : -1;
+      const familyIndex = context?.familyId
+        ? keysToFetch.push(`${AUTH_REVOKED_FAMILY_PREFIX}${context.familyId}`) -
+          1
+        : -1;
+      const cutoffIndex = checkCutoff
+        ? keysToFetch.push(`${AUTH_REVOKED_BEFORE_PREFIX}${context.userId}`) - 1
+        : -1;
+
+      const values =
+        typeof this.redisService.mget === 'function'
+          ? await this.redisService.mget(...keysToFetch)
+          : await Promise.all(
+              keysToFetch.map((k) => this.redisService!.get(k)),
+            );
+
+      const jtiVal = jtiIndex >= 0 ? values[jtiIndex] : null;
+      const familyVal = familyIndex >= 0 ? values[familyIndex] : null;
+      const revokedBeforeRaw = cutoffIndex >= 0 ? values[cutoffIndex] : null;
 
       if (jtiVal === '1') {
         this.logger.event?.(LOG_EVENT.AUTH_CACHE_REVOCATION_BLOCKED, {
@@ -234,7 +241,9 @@ export class JwtAuthCacheService {
         const revokedBefore = revokedBeforeRaw
           ? Number(revokedBeforeRaw)
           : Number.NaN;
-        if (Number.isFinite(revokedBefore) && context.iat! <= revokedBefore) {
+        // Strictly `<` prevents false positives on tokens freshly issued within the same
+        // second as a global sign-out (pre-logout same-second tokens hit DB via revokeUser).
+        if (Number.isFinite(revokedBefore) && context.iat! < revokedBefore) {
           this.logger.event?.(LOG_EVENT.AUTH_CACHE_REVOCATION_BLOCKED, {
             step: 'auth_cache_cutoff_revocation_blocked',
             userId: context.userId,

@@ -383,7 +383,7 @@ describe('SubscriptionsService', () => {
 
         // Assert
         expect(prisma.userSubscription.findFirst).toHaveBeenCalledWith({
-          where: { storeTransactionId },
+          where: { storePlatform: StorePlatform.APPLE, storeTransactionId },
           include: { plan: true },
           orderBy: { createdAt: 'desc' },
         });
@@ -532,7 +532,10 @@ describe('SubscriptionsService', () => {
           googleDto.purchaseToken,
         );
         expect(prisma.userSubscription.findFirst).toHaveBeenCalledWith({
-          where: { storeTransactionId: googleDto.purchaseToken },
+          where: {
+            storePlatform: StorePlatform.GOOGLE,
+            storeTransactionId: googleDto.purchaseToken,
+          },
           include: { plan: true },
           orderBy: { createdAt: 'desc' },
         });
@@ -669,7 +672,10 @@ describe('SubscriptionsService', () => {
 
       // Assert
       expect(prisma.userSubscription.findFirst).toHaveBeenCalledWith({
-        where: { storeTransactionId: params.storeTransactionId },
+        where: {
+          storePlatform: params.storePlatform,
+          storeTransactionId: params.storeTransactionId,
+        },
         include: { plan: true },
       });
       expect(prisma.userSubscription.create).not.toHaveBeenCalled();

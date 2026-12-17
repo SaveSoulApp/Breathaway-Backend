@@ -20,8 +20,8 @@ import {
 import { CurrentUserId, ApiStandardErrors } from '@common/decorators';
 import { JwtAuthGuard } from '@common/guards';
 import { DecryptResponse, SerializeExpose } from '@common/interceptors';
-import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { BaseController } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { LoggerService } from '@core/logger';
 
 import {

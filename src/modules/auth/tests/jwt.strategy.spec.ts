@@ -68,9 +68,10 @@ describe('JwtStrategy', () => {
       sub: 'user-uuid-1',
       email: 'test@example.com',
       jti: 'jti-token-xyz',
+      familyId: 'family-uuid-1',
     };
 
-    it('should return userId, email, and jti immediately when user is cached in Redis without hitting Prisma', async () => {
+    it('should return userId, email, jti, and familyId immediately when user is cached in Redis without hitting Prisma', async () => {
       // Arrange
       jwtAuthCacheService.isUserActive.mockResolvedValue(true);
 
@@ -82,6 +83,7 @@ describe('JwtStrategy', () => {
         userId: 'user-uuid-1',
         email: 'test@example.com',
         jti: 'jti-token-xyz',
+        familyId: 'family-uuid-1',
       });
       expect(jwtAuthCacheService.isUserActive).toHaveBeenCalledWith(
         'user-uuid-1',
@@ -118,6 +120,7 @@ describe('JwtStrategy', () => {
         userId: 'user-uuid-1',
         email: 'test@example.com',
         jti: 'jti-token-xyz',
+        familyId: 'family-uuid-1',
       });
       expect(prisma.user.findFirst).toHaveBeenCalledWith({
         where: { id: 'user-uuid-1', deletedAt: null },
@@ -174,6 +177,16 @@ describe('JwtStrategy', () => {
       });
     });
 
+    it('should reject tokens missing familyId claim', async () => {
+      await expect(
+        strategy.validate({
+          sub: 'user-uuid-1',
+          email: 'test@example.com',
+          jti: 'jti-token-xyz',
+        }),
+      ).rejects.toThrow('Invalid access token claims');
+    });
+
     it('should reject tokens carrying token_type (e.g. refresh tokens)', async () => {
       await expect(
         strategy.validate({
@@ -210,6 +223,7 @@ describe('JwtStrategy', () => {
       sismember: jest.Mock;
       saddWithExpire: jest.Mock;
       get: jest.Mock;
+      mget: jest.Mock;
     };
     let mockLogger: {
       log: jest.Mock;
@@ -231,6 +245,7 @@ describe('JwtStrategy', () => {
         sismember: jest.fn(),
         saddWithExpire: jest.fn(),
         get: jest.fn(),
+        mget: jest.fn(),
       };
 
       mockLogger = {
@@ -263,6 +278,7 @@ describe('JwtStrategy', () => {
         new Error('ETIMEDOUT: Redis connection timed out after 5000ms'),
       );
       mockRedisService.get.mockResolvedValue(null);
+      mockRedisService.mget.mockResolvedValue([null, null]);
       mockRedisService.saddWithExpire.mockResolvedValue(undefined);
       integrationPrisma.user.findFirst.mockResolvedValue({ id: 'user-uuid-1' });
 
@@ -270,12 +286,14 @@ describe('JwtStrategy', () => {
         sub: 'user-uuid-1',
         email: 'test@example.com',
         jti: 'jti-token-xyz',
+        familyId: 'family-uuid-1',
       });
 
       expect(result).toEqual({
         userId: 'user-uuid-1',
         email: 'test@example.com',
         jti: 'jti-token-xyz',
+        familyId: 'family-uuid-1',
       });
       expect(integrationPrisma.user.findFirst).toHaveBeenCalledWith({
         where: { id: 'user-uuid-1', deletedAt: null },
@@ -298,6 +316,9 @@ describe('JwtStrategy', () => {
       mockRedisService.get.mockRejectedValue(
         new Error('ECONNREFUSED: Redis cluster unavailable'),
       );
+      mockRedisService.mget.mockRejectedValue(
+        new Error('ECONNREFUSED: Redis cluster unavailable'),
+      );
       mockRedisService.saddWithExpire.mockRejectedValue(
         new Error('ECONNREFUSED: Redis cluster unavailable'),
       );
@@ -307,12 +328,14 @@ describe('JwtStrategy', () => {
         sub: 'user-uuid-1',
         email: 'test@example.com',
         jti: 'jti-token-xyz',
+        familyId: 'family-uuid-1',
       });
 
       expect(result).toEqual({
         userId: 'user-uuid-1',
         email: 'test@example.com',
         jti: 'jti-token-xyz',
+        familyId: 'family-uuid-1',
       });
       expect(integrationPrisma.user.findFirst).toHaveBeenCalled();
     });
@@ -320,6 +343,7 @@ describe('JwtStrategy', () => {
     it('rejects with 401 when user is not found in database even during Redis failure', async () => {
       mockRedisService.sismember.mockRejectedValue(new Error('Redis crash'));
       mockRedisService.get.mockRejectedValue(new Error('Redis crash'));
+      mockRedisService.mget.mockRejectedValue(new Error('Redis crash'));
       integrationPrisma.user.findFirst.mockResolvedValue(null);
 
       await expect(
@@ -327,6 +351,7 @@ describe('JwtStrategy', () => {
           sub: 'user-uuid-1',
           email: 'test@example.com',
           jti: 'jti-token-xyz',
+          familyId: 'family-uuid-1',
         }),
       ).rejects.toThrow('User account is invalid or has been deactivated');
     });

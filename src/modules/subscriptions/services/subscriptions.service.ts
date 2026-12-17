@@ -10,6 +10,7 @@ import {
 } from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
@@ -297,7 +298,7 @@ export class SubscriptionsService extends BaseService {
       }
 
       if (
-        this.configService.get<string>('NODE_ENV') === 'production' &&
+        isProductionEnvironment(this.configService) &&
         purchaseDetails.testPurchase
       ) {
         this.logger.warn(
@@ -364,7 +365,7 @@ export class SubscriptionsService extends BaseService {
 
     // Idempotency and anti-theft check: ensure transaction is not already claimed
     const existing = await this.prisma.userSubscription.findFirst({
-      where: { storeTransactionId },
+      where: { storePlatform: dto.storePlatform, storeTransactionId },
       include: { plan: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -448,7 +449,10 @@ export class SubscriptionsService extends BaseService {
       subscription = await this.prisma.$transaction(async (tx) => {
         // Idempotency: check inside transaction to prevent concurrent duplicate inserts
         const existing = await tx.userSubscription.findFirst({
-          where: { storeTransactionId: params.storeTransactionId },
+          where: {
+            storePlatform: params.storePlatform,
+            storeTransactionId: params.storeTransactionId,
+          },
           include: { plan: true },
         });
 
@@ -529,7 +533,10 @@ export class SubscriptionsService extends BaseService {
         error.code === 'P2002'
       ) {
         const existing = await this.prisma.userSubscription.findFirst({
-          where: { storeTransactionId: params.storeTransactionId },
+          where: {
+            storePlatform: params.storePlatform,
+            storeTransactionId: params.storeTransactionId,
+          },
           include: { plan: true },
         });
         if (existing) {

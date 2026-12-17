@@ -10,7 +10,7 @@ import { isIP } from 'net';
  * @param ip - Normalized IPv4 or IPv6 address.
  * @returns True if the IP is internal, link-local, private, or reserved.
  */
-function isInternalOrLinkLocal(ip: string): boolean {
+export function isInternalOrLinkLocal(ip: string): boolean {
   const normalized = ip.toLowerCase();
 
   // Loopback IPv4 & IPv6
@@ -90,7 +90,7 @@ function isInternalOrLinkLocal(ip: string): boolean {
  * @param ip - Raw IP string potentially with port or surrounding whitespace.
  * @returns Validated IP string, or undefined if invalid or empty.
  */
-function cleanIp(ip?: string): string | undefined {
+export function cleanIp(ip?: string): string | undefined {
   if (!ip) return undefined;
   let candidate = ip.trim();
   if (!candidate) return undefined;

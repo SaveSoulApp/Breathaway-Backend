@@ -10,6 +10,7 @@ import { Request, Response } from 'express';
 import { ClsService } from 'nestjs-cls';
 
 import { DateUtil } from '@common/utils/date.utils';
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { scrubPii } from '@common/utils/error.utils';
 import { LoggerService } from '@core/logger';
 import { DOMAIN_EXCEPTION_HTTP_MAP } from '@shared/domain/exceptions/domain-exception.map';
@@ -49,9 +50,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     private readonly cls: ClsService,
   ) {
     this.logger = loggerService.forContext(GlobalExceptionFilter.name);
-    this.isProduction =
-      configService.get('NODE_ENV') === 'production' ||
-      configService.get('DEPLOYMENT_ENV') === 'production';
+    this.isProduction = isProductionEnvironment(configService);
   }
 
   /**
