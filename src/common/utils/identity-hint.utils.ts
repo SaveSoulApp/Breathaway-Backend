@@ -4,7 +4,7 @@ import { parsePhoneNumberWithError } from 'libphonenumber-js';
 export const MAX_MASKED_HINT_REVEALED_CHARS = 3;
 export const MIN_MASKED_HINT_LENGTH = 5;
 export const MAX_MASKED_HINT_EXPOSURE_RATIO = 0.4;
-export const MASKED_HINT_CHAR = '•';
+export const MASKED_HINT_CHAR = 'X';
 
 export const SUPPORTED_HINT_IDENTITY_TYPES: ReadonlySet<IdentityType> = new Set(
   [IdentityType.PHONE, IdentityType.INSTAGRAM],
@@ -59,7 +59,7 @@ export function getMaxAllowedRevealedCount(length: number): number {
 
 /**
  * Validates `revealedIndices` against the canonical maskable value and builds
- * the masked hint string server-side using `•` (bullet) to avoid WhatsApp
+ * the masked hint string server-side using `X` to avoid WhatsApp
  * bold-markdown (`*`) collisions.
  */
 export function buildMaskedIdentityHint(
@@ -146,7 +146,7 @@ function formatMaskedHint(
   if (type === IdentityType.PHONE) {
     const parsed = parseNormalizedPhone(rawPublicValue);
     if (parsed?.countryCallingCode) {
-      return `+${parsed.countryCallingCode} ${maskedChars}`;
+      return `${parsed.countryCallingCode}${maskedChars}`;
     }
     return maskedChars;
   }

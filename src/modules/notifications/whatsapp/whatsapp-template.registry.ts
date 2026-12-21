@@ -160,15 +160,17 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
   /**
    * Recipient alert when liked with a masked sender identity hint.
    * Template body:
-   * "Hi {{1}}! Someone who knows you has liked you on Breathaway 💛 They chose to leave you a hint about who they are: {{2}} ..."
+   * "Hi {{1}}, you have an update on Breathaway.
+   *
+   * Someone who knows you have liked you. They left this hint about who they are: {{2}} ..."
    * - Body placeholders:
    *   - {{1}} = recipient name
-   *   - {{2}} = clue sentence with masked sender hint:
-   *     - PHONE: "They chose to show you part of their number as a clue: +91 •8•••4••1•"
-   *     - INSTAGRAM: "They chose to show you part of their Instagram handle as a clue: @j••••d•••9"
+   *   - {{2}} = clue phrase with masked sender hint:
+   *     - PHONE: "their number is 91999XXXXXXX"
+   *     - INSTAGRAM: "their Insta ID is @jXXXXdXXX9"
    */
   [NotificationType.LIKE_RECEIVED_WITH_HINT]: {
-    template: 'breathaway_someone_liked_you_hint_v1',
+    template: 'breathaway_someone_liked_you_hint_v2',
     language: 'en',
     description:
       'Notifies a recipient that someone liked them and includes a masked phone or Instagram clue.',
@@ -190,7 +192,7 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
         required: true,
         description:
           'Masked phone number or Instagram handle formatted into body {{2}}.',
-        example: '+91 •8•••4••1•',
+        example: '91999XXXXXXX',
       },
       {
         key: 'hintIdentityType',
@@ -257,6 +259,6 @@ function formatLikeReceivedHint(
     (!hintIdentityType && maskedHint.startsWith('@'));
 
   return isInstagram
-    ? `They chose to show you part of their Instagram handle as a clue: ${maskedHint}`
-    : `They chose to show you part of their number as a clue: ${maskedHint}`;
+    ? `their Insta ID is ${maskedHint}`
+    : `their number is ${maskedHint}`;
 }

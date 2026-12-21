@@ -109,53 +109,41 @@ describe('WhatsAppTemplateRegistry', () => {
     const config =
       WHATSAPP_TEMPLATE_MAP[NotificationType.LIKE_RECEIVED_WITH_HINT];
 
-    it('should have placeholder template name and language', () => {
+    it('should have correct v2 template name and language', () => {
       expect(config).toBeDefined();
-      expect(config?.template).toBe('breathaway_someone_liked_you_hint_v1');
+      expect(config?.template).toBe('breathaway_someone_liked_you_hint_v2');
       expect(config?.language).toBe('en');
     });
 
     it('should include recipient name (or "there") and formatted clue hint in variables', () => {
       expect(
         config?.buildPayload?.({
-          maskedHint: '+91 •8•••4••1•',
+          maskedHint: '91999XXXXXXX',
           hintIdentityType: 'PHONE',
         })?.variables,
-      ).toEqual([
-        'there',
-        'They chose to show you part of their number as a clue: +91 •8•••4••1•',
-      ]);
+      ).toEqual(['there', 'their number is 91999XXXXXXX']);
 
       expect(
         config?.buildPayload?.({
           name: '  Priya  ',
-          maskedHint: '@j••••d•••9',
+          maskedHint: '@jXXXXdXXX9',
           hintIdentityType: 'INSTAGRAM',
         })?.variables,
-      ).toEqual([
-        'Priya',
-        'They chose to show you part of their Instagram handle as a clue: @j••••d•••9',
-      ]);
+      ).toEqual(['Priya', 'their Insta ID is @jXXXXdXXX9']);
 
       expect(
         config?.buildPayload?.({
           name: 'Anamika',
-          maskedHint: '@j••••d•••9',
+          maskedHint: '@jXXXXdXXX9',
         })?.variables,
-      ).toEqual([
-        'Anamika',
-        'They chose to show you part of their Instagram handle as a clue: @j••••d•••9',
-      ]);
+      ).toEqual(['Anamika', 'their Insta ID is @jXXXXdXXX9']);
 
       expect(
         config?.buildPayload?.({
-          name: 'Anamika',
-          maskedHint: '+91 •8•••4••1•',
+          name: 'Gaurav',
+          maskedHint: '91999XXXXXXX',
         })?.variables,
-      ).toEqual([
-        'Anamika',
-        'They chose to show you part of their number as a clue: +91 •8•••4••1•',
-      ]);
+      ).toEqual(['Gaurav', 'their number is 91999XXXXXXX']);
     });
   });
 });

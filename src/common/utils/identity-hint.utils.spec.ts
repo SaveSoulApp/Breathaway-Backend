@@ -60,7 +60,7 @@ describe('identity-hint.utils', () => {
   });
 
   describe('buildMaskedIdentityHint', () => {
-    it('should mask PHONE national digits with country calling code and bullet character', () => {
+    it('should mask PHONE national digits with country calling code without + and X character', () => {
       // Arrange & Act
       const result = buildMaskedIdentityHint(
         IdentityType.PHONE,
@@ -71,12 +71,28 @@ describe('identity-hint.utils', () => {
       // Assert
       expect(result).toEqual({
         valid: true,
-        maskedHint: '+91 •8•••4••1•',
+        maskedHint: '91X8XXX4XX1X',
         revealedCount: 3,
       });
     });
 
-    it('should mask digits-only PHONE numbers (as stored encrypted) with country calling code', () => {
+    it('should format leading-digit PHONE hint like 91999XXXXXXX without + or space', () => {
+      // Arrange & Act
+      const result = buildMaskedIdentityHint(
+        IdentityType.PHONE,
+        '+919991234567',
+        [0, 1, 2],
+      );
+
+      // Assert
+      expect(result).toEqual({
+        valid: true,
+        maskedHint: '91999XXXXXXX',
+        revealedCount: 3,
+      });
+    });
+
+    it('should mask digits-only PHONE numbers (as stored encrypted) with country calling code without +', () => {
       // Arrange & Act
       const result = buildMaskedIdentityHint(
         IdentityType.PHONE,
@@ -87,12 +103,12 @@ describe('identity-hint.utils', () => {
       // Assert
       expect(result).toEqual({
         valid: true,
-        maskedHint: '+91 •8•••4••1•',
+        maskedHint: '91X8XXX4XX1X',
         revealedCount: 3,
       });
     });
 
-    it('should mask INSTAGRAM handle with @ prefix and bullet character', () => {
+    it('should mask INSTAGRAM handle with @ prefix and X character', () => {
       // Arrange & Act
       const result = buildMaskedIdentityHint(
         IdentityType.INSTAGRAM,
@@ -103,7 +119,7 @@ describe('identity-hint.utils', () => {
       // Assert
       expect(result).toEqual({
         valid: true,
-        maskedHint: '@j••••d•••9',
+        maskedHint: '@jXXXXdXXX9',
         revealedCount: 3,
       });
     });

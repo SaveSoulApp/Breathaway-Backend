@@ -689,7 +689,7 @@ describe('NotificationEventsListener', () => {
         'like-1',
         false,
         true,
-        '+91 •8•••4••1•',
+        '91999XXXXXXX',
         IdentityType.PHONE,
       );
 
@@ -701,7 +701,7 @@ describe('NotificationEventsListener', () => {
         type: NotificationType.LIKE_RECEIVED_WITH_HINT,
         params: {
           name: 'Anamika',
-          maskedHint: '+91 •8•••4••1•',
+          maskedHint: '91999XXXXXXX',
           hintIdentityType: IdentityType.PHONE,
         },
         dedupKey: `whatsapp:like_buffer:${Buffer.from(
