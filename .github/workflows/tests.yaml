@@ -110,7 +110,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U postgres -d ci_migration_check"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -132,6 +132,11 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Verify Prisma Client generation
+        run: pnpm exec prisma generate
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ci_migration_check
 
       - name: Apply committed migrations to ephemeral PostgreSQL
         run: pnpm exec prisma migrate deploy

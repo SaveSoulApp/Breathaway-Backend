@@ -226,16 +226,23 @@ function buildLikeReceivedPayload(
     typeof data.name === 'string' && data.name.trim().length > 0
       ? data.name.trim()
       : 'there';
+  const hasExplicitVariables =
+    Array.isArray(data.variables) && data.variables.length > 0;
   const maskedHint =
     typeof data.maskedHint === 'string' && data.maskedHint.trim().length > 0
       ? data.maskedHint.trim()
       : '';
-  const hintText = formatLikeReceivedHint(maskedHint, data.hintIdentityType);
-  const defaultVariables = includeHint ? [name, hintText] : [name];
-  const variables =
-    Array.isArray(data.variables) && data.variables.length > 0
-      ? data.variables
-      : defaultVariables;
+
+  if (includeHint && !hasExplicitVariables && !maskedHint) {
+    throw new Error(
+      'LIKE_RECEIVED_WITH_HINT requires a non-empty maskedHint when variables are not provided',
+    );
+  }
+
+  const defaultVariables = includeHint
+    ? [name, formatLikeReceivedHint(maskedHint, data.hintIdentityType)]
+    : [name];
+  const variables = hasExplicitVariables ? data.variables : defaultVariables;
   const payload: Record<string, unknown> = { variables };
   if (
     typeof data.buttonUrlVariable === 'string' &&

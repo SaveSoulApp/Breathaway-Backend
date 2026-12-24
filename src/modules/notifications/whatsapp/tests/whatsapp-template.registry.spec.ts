@@ -145,5 +145,24 @@ describe('WhatsAppTemplateRegistry', () => {
         })?.variables,
       ).toEqual(['Gaurav', 'their number is 91999XXXXXXX']);
     });
+
+    it('should throw when maskedHint is missing or blank and variables are not provided', () => {
+      expect(() => config?.buildPayload?.({ name: 'Priya' })).toThrow(
+        'LIKE_RECEIVED_WITH_HINT requires a non-empty maskedHint',
+      );
+      expect(() =>
+        config?.buildPayload?.({ name: 'Priya', maskedHint: '   ' }),
+      ).toThrow('LIKE_RECEIVED_WITH_HINT requires a non-empty maskedHint');
+    });
+
+    it('should allow explicit variables override even when maskedHint is omitted', () => {
+      const payload = config?.buildPayload?.({
+        variables: ['Priya', 'their number is 91999XXXXXXX'],
+      });
+      expect(payload?.variables).toEqual([
+        'Priya',
+        'their number is 91999XXXXXXX',
+      ]);
+    });
   });
 });
