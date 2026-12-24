@@ -9,6 +9,8 @@ description: >
   "OnEvent", or whenever a business action requires notifying a user (e.g. signup, purchase,
   match, like, verification, device registration). Enforces complete decoupling of domain
   services from NotificationsModule via strongly typed domain events.
+metadata:
+  author: Breathaway
 ---
 
 # Notification Events & Decoupling Expert

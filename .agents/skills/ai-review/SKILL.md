@@ -6,6 +6,8 @@ description: >-
   Analyzes branch git diffs against develop, identifies potential bugs, security concerns,
   performance concerns, maintainability issues, and suggested improvements. Trigger when the user runs "/ai-review",
   "/pr-review", asks for an AI review, or asks to review the current branch against develop.
+metadata:
+  author: Breathaway
 ---
 
 # AI Local Code Reviewer

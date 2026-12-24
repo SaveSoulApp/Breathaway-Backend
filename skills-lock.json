@@ -1,0 +1,33 @@
+{
+  "skills": {
+    "redis-connections": {
+      "commit": "74708dab4b3f81a9845803c3f642a4f7d443af69",
+      "computedHash": "4c6e3df793e22814caa266f6c3a02afe7268cdf980c5f6c446081d867c7d817b",
+      "skillPath": "skills/redis-connections/SKILL.md",
+      "source": "redis/agent-skills",
+      "sourceType": "github"
+    },
+    "redis-core": {
+      "commit": "74708dab4b3f81a9845803c3f642a4f7d443af69",
+      "computedHash": "90a1693b597e61a3224a203661e26022f94d2c17cea1f659d826cd783aea34d5",
+      "skillPath": "skills/redis-core/SKILL.md",
+      "source": "redis/agent-skills",
+      "sourceType": "github"
+    },
+    "redis-observability": {
+      "commit": "74708dab4b3f81a9845803c3f642a4f7d443af69",
+      "computedHash": "2a1d69344955231cd98e9ead250b482feb7a84d1197cc48d7846fdc0fa526af9",
+      "skillPath": "skills/redis-observability/SKILL.md",
+      "source": "redis/agent-skills",
+      "sourceType": "github"
+    },
+    "redis-security": {
+      "commit": "74708dab4b3f81a9845803c3f642a4f7d443af69",
+      "computedHash": "7dabb9be1e67a8a5b0ddd1eb8bdb0984df6d24117c2aa074dbb2741a2671c825",
+      "skillPath": "skills/redis-security/SKILL.md",
+      "source": "redis/agent-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

@@ -11,6 +11,8 @@ description: >
   Focus areas:
   1. Business logic: WHY this code exists and WHAT problem it solves
   2. Functional utility: WHAT each function/method does mechanically
+metadata:
+  author: Breathaway
 ---
 
 # NestJS Comment Writer

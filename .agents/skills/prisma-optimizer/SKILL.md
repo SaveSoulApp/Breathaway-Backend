@@ -8,6 +8,8 @@ description: >
   "connection pool", "explain analyze".
   Also trigger whenever a new Prisma query, repository method, or schema.prisma change is
   written or reviewed — even if the user doesn't explicitly ask for a performance review.
+metadata:
+  author: Breathaway
 ---
 
 # Prisma & Database Optimization Expert

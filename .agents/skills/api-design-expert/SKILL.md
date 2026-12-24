@@ -6,6 +6,8 @@ description: >
   "API docs", "REST best practices", "document endpoint", "DTO review", "response shape",
   "add decorators", "versioning", "health check", "API contract", "controller review".
   Also trigger whenever a new controller, DTO, or module is being created or reviewed.
+metadata:
+  author: Breathaway
 ---
 
 # API Design & Swagger Enforcer

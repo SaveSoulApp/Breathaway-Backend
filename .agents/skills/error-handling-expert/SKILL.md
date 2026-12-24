@@ -11,6 +11,8 @@ description: >
   Also trigger whenever a new service method, use case, or guard is being written that throws
   or catches exceptions — even if the user doesn't explicitly ask about error handling — since
   the exception strategy is part of the design of every non-trivial code path.
+metadata:
+  author: Breathaway
 ---
 
 # Error Handling Expert
