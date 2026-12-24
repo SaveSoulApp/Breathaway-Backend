@@ -10,7 +10,7 @@ All cloud-interacting workflows use **Node 24 Action runtime** (`FORCE_JAVASCRIP
 
 | Workflow                            | File                                                 | Triggers                                                    | Purpose                                                                                                                                                                                                              |
 | :---------------------------------- | :--------------------------------------------------- | :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **CI — Lint, Type-check & Tests**   | [tests.yaml](./tests.yaml)                           | PRs to `main`, `master`, `develop`; `workflow_call`; manual | Runs `prisma generate`, ESLint, `tsc --noEmit`, `nest build`, and Jest unit tests with coverage                                                                                                                      |
+| **CI — Lint, Type-check & Tests**   | [tests.yaml](./tests.yaml)                           | PRs to `main`, `master`, `develop`; `workflow_call`; manual | Runs `prisma generate`, ESLint, `tsc --noEmit`, `nest build`, Jest unit tests with coverage, and a `postgres:16` Prisma migration/schema-sync check (`migrate deploy` + `migrate diff`)                              |
 | **CD — Deploy to Development**      | [deploy-development.yaml](./deploy-development.yaml) | Push to `develop`; manual                                   | Runs `tests.yaml` quality gates, verifies Prisma migrations (`prisma migrate status`), deploys `backend-service` & `maintenance-service` to Dev Cloud Run, verifies `/health`                                        |
 | **CD — Deploy to Production**       | [deploy-production.yaml](./deploy-production.yaml)   | Push to `main`; manual                                      | Runs `tests.yaml` quality gates, verifies Prisma migrations (`prisma migrate status`), deploys both services to Prod Cloud Run (gated by `Production` GitHub Environment reviewers), verifies `/health` and `/ready` |
 | **AI PR Review**                    | [ai-pr-review.yml](./ai-pr-review.yml)               | PR `opened` / `reopened`; manual                            | Generates sanitized git diff (`<= 900 KB`, excluding lockfiles/tests/build artifacts), calls Gemini (`gemini-3.1-flash-lite`), and updates the PR description between `<!-- ai-pr-review-start/end -->` markers      |
@@ -21,7 +21,7 @@ All cloud-interacting workflows use **Node 24 Action runtime** (`FORCE_JAVASCRIP
 ## Deployment Flow
 
 ```text
-PR opened ──────────────────────► tests.yaml (Lint, tsc, Build, Jest)
+PR opened ──────────────────────► tests.yaml (Lint, tsc, Build, Jest, Prisma migrate deploy + diff)
                                       + ai-pr-review.yml (PR review block in body)
 
 Push to develop / main ─────────► tests.yaml (Quality Gates)
