@@ -1,0 +1,63 @@
+name: Verify Prisma Migrations
+description: Verifies that all committed Prisma migrations are applied and healthy in the target database before deploying.
+
+inputs:
+  database-direct-url:
+    description: Direct PostgreSQL connection string (mapped to DIRECT_URL when OPERATION_MODE=migration)
+    required: true
+  environment-name:
+    description: Human-readable target environment name (e.g., Development, Production)
+    required: true
+  migrate-command:
+    description: Local pnpm script hint printed if migrations are pending (e.g., pnpm run migrate:dev)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Validate DATABASE_DIRECT_URL secret is configured
+      shell: bash
+      env:
+        DIRECT_URL: ${{ inputs.database-direct-url }}
+      run: |
+        if [ -z "${DIRECT_URL}" ]; then
+          echo "::error::DATABASE_DIRECT_URL secret is not configured for the ${{ inputs.environment-name }} GitHub Environment."
+          exit 1
+        fi
+
+    - name: Setup pnpm
+      uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      with:
+        version: 10
+
+    - name: Setup Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: '20.x'
+        cache: 'pnpm'
+
+    - name: Install dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - name: Check Prisma migration status
+      shell: bash
+      env:
+        OPERATION_MODE: migration
+        DIRECT_URL: ${{ inputs.database-direct-url }}
+      run: |
+        set +e
+        pnpm exec prisma migrate status
+        STATUS=$?
+        set -e
+
+        if [ "${STATUS}" -ne 0 ]; then
+          echo "::error::Database migration check failed for ${{ inputs.environment-name }}. Apply pending migrations (${{ inputs.migrate-command }}) or resolve failed migrations before deploying."
+          {
+            echo "## 🛑 Deployment Blocked — Pending or Failed Database Migrations"
+            echo ""
+            echo "- **Environment**: \`${{ inputs.environment-name }}\`"
+            echo "- **Action Required**: Run \`${{ inputs.migrate-command }}\` (and any companion \`supabase/migrations/\` SQL if applicable), verify \`prisma migrate status\`, then re-run this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "${STATUS}"
+        fi

@@ -100,7 +100,7 @@ describe('StatusService', () => {
       );
       expect(hintTemplate).toBeDefined();
       expect(hintTemplate?.templateName).toBe(
-        'breathaway_someone_liked_you_hint_v1',
+        'breathaway_someone_liked_you_hint_v2',
       );
       expect(hintTemplate?.placeholders.map((p) => p.key)).toEqual([
         'name',
@@ -171,7 +171,7 @@ describe('StatusService', () => {
         templateId: NotificationType.LIKE_RECEIVED_WITH_HINT,
         placeholders: {
           name: 'Priya',
-          maskedHint: '+91 •8•••4••1•',
+          maskedHint: '91999XXXXXXX',
           hintIdentityType: 'PHONE',
         },
       });
@@ -182,13 +182,10 @@ describe('StatusService', () => {
       );
       expect(mockWhatsAppAdapter.send).toHaveBeenCalledWith({
         to: '919876543210',
-        template: 'breathaway_someone_liked_you_hint_v1',
+        template: 'breathaway_someone_liked_you_hint_v2',
         language: 'en',
         params: {
-          variables: [
-            'Priya',
-            'They chose to show you part of their number as a clue: +91 •8•••4••1•',
-          ],
+          variables: ['Priya', 'their number is 91999XXXXXXX'],
         },
         apiKey: 'live-liteapp-secret',
         skipRateLimitRetries: true,
@@ -196,7 +193,7 @@ describe('StatusService', () => {
       expect(result).toEqual({
         success: true,
         templateId: NotificationType.LIKE_RECEIVED_WITH_HINT,
-        templateName: 'breathaway_someone_liked_you_hint_v1',
+        templateName: 'breathaway_someone_liked_you_hint_v2',
         language: 'en',
         recipient: '91****3210',
         credentialSource: CredentialSource.GCP_SECRET_MANAGER,

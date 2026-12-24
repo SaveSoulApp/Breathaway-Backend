@@ -4,7 +4,7 @@ import { parsePhoneNumberWithError } from 'libphonenumber-js';
 export const MAX_MASKED_HINT_REVEALED_CHARS = 3;
 export const MIN_MASKED_HINT_LENGTH = 5;
 export const MAX_MASKED_HINT_EXPOSURE_RATIO = 0.4;
-export const MASKED_HINT_CHAR = '•';
+export const MASKED_HINT_CHAR = 'X';
 
 export const SUPPORTED_HINT_IDENTITY_TYPES: ReadonlySet<IdentityType> = new Set(
   [IdentityType.PHONE, IdentityType.INSTAGRAM],
@@ -13,6 +13,11 @@ export const SUPPORTED_HINT_IDENTITY_TYPES: ReadonlySet<IdentityType> = new Set(
 export type MaskedHintValidationResult =
   | { valid: true; maskedHint: string; revealedCount: number }
   | { valid: false; reason: string };
+
+interface MaskableTarget {
+  maskable: string;
+  countryCallingCode?: string;
+}
 
 /**
  * Extracts the canonical maskable string for a supported identity type.
@@ -25,6 +30,13 @@ export function extractCanonicalMaskableValue(
   type: IdentityType,
   rawPublicValue: string,
 ): string | null {
+  return extractMaskableTarget(type, rawPublicValue)?.maskable ?? null;
+}
+
+function extractMaskableTarget(
+  type: IdentityType,
+  rawPublicValue: string,
+): MaskableTarget | null {
   const trimmed = rawPublicValue.trim();
   if (!trimmed) {
     return null;
@@ -32,12 +44,18 @@ export function extractCanonicalMaskableValue(
 
   if (type === IdentityType.PHONE) {
     const parsed = parseNormalizedPhone(trimmed);
-    return parsed?.nationalNumber || null;
+    if (!parsed?.nationalNumber) {
+      return null;
+    }
+    return {
+      maskable: parsed.nationalNumber,
+      countryCallingCode: parsed.countryCallingCode || undefined,
+    };
   }
 
   if (type === IdentityType.INSTAGRAM) {
     const normalized = trimmed.replace(/^@+/, '').toLowerCase();
-    return normalized.length > 0 ? normalized : null;
+    return normalized.length > 0 ? { maskable: normalized } : null;
   }
 
   return null;
@@ -59,7 +77,7 @@ export function getMaxAllowedRevealedCount(length: number): number {
 
 /**
  * Validates `revealedIndices` against the canonical maskable value and builds
- * the masked hint string server-side using `•` (bullet) to avoid WhatsApp
+ * the masked hint string server-side using `X` to avoid WhatsApp
  * bold-markdown (`*`) collisions.
  */
 export function buildMaskedIdentityHint(
@@ -74,13 +92,14 @@ export function buildMaskedIdentityHint(
     };
   }
 
-  const maskable = extractCanonicalMaskableValue(type, rawPublicValue);
-  if (!maskable) {
+  const target = extractMaskableTarget(type, rawPublicValue);
+  if (!target) {
     return {
       valid: false,
       reason: 'Unable to extract a valid maskable value from the identity',
     };
   }
+  const { maskable, countryCallingCode } = target;
 
   const maxAllowed = getMaxAllowedRevealedCount(maskable.length);
   if (maxAllowed < 1) {
@@ -125,7 +144,7 @@ export function buildMaskedIdentityHint(
     uniqueIndices.has(idx) ? ch : MASKED_HINT_CHAR,
   ).join('');
 
-  const formattedHint = formatMaskedHint(type, rawPublicValue, maskedChars);
+  const formattedHint = formatMaskedHint(type, countryCallingCode, maskedChars);
 
   return {
     valid: true,
@@ -136,19 +155,15 @@ export function buildMaskedIdentityHint(
 
 function formatMaskedHint(
   type: IdentityType,
-  rawPublicValue: string,
+  countryCallingCode: string | undefined,
   maskedChars: string,
 ): string {
   if (type === IdentityType.INSTAGRAM) {
     return `@${maskedChars}`;
   }
 
-  if (type === IdentityType.PHONE) {
-    const parsed = parseNormalizedPhone(rawPublicValue);
-    if (parsed?.countryCallingCode) {
-      return `+${parsed.countryCallingCode} ${maskedChars}`;
-    }
-    return maskedChars;
+  if (type === IdentityType.PHONE && countryCallingCode) {
+    return `${countryCallingCode}${maskedChars}`;
   }
 
   return maskedChars;

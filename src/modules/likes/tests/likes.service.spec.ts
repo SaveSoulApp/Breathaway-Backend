@@ -381,7 +381,7 @@ describe('LikesService', () => {
       prisma.like.create.mockResolvedValue({
         ...mockLikeData,
         notifyRecipientAnonymously: true,
-        senderMaskedHint: '+91 •8•••4••1•',
+        senderMaskedHint: '91X8XXX4XX1X',
       });
 
       await service.create(userId, {
@@ -398,7 +398,7 @@ describe('LikesService', () => {
           data: expect.objectContaining({
             notifyRecipientAnonymously: true,
             senderHintIdentityId: 'sender-phone-id-1',
-            senderMaskedHint: '+91 •8•••4••1•',
+            senderMaskedHint: '91X8XXX4XX1X',
           }),
         }),
       );
@@ -407,7 +407,7 @@ describe('LikesService', () => {
         LIKE_SENT_EVENT,
         expect.objectContaining({
           notifyRecipientAnonymously: true,
-          senderMaskedHint: '+91 •8•••4••1•',
+          senderMaskedHint: '91X8XXX4XX1X',
           senderHintIdentityType: IdentityType.PHONE,
         }),
       );
@@ -445,7 +445,7 @@ describe('LikesService', () => {
         expect.objectContaining({
           data: expect.objectContaining({
             senderHintIdentityId: 'sender-ig-id-1',
-            senderMaskedHint: '@j••••d•••9',
+            senderMaskedHint: '@jXXXXdXXX9',
           }),
         }),
       );

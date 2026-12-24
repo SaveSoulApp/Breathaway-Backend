@@ -138,19 +138,19 @@ Automated testing and Cloud Run deployments are orchestrated via `.github/workfl
 
 ```mermaid
 flowchart LR
-    PUSH_DEV["Push / Merge to develop"] --> T_DEV["tests.yaml<br/>(Prisma, Prettier, ESLint, tsc, Jest)"]
+    PUSH_DEV["Push / Merge to develop"] --> T_DEV["tests.yaml<br/>(Prisma, Prettier, ESLint, tsc, Jest, Migration Diff)"]
     T_DEV -->|"Pass"| ENV_DEV["GitHub Environment: Development"]
-    ENV_DEV --> D_DEV["deploy-development.yaml<br/>WIF Auth -> deploy.sh --env=dev -> /health"]
+    ENV_DEV --> D_DEV["deploy-development.yaml<br/>verify-prisma-migrations -> WIF Auth -> deploy.sh --env=dev -> /health"]
 
-    PUSH_MAIN["Push / Merge to main"] --> T_PROD["tests.yaml<br/>(Prisma, Prettier, ESLint, tsc, Jest)"]
+    PUSH_MAIN["Push / Merge to main"] --> T_PROD["tests.yaml<br/>(Prisma, Prettier, ESLint, tsc, Jest, Migration Diff)"]
     T_PROD -->|"Pass + Approval Gate"| ENV_PROD["GitHub Environment: Production"]
-    ENV_PROD --> D_PROD["deploy-production.yaml<br/>WIF Auth -> deploy.sh --env=prod -> /health"]
+    ENV_PROD --> D_PROD["deploy-production.yaml<br/>verify-prisma-migrations -> WIF Auth -> deploy.sh --env=prod -> /health & /ready"]
 ```
 
-- **`.github/workflows/tests.yaml`**: Reusable Quality Gates workflow executing Prisma client generation, formatting, linting, type-checking, and unit tests. All GitHub Actions (`tests.yaml`, `deploy-development.yaml`, `deploy-production.yaml`, `cleanup-cloud-run.yaml`, `ai-pr-review.yml`) pin `uses:` references to immutable release commit SHAs, enforce scoped workflow `permissions`, and sanitize PR context environment variables (`ai-pr-review.yml`).
+- **`.github/workflows/tests.yaml`**: Reusable Quality Gates workflow executing Prisma client generation, formatting, linting, type-checking, unit tests, and an ephemeral `postgres:16` Prisma migration check (`prisma migrate deploy` + `prisma migrate diff --exit-code` to block unmigrated `schema.prisma` edits). All GitHub Actions (`tests.yaml`, `deploy-development.yaml`, `deploy-production.yaml`, `cleanup-cloud-run.yaml`, `ai-pr-review.yml`) pin `uses:` references to immutable release commit SHAs, enforce scoped workflow `permissions`, and sanitize PR context environment variables (`ai-pr-review.yml`).
 - **Workload Identity Federation (`scripts/setup/setup-wif.sh`)**: Grants least-privilege CI/CD roles (omitting project-wide `roles/storage.admin` and `roles/viewer`), scoping `roles/iam.serviceAccountUser` strictly to `backend-service` and `maintenance-runner`, scoping `roles/storage.objectAdmin` to `${PROJECT_ID}_cloudbuild`, and restricting the WIF attribute condition to `main`, `develop`, and `refs/tags/*`.
-- **`.github/workflows/deploy-development.yaml`**: Auto-deploys `develop` merges to the `Development` environment using Workload Identity Federation (`WIF_PROVIDER` / `WIF_SERVICE_ACCOUNT`), runs `scripts/deploy/deploy.sh --env=dev`, and verifies `/health`.
-- **`.github/workflows/deploy-production.yaml`**: Deploys `main` merges to the `Production` environment (gated by GitHub Environment reviewers), runs `scripts/deploy/deploy.sh --env=prod`, and verifies `/health`.
+- **`.github/workflows/deploy-development.yaml`**: Auto-deploys `develop` merges to the `Development` environment after verifying that all Prisma migrations are applied (`verify-prisma-migrations` using `DATABASE_DIRECT_URL`), authenticating via Workload Identity Federation (`WIF_PROVIDER` / `WIF_SERVICE_ACCOUNT`), running `scripts/deploy/deploy.sh --env=dev`, and verifying `/health`.
+- **`.github/workflows/deploy-production.yaml`**: Deploys `main` merges to the `Production` environment (gated by GitHub Environment reviewers) after verifying that all Prisma migrations are applied (`verify-prisma-migrations` using `DATABASE_DIRECT_URL`), running `scripts/deploy/deploy.sh --env=prod`, and verifying `/health` and `/ready`.
 
 ---
 

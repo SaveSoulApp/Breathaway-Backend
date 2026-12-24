@@ -19,7 +19,7 @@ export class WhatsAppTemplateMetadataResponseDto {
 
   @ApiProperty({
     description: 'Canonical Meta-approved template name registered in LiteApp',
-    example: 'breathaway_someone_liked_you_hint_v1',
+    example: 'breathaway_someone_liked_you_hint_v2',
   })
   @Expose()
   templateName: string;

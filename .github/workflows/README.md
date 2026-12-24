@@ -8,25 +8,28 @@ All cloud-interacting workflows use **Node 24 Action runtime** (`FORCE_JAVASCRIP
 
 ## Workflows Inventory
 
-| Workflow                            | File                                                 | Triggers                                                    | Purpose                                                                                                                                                                                                         |
-| :---------------------------------- | :--------------------------------------------------- | :---------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **CI — Lint, Type-check & Tests**   | [tests.yaml](./tests.yaml)                           | PRs to `main`, `master`, `develop`; `workflow_call`; manual | Runs `prisma generate`, ESLint, `tsc --noEmit`, `nest build`, and Jest unit tests with coverage                                                                                                                 |
-| **CD — Deploy to Development**      | [deploy-development.yaml](./deploy-development.yaml) | Push to `develop`; manual                                   | Runs `tests.yaml` quality gates, deploys `backend-service` & `maintenance-service` to Dev Cloud Run, verifies `/health`                                                                                         |
-| **CD — Deploy to Production**       | [deploy-production.yaml](./deploy-production.yaml)   | Push to `main`; manual                                      | Runs `tests.yaml` quality gates, deploys both services to Prod Cloud Run (gated by `Production` GitHub Environment reviewers), verifies `/health` and `/ready`                                                  |
-| **AI PR Review**                    | [ai-pr-review.yml](./ai-pr-review.yml)               | PR `opened` / `reopened`; manual                            | Generates sanitized git diff (`<= 900 KB`, excluding lockfiles/tests/build artifacts), calls Gemini (`gemini-3.1-flash-lite`), and updates the PR description between `<!-- ai-pr-review-start/end -->` markers |
-| **Cleanup Old Cloud Run Revisions** | [cleanup-cloud-run.yaml](./cleanup-cloud-run.yaml)   | Cron (`0 2 * * 0`, Sundays 02:00 UTC); manual               | Runs [scripts/maintenance/cleanup-cloud-run.py](../../scripts/maintenance/cleanup-cloud-run.py) against `Development` environment                                                                               |
+| Workflow                            | File                                                 | Triggers                                                    | Purpose                                                                                                                                                                                                              |
+| :---------------------------------- | :--------------------------------------------------- | :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **CI — Lint, Type-check & Tests**   | [tests.yaml](./tests.yaml)                           | PRs to `main`, `master`, `develop`; `workflow_call`; manual | Runs `prisma generate`, ESLint, `tsc --noEmit`, `nest build`, Jest unit tests with coverage, and a `postgres:16` Prisma migration/schema-sync check (`migrate deploy` + `migrate diff`)                              |
+| **CD — Deploy to Development**      | [deploy-development.yaml](./deploy-development.yaml) | Push to `develop`; manual                                   | Runs `tests.yaml` quality gates, verifies Prisma migrations (`prisma migrate status`), deploys `backend-service` & `maintenance-service` to Dev Cloud Run, verifies `/health`                                        |
+| **CD — Deploy to Production**       | [deploy-production.yaml](./deploy-production.yaml)   | Push to `main`; manual                                      | Runs `tests.yaml` quality gates, verifies Prisma migrations (`prisma migrate status`), deploys both services to Prod Cloud Run (gated by `Production` GitHub Environment reviewers), verifies `/health` and `/ready` |
+| **AI PR Review**                    | [ai-pr-review.yml](./ai-pr-review.yml)               | PR `opened` / `reopened`; manual                            | Generates sanitized git diff (`<= 900 KB`, excluding lockfiles/tests/build artifacts), calls Gemini (`gemini-3.1-flash-lite`), and updates the PR description between `<!-- ai-pr-review-start/end -->` markers      |
+| **Cleanup Old Cloud Run Revisions** | [cleanup-cloud-run.yaml](./cleanup-cloud-run.yaml)   | Cron (`0 2 * * 0`, Sundays 02:00 UTC); manual               | Runs [scripts/maintenance/cleanup-cloud-run.py](../../scripts/maintenance/cleanup-cloud-run.py) against `Development` environment                                                                                    |
 
 ---
 
 ## Deployment Flow
 
 ```text
-PR opened ──────────────────────► tests.yaml (Lint, tsc, Build, Jest)
+PR opened ──────────────────────► tests.yaml (Lint, tsc, Build, Jest, Prisma migrate deploy + diff)
                                       + ai-pr-review.yml (PR review block in body)
 
 Push to develop / main ─────────► tests.yaml (Quality Gates)
                                       │
                                       ▼ (requires pass + Environment approval)
+                                  verify-prisma-migrations (prisma migrate status)
+                                      │
+                                      ▼ (all migrations applied)
                                   google-github-actions/auth@v2 (WIF OIDC)
                                       │
                                       ▼
@@ -47,12 +50,13 @@ Push to develop / main ─────────► tests.yaml (Quality Gates)
 
 ### Environment / Repository Secrets
 
-| Secret                | Used By                                   | Purpose                                                                                                                 |
-| :-------------------- | :---------------------------------------- | :---------------------------------------------------------------------------------------------------------------------- |
-| `WIF_PROVIDER`        | `deploy-*.yaml`, `cleanup-cloud-run.yaml` | Full Workload Identity Provider resource name (`projects/.../locations/global/workloadIdentityPools/.../providers/...`) |
-| `WIF_SERVICE_ACCOUNT` | `deploy-*.yaml`, `cleanup-cloud-run.yaml` | Target GCP service account email impersonated via OIDC                                                                  |
-| `GEMINI_API_KEY`      | `ai-pr-review.yml`                        | Gemini API key sent via `x-goog-api-key` header for automated PR reviews                                                |
-| `GITHUB_TOKEN`        | `ai-pr-review.yml`                        | Built-in workflow token (`pull-requests: write`) used to read PR metadata and update the PR body                        |
+| Secret                | Used By                                             | Purpose                                                                                                                                       |
+| :-------------------- | :-------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WIF_PROVIDER`        | `deploy-*.yaml`, `cleanup-cloud-run.yaml`           | Full Workload Identity Provider resource name (`projects/.../locations/global/workloadIdentityPools/.../providers/...`)                       |
+| `WIF_SERVICE_ACCOUNT` | `deploy-*.yaml`, `cleanup-cloud-run.yaml`           | Target GCP service account email impersonated via OIDC                                                                                        |
+| `DATABASE_DIRECT_URL` | `deploy-development.yaml`, `deploy-production.yaml` | Environment-scoped direct PostgreSQL URL (Session mode `:5432`) used by `prisma migrate status` before deploying (`OPERATION_MODE=migration`) |
+| `GEMINI_API_KEY`      | `ai-pr-review.yml`                                  | Gemini API key sent via `x-goog-api-key` header for automated PR reviews                                                                      |
+| `GITHUB_TOKEN`        | `ai-pr-review.yml`                                  | Built-in workflow token (`pull-requests: write`) used to read PR metadata and update the PR body                                              |
 
 ---
 

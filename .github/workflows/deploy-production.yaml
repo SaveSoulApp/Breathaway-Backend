@@ -39,6 +39,13 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
+      - name: Verify Database Migrations
+        uses: ./.github/actions/verify-prisma-migrations
+        with:
+          database-direct-url: ${{ secrets.DATABASE_DIRECT_URL }}
+          environment-name: Production
+          migrate-command: pnpm run migrate:prod
+
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@7b53cdc2a387814ed14eec026287aac689ae8c9b # v2.1.9
         with:
