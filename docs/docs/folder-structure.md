@@ -28,6 +28,8 @@ Here is a high-level overview of the repository directories:
 └── pnpm-workspace.yaml    # Workspaces definition for pnpm
 ```
 
+> For a full catalog of internal and open-source skills stored under `.agents/skills/`, see [AI Agent Skills](./ai-skills.md).
+
 ---
 
 ## 📁 The `src/` Directory Structure
