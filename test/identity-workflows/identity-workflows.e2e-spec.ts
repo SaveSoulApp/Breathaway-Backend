@@ -7,6 +7,7 @@ import request from 'supertest';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { IdentityWorkflowsModule } from '@modules/identity-workflows/identity-workflows.module';
+import { NotificationsModule } from '@modules/notifications/notifications.module';
 import { NotificationsService } from '@modules/notifications/notifications.service';
 import { OneTimePasswordsService } from '@modules/one-time-passwords/one-time-passwords.service';
 import { PubSubEvent } from '@modules/pubsub/enums';
@@ -33,6 +34,7 @@ describe('IdentityWorkflows (e2e)', () => {
     const context = await createAuthTestApp([
       PubSubModule,
       IdentityWorkflowsModule,
+      NotificationsModule,
     ]);
     app = context.app;
     configService = app.get(ConfigService);
@@ -127,10 +129,13 @@ describe('IdentityWorkflows (e2e)', () => {
       });
       expect(identity).toBeDefined();
 
+      // Wait for async @OnEvent(INSTAGRAM_IDENTITY_LINKED_EVENT) listener
+      await new Promise((resolve) => setImmediate(resolve));
+
       expect(notificationsService.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({
           userIds: [user.id],
-          title: 'Identity Claimed',
+          title: 'Instagram Connected',
         }),
       );
     });

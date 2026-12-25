@@ -24,6 +24,10 @@ import {
   IdentityAddedEvent,
   IdentityRemovedEvent,
 } from '@modules/identities/events';
+import {
+  InstagramIdentityLinkedEvent,
+  InstagramVerificationFailedEvent,
+} from '@modules/identity-workflows/events';
 import { LikeSentEvent, LikeWithdrawnEvent } from '@modules/likes/events';
 import { LikesExpiredEvent } from '@modules/maintenance/events';
 import { MatchCreatedEvent } from '@modules/match-resolver/events';
@@ -1291,6 +1295,85 @@ describe('NotificationEventsListener', () => {
         'Failed to dispatch email verification OTP',
         expect.anything(),
       );
+    });
+  });
+
+  describe('handleInstagramIdentityLinked', () => {
+    it('should dispatch PUSH SYSTEM_ALERT when Instagram identity is linked', async () => {
+      const event = new InstagramIdentityLinkedEvent('user-1', 'jane_doe');
+
+      await listener.handleInstagramIdentityLinked(event);
+
+      expect(notificationsService.dispatch).toHaveBeenCalledWith({
+        userIds: ['user-1'],
+        channels: [NotificationChannel.PUSH],
+        title: 'Instagram Connected',
+        body: 'Your Instagram identity (jane_doe) has been successfully linked to your account.',
+        type: NotificationType.SYSTEM_ALERT,
+        category: NotificationCategory.SECURITY,
+        priority: NotificationPriority.HIGH,
+      });
+    });
+
+    it('should log error gracefully when dispatch fails', async () => {
+      notificationsService.dispatch.mockRejectedValue(
+        new Error('Dispatch error'),
+      );
+      const event = new InstagramIdentityLinkedEvent('user-1', 'jane_doe');
+
+      await expect(
+        listener.handleInstagramIdentityLinked(event),
+      ).resolves.not.toThrow();
+      expect(contextualLogger.error).toHaveBeenCalledWith(
+        'Failed to dispatch Instagram connected notification',
+        expect.objectContaining({
+          userId: 'user-1',
+          step: 'handle_instagram_identity_linked',
+        }),
+      );
+    });
+  });
+
+  describe('handleInstagramVerificationFailed', () => {
+    it('should dispatch mismatch alert when reason is HANDLE_MISMATCH', async () => {
+      const event = new InstagramVerificationFailedEvent(
+        'user-1',
+        'actual_user',
+        'HANDLE_MISMATCH',
+        'expected_user',
+      );
+
+      await listener.handleInstagramVerificationFailed(event);
+
+      expect(notificationsService.dispatch).toHaveBeenCalledWith({
+        userIds: ['user-1'],
+        channels: [NotificationChannel.PUSH],
+        title: 'Instagram Verification Failed',
+        body: 'The Instagram account you messaged from (@actual_user) does not match the handle you entered (@expected_user).',
+        type: NotificationType.SYSTEM_ALERT,
+        category: NotificationCategory.SECURITY,
+        priority: NotificationPriority.HIGH,
+      });
+    });
+
+    it('should dispatch conflict alert when reason is ALREADY_CLAIMED', async () => {
+      const event = new InstagramVerificationFailedEvent(
+        'user-1',
+        'taken_user',
+        'ALREADY_CLAIMED',
+      );
+
+      await listener.handleInstagramVerificationFailed(event);
+
+      expect(notificationsService.dispatch).toHaveBeenCalledWith({
+        userIds: ['user-1'],
+        channels: [NotificationChannel.PUSH],
+        title: 'Instagram Verification Failed',
+        body: 'The Instagram account (@taken_user) is already linked to another account.',
+        type: NotificationType.SYSTEM_ALERT,
+        category: NotificationCategory.SECURITY,
+        priority: NotificationPriority.HIGH,
+      });
     });
   });
 });

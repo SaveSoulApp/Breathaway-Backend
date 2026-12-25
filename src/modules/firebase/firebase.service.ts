@@ -125,6 +125,7 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
    *
    * @param phoneNumber - E.164 formatted phone number (e.g. +919876543210).
    * @returns The UserRecord or null if not found.
+   * @throws When Firebase Admin fails with any error other than `auth/user-not-found`.
    */
   async getUserByPhoneNumber(phoneNumber: string): Promise<UserRecord | null> {
     try {
@@ -139,7 +140,7 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
         step: 'get_user_by_phone',
         err: serializeError(error),
       });
-      return null;
+      throw error;
     }
   }
 
@@ -149,6 +150,7 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
    *
    * @param email - Normalized email address.
    * @returns The UserRecord or null if not found.
+   * @throws When Firebase Admin fails with any error other than `auth/user-not-found`.
    */
   async getUserByEmail(email: string): Promise<UserRecord | null> {
     try {
@@ -163,7 +165,7 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
         step: 'get_user_by_email',
         err: serializeError(error),
       });
-      return null;
+      throw error;
     }
   }
 

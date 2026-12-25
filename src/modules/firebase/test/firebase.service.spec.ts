@@ -330,6 +330,21 @@ describe('FirebaseService', () => {
       const result = await service.getUserByPhoneNumber('+919876543210');
       expect(result).toBeNull();
     });
+
+    it('should log error and rethrow on non-404 Firebase Admin failure', async () => {
+      const internalErr = Object.assign(new Error('Firebase timeout'), {
+        code: 'auth/internal-error',
+      });
+      mockAuth.getUserByPhoneNumber.mockRejectedValue(internalErr);
+
+      await expect(
+        service.getUserByPhoneNumber('+919876543210'),
+      ).rejects.toThrow(internalErr);
+      expect(mockLoggerService.error).toHaveBeenCalledWith(
+        'Failed to fetch Firebase user by phone number',
+        expect.objectContaining({ step: 'get_user_by_phone' }),
+      );
+    });
   });
 
   describe('getUserByEmail', () => {
@@ -349,6 +364,21 @@ describe('FirebaseService', () => {
 
       const result = await service.getUserByEmail('user@example.com');
       expect(result).toBeNull();
+    });
+
+    it('should log error and rethrow on non-404 Firebase Admin email lookup failure', async () => {
+      const internalErr = Object.assign(new Error('Firebase unavailable'), {
+        code: 'auth/internal-error',
+      });
+      mockAuth.getUserByEmail.mockRejectedValue(internalErr);
+
+      await expect(service.getUserByEmail('user@example.com')).rejects.toThrow(
+        internalErr,
+      );
+      expect(mockLoggerService.error).toHaveBeenCalledWith(
+        'Failed to fetch Firebase user by email',
+        expect.objectContaining({ step: 'get_user_by_email' }),
+      );
     });
   });
 

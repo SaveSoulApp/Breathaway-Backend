@@ -22,6 +22,7 @@ import {
 
 import { ApiStandardErrors } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
+import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard';
@@ -85,6 +86,7 @@ export class PaymentRoutesAdminController extends BaseController {
     description:
       'Invalid priority step, invalid amount range, or cannot create only gateway disabled.',
   })
+  @SerializeExpose(PaymentRouteResponseDto)
   async createRoute(
     @Body() dto: CreatePaymentRouteRequestDto,
   ): Promise<PaymentRouteResponseDto> {
@@ -107,6 +109,7 @@ export class PaymentRoutesAdminController extends BaseController {
     description: 'List of payment gateway routes.',
     type: [PaymentRouteResponseDto],
   })
+  @SerializeExpose(PaymentRouteResponseDto)
   async listRoutes(
     @Query() query: ListPaymentRoutesQueryDto,
   ): Promise<PaymentRouteResponseDto[]> {
@@ -134,6 +137,7 @@ export class PaymentRoutesAdminController extends BaseController {
     status: HttpStatus.BAD_REQUEST,
     description: 'Route IDs payload does not match all routes for the country.',
   })
+  @SerializeExpose(PaymentRouteResponseDto)
   async reorderRoutes(
     @Body() dto: ReorderPaymentRoutesRequestDto,
   ): Promise<PaymentRouteResponseDto[]> {
@@ -163,6 +167,7 @@ export class PaymentRoutesAdminController extends BaseController {
     status: HttpStatus.NOT_FOUND,
     description: 'Payment gateway route not found.',
   })
+  @SerializeExpose(PaymentRouteResponseDto)
   async getRouteById(
     @Param('id') id: string,
   ): Promise<PaymentRouteResponseDto> {
@@ -199,6 +204,7 @@ export class PaymentRoutesAdminController extends BaseController {
     description:
       'Invalid priority step, invalid amount range, or cannot disable the only active gateway for the country.',
   })
+  @SerializeExpose(PaymentRouteResponseDto)
   async updateRoute(
     @Param('id') id: string,
     @Body() dto: UpdatePaymentRouteRequestDto,
@@ -236,6 +242,7 @@ export class PaymentRoutesAdminController extends BaseController {
     status: HttpStatus.NOT_FOUND,
     description: 'Payment gateway route not found.',
   })
+  @SerializeExpose(PaymentRouteResponseDto)
   async toggleRoute(@Param('id') id: string): Promise<PaymentRouteResponseDto> {
     return this.paymentRoutesService.toggleRoute(id);
   }
