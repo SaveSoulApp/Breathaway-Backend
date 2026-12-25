@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import { IdentityType } from '@prisma/client';
@@ -32,6 +32,7 @@ describe('EmailVerificationService', () => {
   let prisma: MockPrismaService;
   let encryption: jest.Mocked<IdentityCryptoService>;
   let redisService: {
+    isConfigured: boolean;
     get: jest.Mock;
     set: jest.Mock;
     del: jest.Mock;
@@ -77,6 +78,7 @@ describe('EmailVerificationService', () => {
     clsService = { get: jest.fn() };
 
     redisService = {
+      isConfigured: true,
       get: jest.fn(),
       set: jest.fn(),
       del: jest.fn(),
@@ -389,6 +391,35 @@ describe('EmailVerificationService', () => {
       await expect(service.verifyEmailOtp(mockUserId, dto)).rejects.toThrow(
         'Maximum verification attempts exceeded. Please request a new code.',
       );
+    });
+
+    it('should throw ServiceUnavailableException (503) when Redis is not configured', async () => {
+      // Arrange
+      redisService.isConfigured = false;
+      const dto: VerifyEmailOtpRequestDto = {
+        email: mockEmail,
+        otp: '482910',
+      };
+
+      // Act & Assert
+      await expect(service.verifyEmailOtp(mockUserId, dto)).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+      expect(redisService.eval).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when Redis is unconfigured on sendEmailOtp', () => {
+    it('should throw ServiceUnavailableException (503) rather than 429', async () => {
+      // Arrange
+      redisService.isConfigured = false;
+      const dto: SendEmailOtpRequestDto = { email: mockEmail };
+
+      // Act & Assert
+      await expect(service.sendEmailOtp(mockUserId, dto)).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+      expect(redisService.eval).not.toHaveBeenCalled();
     });
   });
 });

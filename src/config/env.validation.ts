@@ -78,15 +78,26 @@ export const envValidationSchema = Joi.object({
   REDIS_URL: whenProduction(
     Joi.string()
       .pattern(/^rediss:\/\//i)
+      .required()
       .messages({
         'string.pattern.base':
           'REDIS_URL must use rediss:// (TLS) in production',
-      })
-      .optional(),
+        'any.required': 'REDIS_URL is required in production',
+      }),
     Joi.string().optional(),
   ),
-  REDIS_CONNECT_TIMEOUT_MS: Joi.number().integer().positive().default(5000),
-  REDIS_COMMAND_TIMEOUT_MS: Joi.number().integer().positive().default(3000),
+  REDIS_CONNECT_TIMEOUT_MS: Joi.number().integer().positive().default(1500),
+  REDIS_COMMAND_TIMEOUT_MS: Joi.number().integer().positive().default(2000),
+  REDIS_CIRCUIT_FAILURE_THRESHOLD: Joi.number()
+    .integer()
+    .min(1)
+    .max(20)
+    .default(2),
+  REDIS_CIRCUIT_COOLDOWN_MS: Joi.number()
+    .integer()
+    .min(1000)
+    .max(120000)
+    .default(15000),
   IS_THROTTLING_ENABLED_VIA_REDIS: Joi.boolean().default(true),
   THROTTLING_REDIS_ENABLED: Joi.boolean().optional(),
 

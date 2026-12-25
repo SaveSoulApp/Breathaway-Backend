@@ -5,6 +5,7 @@ import {
   forwardRef,
   Inject,
   Injectable,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { IdentityType } from '@prisma/client';
 
@@ -297,7 +298,9 @@ export class EmailVerificationService extends BaseService {
     );
 
     if (!result) {
-      return { allowed: false };
+      throw new ServiceUnavailableException(
+        'Email verification storage is unavailable: Redis is not configured',
+      );
     }
 
     const [status, reason, countStr] = result;
@@ -326,11 +329,17 @@ export class EmailVerificationService extends BaseService {
    * @returns Expiration and resend cooldown durations.
    * @throws {ConflictException} When the email is already linked to the caller's account.
    * @throws {OtpRateLimitExceededException} When user/email cooldown or hourly cap is exceeded.
+   * @throws {ServiceUnavailableException} When Redis is unconfigured or unavailable.
    */
   async sendEmailOtp(
     userId: string,
     dto: SendEmailOtpRequestDto,
   ): Promise<SendEmailOtpResponseDto> {
+    if (!this.redisService.isConfigured) {
+      throw new ServiceUnavailableException(
+        'Email verification storage is unavailable: Redis is not configured',
+      );
+    }
     const normalizedEmail = normalizeIdentityValue(
       dto.email,
       IdentityType.EMAIL,
@@ -503,11 +512,17 @@ export class EmailVerificationService extends BaseService {
    * @returns Masked representation of the newly verified identity.
    * @throws {InvalidOtpException} When OTP is expired, invalid, or max attempts exceeded.
    * @throws {IdentityAlreadyClaimedException} When the email is already claimed by another user.
+   * @throws {ServiceUnavailableException} When Redis is unconfigured or unavailable.
    */
   async verifyEmailOtp(
     userId: string,
     dto: VerifyEmailOtpRequestDto,
   ): Promise<IdentityResponseDto> {
+    if (!this.redisService.isConfigured) {
+      throw new ServiceUnavailableException(
+        'Email verification is unavailable: Redis is not configured',
+      );
+    }
     const normalizedEmail = normalizeIdentityValue(
       dto.email,
       IdentityType.EMAIL,
