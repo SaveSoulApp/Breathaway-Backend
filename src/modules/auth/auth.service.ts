@@ -1,5 +1,11 @@
 import { Injectable, Optional } from '@nestjs/common';
-import { AuthCredentialType, IdentityType, LikeStatus } from '@prisma/client';
+import {
+  AuthCredentialType,
+  IdentityType,
+  LikeStatus,
+  Prisma,
+  User,
+} from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
@@ -599,70 +605,82 @@ export class AuthService extends BaseService {
       identityType,
     });
 
-    // 2. Check if current user already has an active credential of this type
-    const existingUserCred = await this.prisma.authCredential.findFirst({
-      where: {
-        userId,
-        type: credentialType,
-        deletedAt: null,
-      },
-    });
-    if (existingUserCred) {
-      this.logger.warn(
-        'Add secondary auth failed: user already has an active credential of this type',
-        {
+    // 2. Verify user exists, acquire per-user row lock, check active uniqueness,
+    //    and create Identity + AuthCredential atomically inside a single transaction.
+    let claimedGhostIdentity = false;
+    let user: User;
+    try {
+      user = await this.prisma.$transaction(async (tx) => {
+        if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+        }
+
+        // Check if current user already has an active credential of this type
+        const existingUserCred = await tx.authCredential.findFirst({
+          where: {
+            userId,
+            type: credentialType,
+            deletedAt: null,
+          },
+        });
+        if (existingUserCred) {
+          this.logger.warn(
+            'Add secondary auth failed: user already has an active credential of this type',
+            {
+              ...ctx,
+              step: 'user_credential_check',
+              credentialType,
+            },
+          );
+          throw new CredentialAlreadyLinkedException(
+            CryptoUtils.equals(
+              existingUserCred.valueHash,
+              publicValueData.publicValueHash,
+            )
+              ? 'This credential is already linked to your account'
+              : 'A credential of this type is already linked to this account',
+          );
+        }
+        this.logger.debug('User credential check passed', {
           ...ctx,
           step: 'user_credential_check',
-          credentialType,
-        },
-      );
-      throw new CredentialAlreadyLinkedException(
-        CryptoUtils.equals(
-          existingUserCred.valueHash,
-          publicValueData.publicValueHash,
-        )
-          ? 'This credential is already linked to your account'
-          : 'A credential of this type is already linked to this account',
-      );
-    }
-    this.logger.debug('User credential check passed', {
-      ...ctx,
-      step: 'user_credential_check',
-    });
+        });
 
-    // 3. Check global uniqueness — active credentials only
-    const existingCred = await this.prisma.authCredential.findFirst({
-      where: { valueHash: publicValueData.publicValueHash, deletedAt: null },
-    });
-    if (existingCred) {
-      this.logger.warn('Add secondary auth failed: credential already in use', {
-        ...ctx,
-        step: 'uniqueness_check',
-      });
-      throw new AccountAlreadyExistsException();
-    }
-    this.logger.debug('Uniqueness check passed', {
-      ...ctx,
-      step: 'uniqueness_check',
-    });
+        // Check global uniqueness — active credentials only
+        const existingCred = await tx.authCredential.findFirst({
+          where: {
+            valueHash: publicValueData.publicValueHash,
+            deletedAt: null,
+          },
+        });
+        if (existingCred) {
+          this.logger.warn(
+            'Add secondary auth failed: credential already in use',
+            {
+              ...ctx,
+              step: 'uniqueness_check',
+            },
+          );
+          throw new AccountAlreadyExistsException();
+        }
+        this.logger.debug('Uniqueness check passed', {
+          ...ctx,
+          step: 'uniqueness_check',
+        });
 
-    // 4. Verify user exists
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-    });
-    if (!user) {
-      this.logger.warn('Add secondary auth failed: user not found', {
-        ...ctx,
-        step: 'user_lookup',
-      });
-      throw new UserNotFoundException();
-    }
-    this.logger.debug('User found', { ...ctx, step: 'user_lookup' });
+        // Verify user exists
+        const txUser = await tx.user.findUnique({
+          where: { id: userId },
+        });
+        if (!txUser) {
+          this.logger.warn('Add secondary auth failed: user not found', {
+            ...ctx,
+            step: 'user_lookup',
+          });
+          throw new UserNotFoundException();
+        }
+        this.logger.debug('User found', { ...ctx, step: 'user_lookup' });
 
-    // 5. Encrypt and create Identity + AuthCredential atomically
-    let claimedGhostIdentity = false;
-    try {
-      await this.prisma.$transaction(async (tx) => {
         const existingIdentity = await tx.identity.findUnique({
           where: {
             type_publicValueHash: {
@@ -690,7 +708,7 @@ export class AuthService extends BaseService {
           const updatedIdentity = await tx.identity.update({
             where: { id: existingIdentity.id },
             data: {
-              userId: user.id,
+              userId: txUser.id,
               isVerified: true,
               verifiedAt: DateUtil.now(),
               ...publicValueData,
@@ -708,7 +726,7 @@ export class AuthService extends BaseService {
             data: {
               type: identityType,
               ...publicValueData,
-              userId: user.id,
+              userId: txUser.id,
               isVerified: true,
               verifiedAt: DateUtil.now(),
             },
@@ -723,13 +741,13 @@ export class AuthService extends BaseService {
 
         // Determine if this should be primary (if user has no primary credential yet, set true)
         const primaryCount = await tx.authCredential.count({
-          where: { userId: user.id, isPrimary: true, deletedAt: null },
+          where: { userId: txUser.id, isPrimary: true, deletedAt: null },
         });
         const isPrimary = primaryCount === 0;
 
         await tx.authCredential.create({
           data: {
-            userId: user.id,
+            userId: txUser.id,
             type: credentialType,
             valueHash: publicValueData.publicValueHash,
             valueMasked: publicValueData.publicValueMasked ?? null,
@@ -743,11 +761,38 @@ export class AuthService extends BaseService {
           identityId,
           isPrimary,
         });
+
+        return txUser;
       });
     } catch (err) {
       // Domain exceptions (e.g. SocialAccountAlreadyLinkedException) already have a
       // warn log at the throw site — only log at error for unexpected infra failures.
       if (err instanceof DomainException) throw err;
+
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002'
+      ) {
+        const rawTarget = JSON.stringify(err.meta ?? {});
+        if (
+          rawTarget.includes('valueHash') ||
+          rawTarget.includes('publicValueHash')
+        ) {
+          this.logger.warn(
+            'Add secondary auth raced on valueHash unique index',
+            { ...ctx, step: 'uniqueness_check' },
+          );
+          throw new AccountAlreadyExistsException();
+        }
+        this.logger.warn(
+          'Add secondary auth raced on active credential type unique index',
+          { ...ctx, step: 'user_credential_check', credentialType },
+        );
+        throw new CredentialAlreadyLinkedException(
+          'A credential of this type is already linked to this account',
+        );
+      }
+
       this.logger.error('Add secondary auth transaction failed', {
         ...ctx,
         step: 'link_credential',

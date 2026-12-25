@@ -8,6 +8,7 @@ import {
   AuthCredentialType,
   IdentityType,
   LikeStatus,
+  Prisma,
   User,
 } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
@@ -484,6 +485,43 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       await expect(
         service.addSecondaryAuth(mockUser.id, dto, AuthMethod.EMAIL),
       ).rejects.toThrow(AccountAlreadyExistsException);
+    });
+
+    it('should map P2002 on partial active credential index to CredentialAlreadyLinkedException', async () => {
+      const dto: AddSecondaryAuthRequestDto = {
+        uid: 'firebase-uid-google',
+        uidToken: 'google-id-token',
+      };
+
+      firebaseService.validateFirebaseToken.mockResolvedValue({
+        decodedToken: { email: 'race@gmail.com', email_verified: true } as any,
+        authMethod: {
+          method: AuthMethod.GOOGLE,
+          identifier: 'race@gmail.com',
+          isVerified: true,
+        },
+      });
+
+      prisma.authCredential.findFirst.mockResolvedValueOnce(null);
+      prisma.authCredential.findFirst.mockResolvedValueOnce(null);
+      prisma.user.findUnique.mockResolvedValue(mockUser);
+      prisma.identity.findUnique.mockResolvedValue(null);
+      prisma.identity.create.mockResolvedValue({
+        id: 'new-identity-id',
+        isVerified: true,
+      } as any);
+      prisma.authCredential.count.mockResolvedValue(1);
+      prisma.authCredential.create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+          code: 'P2002',
+          clientVersion: '7.8.0',
+          meta: { target: ['userId', 'type'] },
+        }),
+      );
+
+      await expect(
+        service.addSecondaryAuth(mockUser.id, dto, AuthMethod.EMAIL),
+      ).rejects.toThrow(CredentialAlreadyLinkedException);
     });
 
     it('should claim ghost identity and dispatch IDENTITY_CLAIMED Pub/Sub event', async () => {

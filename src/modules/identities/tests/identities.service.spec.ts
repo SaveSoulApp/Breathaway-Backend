@@ -1140,6 +1140,28 @@ describe('IdentitiesService', () => {
     });
   });
 
+  describe('decryptPublicValueFromRecord', () => {
+    it('should decrypt inline crypto columns without querying prisma.identity', async () => {
+      // Arrange
+      const inlineRecord = {
+        publicValueCiphertext: Buffer.from('cipher-text'),
+        publicValueIv: Buffer.from('iv'),
+        publicValueTag: Buffer.from('tag'),
+        publicValueWrappedKey: Buffer.from('wrapped-key'),
+        publicValueKeyId: 'key-id',
+      };
+      encryption.decryptPublicValue.mockResolvedValue('inline@example.com');
+
+      // Act
+      const result = await service.decryptPublicValueFromRecord(inlineRecord);
+
+      // Assert
+      expect(prisma.identity.findUnique).not.toHaveBeenCalled();
+      expect(encryption.decryptPublicValue).toHaveBeenCalledWith(inlineRecord);
+      expect(result).toBe('inline@example.com');
+    });
+  });
+
   describe('getSenderCountryCode', () => {
     it('should return null when sender has no verified PHONE identity', async () => {
       // Arrange

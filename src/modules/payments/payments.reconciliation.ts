@@ -16,6 +16,7 @@ import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { runInTransactionWithPostCommit } from '@infrastructure/database/transaction.utils';
 import { CreditsService } from '@modules/credits/credits.service';
 import { TransactionsService } from '@modules/transactions/transactions.service';
 
@@ -280,7 +281,7 @@ export class PaymentsReconciliationService extends BaseService {
       : TransactionEnvironment.SANDBOX;
 
     try {
-      await this.prisma.$transaction(async (tx) => {
+      await runInTransactionWithPostCommit(this.prisma, async (tx) => {
         await tx.paymentOrder.update({
           where: { id: order.id, status: PaymentOrderStatus.PENDING },
           data: { status: PaymentOrderStatus.PAID },

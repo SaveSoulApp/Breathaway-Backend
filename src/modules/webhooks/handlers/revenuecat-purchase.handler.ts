@@ -11,6 +11,7 @@ import { isProductionEnvironment } from '@common/utils/env.utils';
 import { BaseHandler } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { runInTransactionWithPostCommit } from '@infrastructure/database/transaction.utils';
 import { CreditsService } from '@modules/credits/credits.service';
 import { SubscriptionPlansService } from '@modules/subscriptions/services/subscription-plans.service';
 import { TransactionsService } from '@modules/transactions/transactions.service';
@@ -134,7 +135,7 @@ export class RevenueCatPurchaseHandler
     }
 
     try {
-      await this.prisma.$transaction(async (tx) => {
+      await runInTransactionWithPostCommit(this.prisma, async (tx) => {
         const transaction = await this.transactionsService.record(
           {
             userId: userId ?? undefined,

@@ -10,9 +10,8 @@ import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { AuditActionType } from '@modules/audit/dto';
 import { BlocksService } from '@modules/blocks/blocks.service';
+import { buildActiveLikeFilter } from '@modules/likes/likes.types';
 import { MatchesService } from '@modules/matches/matches.service';
-
-import { ACTIVE_LIKE_FILTER } from '@modules/likes/likes.types';
 
 import { MATCH_CREATED_EVENT, MatchCreatedEvent } from './events';
 
@@ -234,10 +233,10 @@ export class MatchResolverService extends BaseService {
         deletedAt: null,
         // Only admit likes that have not yet expired. Permanent likes
         // (expiresAt = null) always pass. Time-limited likes must still be
-        // within their window. ACTIVE_LIKE_FILTER handles both cases correctly —
+        // within their window. buildActiveLikeFilter() handles both cases —
         // a plain { gt: now } would silently exclude all permanent likes because
         // NULL > X evaluates to UNKNOWN (not TRUE) in SQL.
-        ...ACTIVE_LIKE_FILTER,
+        ...buildActiveLikeFilter(),
       },
       select: {
         id: true,

@@ -10,7 +10,7 @@ import { AuditActionType } from '@modules/audit/dto';
 import { IdentityAlreadyClaimedException } from '@modules/identities/application/exceptions';
 import { IdentitiesService } from '@modules/identities/identities.service';
 import { InstagramService } from '@modules/instagram/instagram.service';
-import { ACTIVE_LIKE_FILTER } from '@modules/likes/likes.types';
+import { buildActiveLikeFilter } from '@modules/likes/likes.types';
 import {
   LikeSummary,
   MatchResolverService,
@@ -357,7 +357,7 @@ export class IdentityWorkflowsService extends BaseService {
         targetIdentityId: { in: identityIds },
         status: LikeStatus.PENDING,
         deletedAt: null,
-        ...ACTIVE_LIKE_FILTER,
+        ...buildActiveLikeFilter(),
       },
       select: {
         id: true,

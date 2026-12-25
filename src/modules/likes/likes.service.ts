@@ -12,6 +12,7 @@ import { CryptoUtils } from '@core/crypto/crypto.utils';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { runInTransactionWithPostCommit } from '@infrastructure/database/transaction.utils';
 import { AuditActionType } from '@modules/audit/dto';
 import { BlocksService } from '@modules/blocks/blocks.service';
 import { CreditsService } from '@modules/credits/credits.service';
@@ -43,7 +44,7 @@ import {
   LikeWithdrawnEvent,
 } from './events';
 import {
-  ACTIVE_LIKE_FILTER,
+  buildActiveLikeFilter,
   CreateLikeResult,
   LIKE_SELECT,
   RawLike,
@@ -63,6 +64,7 @@ import {
  */
 @Injectable()
 export class LikesService extends BaseService {
+  private static readonly DECRYPT_BATCH_CONCURRENCY = 10;
   constructor(
     logger: LoggerService,
     private readonly prisma: PrismaService,
@@ -173,7 +175,7 @@ export class LikesService extends BaseService {
         // An expired PENDING like (expiresAt in the past) is also treated as
         // inactive — the upsert path will reactivate it with a fresh expiresAt.
         status: LikeStatus.PENDING,
-        ...ACTIVE_LIKE_FILTER,
+        ...buildActiveLikeFilter(),
       },
     });
 
@@ -420,7 +422,7 @@ export class LikesService extends BaseService {
         // An expired PENDING like (expiresAt in the past) is treated as
         // inactive — the upsert path will reactivate it with the new values.
         status: LikeStatus.PENDING,
-        ...ACTIVE_LIKE_FILTER,
+        ...buildActiveLikeFilter(),
       },
     });
 
@@ -533,7 +535,7 @@ export class LikesService extends BaseService {
       : null;
 
     try {
-      like = await this.prisma.$transaction(async (tx) => {
+      like = await runInTransactionWithPostCommit(this.prisma, async (tx) => {
         let persistedLike: CreateLikeResult;
 
         if (reusableLike) {
@@ -794,7 +796,7 @@ export class LikesService extends BaseService {
     });
 
     const totalPages = Math.ceil(total / safeLimit);
-    const data = await Promise.all(rows.map((r) => this.attachPublicValue(r)));
+    const data = await this.attachPublicValuesBatch(rows);
 
     return {
       data,
@@ -1209,18 +1211,63 @@ export class LikesService extends BaseService {
   }
 
   /**
-   * Delegates publicValue decryption to IdentitiesService, returning the enriched
-   * like shape with decrypted publicValue and matchId attached for the caller.
-   * Like label decryption is handled automatically by DecryptionInterceptor.
+   * Decrypts `publicValue` across a list of likes using bounded concurrency to avoid
+   * saturating KMS key-unwrap RPCs on cold Cloud Run containers when `limit` is high.
+   */
+  private async attachPublicValuesBatch<T extends RawLike>(rows: T[]) {
+    const results: Array<Awaited<ReturnType<typeof this.attachPublicValue>>> =
+      [];
+    for (
+      let i = 0;
+      i < rows.length;
+      i += LikesService.DECRYPT_BATCH_CONCURRENCY
+    ) {
+      const chunk = rows.slice(i, i + LikesService.DECRYPT_BATCH_CONCURRENCY);
+      const decryptedChunk = await Promise.all(
+        chunk.map((row) => this.attachPublicValue(row)),
+      );
+      results.push(...decryptedChunk);
+    }
+    return results;
+  }
+
+  /**
+   * Resolves decrypted `publicValue` using inline selected encryption columns when
+   * available (zero extra DB queries), falling back to `getDecryptedPublicValue`
+   * only when crypto columns were omitted. Strips all raw crypto fields from output.
    */
   private async attachPublicValue<T extends RawLike>(
     like: T,
     explicitMatchId?: string | null,
     overrideStatus?: LikeStatus,
   ) {
-    const publicValue = await this.identitiesService.getDecryptedPublicValue(
-      like.targetIdentity.id,
-    );
+    const {
+      publicValueCiphertext,
+      publicValueIv,
+      publicValueTag,
+      publicValueWrappedKey,
+      publicValueKeyId,
+      ...restTargetIdentity
+    } = like.targetIdentity;
+
+    const hasInlineCrypto =
+      publicValueCiphertext !== undefined &&
+      publicValueIv !== undefined &&
+      publicValueTag !== undefined &&
+      publicValueWrappedKey !== undefined &&
+      typeof publicValueKeyId === 'string';
+
+    const publicValue = hasInlineCrypto
+      ? await this.identitiesService.decryptPublicValueFromRecord({
+          publicValueCiphertext,
+          publicValueIv,
+          publicValueTag,
+          publicValueWrappedKey,
+          publicValueKeyId,
+        })
+      : await this.identitiesService.getDecryptedPublicValue(
+          like.targetIdentity.id,
+        );
 
     const status = overrideStatus ?? like.status;
     const matchId =
@@ -1236,7 +1283,7 @@ export class LikesService extends BaseService {
       matchId,
       label: like.label,
       targetIdentity: {
-        ...like.targetIdentity,
+        ...restTargetIdentity,
         publicValue,
       },
     };

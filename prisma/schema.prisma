@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
@@ -145,12 +146,11 @@ model AuthCredential {
   createdAt DateTime  @default(now()) @db.Timestamptz
   deletedAt DateTime? @db.Timestamptz
 
-  // Composite unique: allows a soft-deleted credential to share the same valueHash
-  // with a later active credential from the same user.
-  @@unique([valueHash, deletedAt])
-  // Composite unique: prevents two ACTIVE credentials of the same type per user;
-  // soft-deleted records don't conflict because deletedAt differs.
-  @@unique([userId, type, deletedAt])
+  // Partial unique: prevents two active credentials with the same valueHash
+  // while permitting historical soft-deleted records.
+  @@unique([valueHash], where: { deletedAt: null })
+  // Partial unique: prevents two active credentials of the same type per user.
+  @@unique([userId, type], where: { deletedAt: null })
   @@index([userId, deletedAt])
 }
 
@@ -281,6 +281,7 @@ model Block {
   @@index([blockerUserId, deletedAt, createdAt])
   @@index([blockerUserId, blockedPhoneHash, deletedAt])
   @@index([blockedPhoneHash, deletedAt])
+  @@index([blockedUserId, deletedAt])
 }
 
 model Device {

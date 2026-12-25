@@ -41,6 +41,7 @@ import { LikesConfig } from '../config/likes.config';
 import { CreateLikeRequestDto } from '../dto/request/create-like.request.dto';
 import { LIKE_SENT_EVENT, LIKE_WITHDRAWN_EVENT } from '../events';
 import { LikesService } from '../likes.service';
+import { buildActiveLikeFilter } from '../likes.types';
 
 describe('LikesService', () => {
   let service: LikesService;
@@ -48,7 +49,12 @@ describe('LikesService', () => {
   let configServiceMock: jest.Mocked<ConfigService>;
   let identityCryptoServiceMock: jest.Mocked<IdentityCryptoService>;
   let identitiesServiceMock: jest.Mocked<
-    Pick<IdentitiesService, 'getDecryptedPublicValue' | 'getSenderCountryCode'>
+    Pick<
+      IdentitiesService,
+      | 'decryptPublicValueFromRecord'
+      | 'getDecryptedPublicValue'
+      | 'getSenderCountryCode'
+    >
   >;
   let matchResolverServiceMock: jest.Mocked<MatchResolverService>;
   let creditsServiceMock: jest.Mocked<CreditsService>;
@@ -105,12 +111,21 @@ describe('LikesService', () => {
     targetIdentity: mockTargetIdentity,
   } as unknown as Like & { targetIdentity: Identity };
 
-  /** Expected shape after attachPublicValue adds publicValue. */
+  const mockPublicTargetIdentity: Record<string, unknown> = {
+    ...mockTargetIdentity,
+  };
+  delete mockPublicTargetIdentity.publicValueCiphertext;
+  delete mockPublicTargetIdentity.publicValueIv;
+  delete mockPublicTargetIdentity.publicValueTag;
+  delete mockPublicTargetIdentity.publicValueWrappedKey;
+  delete mockPublicTargetIdentity.publicValueKeyId;
+
+  /** Expected shape after attachPublicValue strips crypto columns and adds publicValue. */
   const mockLikeResponse = {
     ...mockLikeData,
     matchId: null,
     targetIdentity: {
-      ...mockTargetIdentity,
+      ...mockPublicTargetIdentity,
       publicValue: decryptedPublicValue,
     },
   };
@@ -145,6 +160,9 @@ describe('LikesService', () => {
     } as unknown as jest.Mocked<IdentityCryptoService>;
 
     identitiesServiceMock = {
+      decryptPublicValueFromRecord: jest
+        .fn()
+        .mockResolvedValue(decryptedPublicValue),
       getDecryptedPublicValue: jest
         .fn()
         .mockResolvedValue(decryptedPublicValue),
@@ -1013,6 +1031,68 @@ describe('LikesService', () => {
       expect(prisma.like.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: expectedWhere }),
       );
+    });
+
+    it('should decrypt inline crypto fields without N+1 queries and strip crypto buffers across >10 items', async () => {
+      // Arrange
+      const rows = Array.from({ length: 12 }, (_, idx) => ({
+        ...mockLikeData,
+        id: `like-${idx}`,
+        targetIdentity: {
+          id: `target-${idx}`,
+          type: IdentityType.EMAIL,
+          publicValueCiphertext: Buffer.from(`ct-${idx}`),
+          publicValueIv: Buffer.from(`iv-${idx}`),
+          publicValueTag: Buffer.from(`tag-${idx}`),
+          publicValueWrappedKey: Buffer.from(`wk-${idx}`),
+          publicValueKeyId: 'key-v1',
+        },
+      }));
+      prisma.like.findMany.mockResolvedValue(rows as any);
+      prisma.like.count.mockResolvedValue(12);
+      identitiesServiceMock.decryptPublicValueFromRecord.mockResolvedValue(
+        'batch@example.com',
+      );
+
+      // Act
+      const result = await service.findAllForUser(userId, {
+        page: 1,
+        limit: 20,
+      });
+
+      // Assert: 0 per-item lookup calls; 12 inline decrypts; crypto fields stripped
+      expect(
+        identitiesServiceMock.getDecryptedPublicValue,
+      ).not.toHaveBeenCalled();
+      expect(
+        identitiesServiceMock.decryptPublicValueFromRecord,
+      ).toHaveBeenCalledTimes(12);
+      expect(result.data).toHaveLength(12);
+      expect(result.data[0].targetIdentity).toEqual({
+        id: 'target-0',
+        type: IdentityType.EMAIL,
+        publicValue: 'batch@example.com',
+      });
+    });
+
+    it('buildActiveLikeFilter should evaluate fresh timestamps on every invocation', () => {
+      const t1 = new Date('2026-12-25T00:00:00.000Z');
+      const t2 = new Date('2026-12-26T00:00:00.000Z');
+      const nowSpy = jest
+        .spyOn(DateUtil, 'now')
+        .mockReturnValueOnce(t1)
+        .mockReturnValueOnce(t2);
+
+      const first = buildActiveLikeFilter();
+      const second = buildActiveLikeFilter();
+
+      expect(first).toEqual({
+        OR: [{ expiresAt: null }, { expiresAt: { gt: t1 } }],
+      });
+      expect(second).toEqual({
+        OR: [{ expiresAt: null }, { expiresAt: { gt: t2 } }],
+      });
+      nowSpy.mockRestore();
     });
   });
 
