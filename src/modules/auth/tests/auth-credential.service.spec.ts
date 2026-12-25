@@ -189,6 +189,7 @@ describe('AuthCredentialService', () => {
         data: expect.objectContaining({
           userId: 'user-new-1',
           isVerified: false,
+          deletedAt: null,
         }),
       });
       expect(pubSubPublisher.publish).toHaveBeenCalledWith(

@@ -1308,7 +1308,7 @@ describe('NotificationEventsListener', () => {
         userIds: ['user-1'],
         channels: [NotificationChannel.PUSH],
         title: 'Instagram Connected',
-        body: 'Your Instagram identity (jane_doe) has been successfully linked to your account.',
+        body: 'Your Instagram identity (@jane_doe) has been successfully linked to your account.',
         type: NotificationType.SYSTEM_ALERT,
         category: NotificationCategory.SECURITY,
         priority: NotificationPriority.HIGH,

@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
 import { PrismaService } from './prisma.service';
@@ -5,6 +6,7 @@ import { PrismaService } from './prisma.service';
 type PostCommitCallback = () => void;
 
 const postCommitQueues = new WeakMap<object, PostCommitCallback[]>();
+const postCommitLogger = new Logger('TransactionPostCommit');
 
 /**
  * Registers `callback` to execute strictly after the surrounding managed
@@ -30,6 +32,10 @@ export function enqueuePostCommit(
 /**
  * Executes a Prisma interactive transaction and flushes any post-commit side effects
  * (domain events, Pub/Sub publishes, audit logs) strictly after PostgreSQL commits.
+ *
+ * Each post-commit callback is isolated so a synchronous failure in one side effect
+ * is logged without dropping remaining callbacks or misreporting a committed
+ * database transaction as rolled back.
  */
 export async function runInTransactionWithPostCommit<T>(
   prisma: PrismaService,
@@ -48,7 +54,14 @@ export async function runInTransactionWithPostCommit<T>(
   });
 
   for (const callback of queue) {
-    callback();
+    try {
+      callback();
+    } catch (error) {
+      postCommitLogger.error(
+        'Post-commit callback failed after transaction commit',
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 
   return result;

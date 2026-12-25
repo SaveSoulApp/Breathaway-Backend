@@ -162,7 +162,6 @@ export class RedisCircuitBreakerService {
     }
 
     if (this.circuitState === 'OPEN') {
-      this.openedAt = DateUtil.now().getTime();
       return;
     }
 

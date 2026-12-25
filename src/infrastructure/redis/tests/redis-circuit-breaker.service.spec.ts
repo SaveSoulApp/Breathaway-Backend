@@ -162,4 +162,26 @@ describe('RedisCircuitBreakerService', () => {
     expect(breaker.state).toBe('CLOSED');
     expect(breaker.canExecute()).toBe(true);
   });
+
+  it('does not reset OPEN cooldown when additional failures occur while circuit is OPEN', () => {
+    // Arrange
+    const nowSpy = jest
+      .spyOn(DateUtil, 'now')
+      .mockReturnValue(new Date(100000));
+    const breaker = createBreaker(2, 15000);
+    breaker.recordFailure(new Error('ETIMEDOUT'));
+    breaker.recordFailure(new Error('ETIMEDOUT'));
+    expect(breaker.state).toBe('OPEN');
+
+    // Act: failing /ready ping at +10s should not postpone HALF_OPEN past +15s
+    nowSpy.mockReturnValue(new Date(110000));
+    breaker.recordFailure(new Error('ETIMEDOUT'));
+    expect(breaker.canExecute()).toBe(false);
+
+    nowSpy.mockReturnValue(new Date(115000));
+
+    // Assert
+    expect(breaker.canExecute()).toBe(true);
+    expect(breaker.state).toBe('HALF_OPEN');
+  });
 });

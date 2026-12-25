@@ -162,6 +162,7 @@ export class AuthCredentialService extends BaseService {
               userId: newUser.id,
               isVerified,
               verifiedAt: isVerified ? DateUtil.now() : null,
+              deletedAt: null,
             },
           });
           identityId = updatedIdentity.id;

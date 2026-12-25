@@ -527,6 +527,10 @@ describe('ProfilesService', () => {
         where: { id: userId },
       });
       expect(prisma.$transaction).toHaveBeenCalled();
+      expect(mockTx.identity.findMany).toHaveBeenCalledWith({
+        where: { userId, deletedAt: null },
+        select: { id: true, type: true, publicValueHash: true },
+      });
       expect(mockTx.user.update).toHaveBeenCalledWith({
         where: { id: userId },
         data: { deletedAt: expect.any(Date) },

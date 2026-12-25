@@ -668,11 +668,11 @@ export class AuthService extends BaseService {
           step: 'uniqueness_check',
         });
 
-        // Verify user exists
+        // Verify user exists and is not soft-deleted
         const txUser = await tx.user.findUnique({
           where: { id: userId },
         });
-        if (!txUser) {
+        if (!txUser || txUser.deletedAt) {
           this.logger.warn('Add secondary auth failed: user not found', {
             ...ctx,
             step: 'user_lookup',
@@ -711,6 +711,7 @@ export class AuthService extends BaseService {
               userId: txUser.id,
               isVerified: true,
               verifiedAt: DateUtil.now(),
+              deletedAt: null,
               ...publicValueData,
             },
           });

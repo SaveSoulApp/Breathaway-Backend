@@ -3,7 +3,7 @@ import {
   InternalServerErrorException,
   Optional,
 } from '@nestjs/common';
-import { IdentityType, LikeStatus, Prisma, UserProfile } from '@prisma/client';
+import { IdentityType, Prisma, UserProfile } from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
@@ -11,6 +11,7 @@ import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
+import { teardownSoftDeletedUserAccount } from '@infrastructure/database/account-teardown.utils';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { AuditActionType } from '@modules/audit/dto';
 import { JwtAuthCacheService } from '@modules/auth/services/jwt-auth-cache.service';
@@ -409,9 +410,9 @@ export class ProfilesService extends BaseService {
       const now = DateUtil.now();
 
       await this.prisma.$transaction(async (tx) => {
-        // Fetch user's identities before detaching so inbound likes and phone-hash blocks are cleaned accurately
+        // Fetch active identities before detaching so inbound likes and phone-hash blocks are cleaned accurately
         const userIdentities = await tx.identity.findMany({
-          where: { userId },
+          where: { userId, deletedAt: null },
           select: { id: true, type: true, publicValueHash: true },
         });
         const userIdentityIds = userIdentities.map((i) => i.id);
@@ -419,127 +420,18 @@ export class ProfilesService extends BaseService {
           userIdentities.find((i) => i.type === IdentityType.PHONE)
             ?.publicValueHash ?? null;
 
-        // 1. Soft delete the user
-        await tx.user.update({
-          where: { id: userId },
-          data: { deletedAt: now },
+        await teardownSoftDeletedUserAccount(tx, {
+          userId,
+          userIdentityIds,
+          primaryPhoneHash,
+          now,
         });
-        this.logger.debug('User record soft-deleted', {
+
+        this.logger.debug('User operational state torn down', {
           ...ctx,
-          step: 'soft_delete_user',
+          step: 'soft_delete_identities',
+          count: userIdentityIds.length,
         });
-
-        // 2. Revoke all active sessions
-        await tx.userSession.updateMany({
-          where: { userId, revokedAt: null },
-          data: { revokedAt: now },
-        });
-        this.logger.debug('User sessions revoked', {
-          ...ctx,
-          step: 'revoke_sessions',
-        });
-
-        // 3. Soft delete auth credentials
-        await tx.authCredential.updateMany({
-          where: { userId, deletedAt: null },
-          data: { deletedAt: now },
-        });
-        this.logger.debug('User auth credentials soft-deleted', {
-          ...ctx,
-          step: 'soft_delete_credentials',
-        });
-
-        // 4. Deactivate all devices
-        await tx.device.updateMany({
-          where: { userId, isActive: true },
-          data: { isActive: false },
-        });
-        this.logger.debug('User devices deactivated', {
-          ...ctx,
-          step: 'deactivate_devices',
-        });
-
-        // 5. Dissolve active matches and void counterpart likes
-        const matches = await tx.match.findMany({
-          where: {
-            OR: [{ userOneId: userId }, { userTwoId: userId }],
-          },
-          select: {
-            id: true,
-            likeOneId: true,
-            likeTwoId: true,
-            userOneId: true,
-            userTwoId: true,
-          },
-        });
-
-        if (matches.length > 0) {
-          const counterpartLikeIds = matches.map((m) =>
-            m.userOneId === userId ? m.likeTwoId : m.likeOneId,
-          );
-
-          await tx.like.updateMany({
-            where: { id: { in: counterpartLikeIds } },
-            data: { status: LikeStatus.VOIDED },
-          });
-
-          await tx.match.deleteMany({
-            where: {
-              id: { in: matches.map((m) => m.id) },
-            },
-          });
-        }
-
-        // 6. Soft-delete outbound likes and void inbound pending likes
-        await tx.like.updateMany({
-          where: { senderUserId: userId },
-          data: {
-            status: LikeStatus.DELETED,
-            deletedAt: now,
-          },
-        });
-
-        if (userIdentityIds.length > 0) {
-          await tx.like.updateMany({
-            where: {
-              targetIdentityId: { in: userIdentityIds },
-              status: LikeStatus.PENDING,
-            },
-            data: { status: LikeStatus.VOIDED },
-          });
-        }
-
-        // 7. Update blocks: preserve phone hash if available, otherwise delete phone-less orphan blocks
-        if (primaryPhoneHash) {
-          await tx.block.updateMany({
-            where: { blockedUserId: userId },
-            data: {
-              blockedPhoneHash: primaryPhoneHash,
-              blockedUserId: null,
-            },
-          });
-        } else {
-          await tx.block.deleteMany({
-            where: { blockedUserId: userId },
-          });
-        }
-
-        // 8. Detach and soft-delete identities so phone/email credentials can be reclaimed
-        if (userIdentityIds.length > 0) {
-          await tx.identity.updateMany({
-            where: { id: { in: userIdentityIds } },
-            data: {
-              userId: null,
-              isVerified: false,
-              deletedAt: now,
-            },
-          });
-          this.logger.debug('User identities detached and soft-deleted', {
-            ...ctx,
-            step: 'soft_delete_identities',
-            count: userIdentityIds.length,
-          });
-        }
       });
 
       // Synchronously revoke Redis active JWT cache so existing tokens are rejected immediately

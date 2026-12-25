@@ -78,4 +78,27 @@ describe('transaction.utils', () => {
     // Assert
     expect(immediateSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('isolates failing post-commit callbacks so subsequent callbacks still run', async () => {
+    // Arrange
+    const secondCallbackSpy = jest.fn();
+    const mockTx = {} as never;
+    prisma.$transaction.mockImplementation(async (cb: any) => cb(mockTx));
+
+    // Act
+    const result = await runInTransactionWithPostCommit(
+      prisma as never,
+      async (tx) => {
+        enqueuePostCommit(tx, () => {
+          throw new Error('Listener failure');
+        });
+        enqueuePostCommit(tx, secondCallbackSpy);
+        return 'committed';
+      },
+    );
+
+    // Assert
+    expect(result).toBe('committed');
+    expect(secondCallbackSpy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -566,6 +566,7 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
           data: expect.objectContaining({
             userId: mockUser.id,
             isVerified: true,
+            deletedAt: null,
           }),
         }),
       );
@@ -601,6 +602,28 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
           defaultDto,
           AuthMethod.EMAIL,
         ),
+      ).rejects.toThrow(UserNotFoundException);
+    });
+
+    it('should throw UserNotFoundException when target user is soft-deleted', async () => {
+      firebaseService.validateFirebaseToken.mockResolvedValue({
+        decodedToken: {
+          email: 'secondary@example.com',
+          email_verified: true,
+        } as any,
+        authMethod: {
+          method: AuthMethod.EMAIL,
+          identifier: 'secondary@example.com',
+          isVerified: true,
+        },
+      });
+      prisma.user.findUnique.mockResolvedValue({
+        ...mockUser,
+        deletedAt: new Date(),
+      });
+
+      await expect(
+        service.addSecondaryAuth(mockUser.id, defaultDto, AuthMethod.EMAIL),
       ).rejects.toThrow(UserNotFoundException);
     });
 

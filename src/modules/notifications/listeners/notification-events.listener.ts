@@ -1149,7 +1149,7 @@ export class NotificationEventsListener extends BaseService {
         userIds: [event.userId],
         channels: [NotificationChannel.PUSH],
         title: 'Instagram Connected',
-        body: `Your Instagram identity (${event.username}) has been successfully linked to your account.`,
+        body: `Your Instagram identity (@${event.username}) has been successfully linked to your account.`,
         type: NotificationType.SYSTEM_ALERT,
         category: NotificationCategory.SECURITY,
         priority: NotificationPriority.HIGH,
