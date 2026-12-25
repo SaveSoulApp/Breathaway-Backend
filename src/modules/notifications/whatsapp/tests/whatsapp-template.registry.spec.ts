@@ -112,7 +112,7 @@ describe('WhatsAppTemplateRegistry', () => {
     it('should have correct v2 template name and language', () => {
       expect(config).toBeDefined();
       expect(config?.template).toBe('breathaway_someone_liked_you_hint_v2');
-      expect(config?.language).toBe('en');
+      expect(config?.language).toBe('en_US');
     });
 
     it('should include recipient name (or "there") and formatted clue hint in variables', () => {
