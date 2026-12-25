@@ -120,7 +120,7 @@ resource "google_monitoring_alert_policy" "cloud_run_5xx_spike" {
 
       aggregations {
         alignment_period     = "60s"
-        per_series_aligner   = "ALIGN_RATE"
+        per_series_aligner   = "ALIGN_DELTA"
         cross_series_reducer = "REDUCE_SUM"
       }
 
@@ -185,7 +185,7 @@ resource "google_monitoring_alert_policy" "cloud_run_instance_saturation" {
   conditions {
     display_name = "Active container instances near max_instances ceiling"
     condition_threshold {
-      filter          = "metric.type=\"run.googleapis.com/container/instance_count\" AND resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.service_name}\""
+      filter          = "metric.type=\"run.googleapis.com/container/instance_count\" AND resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.service_name}\" AND metric.labels.state=\"active\""
       comparison      = "COMPARISON_GT"
       threshold_value = max(1, floor(0.85 * var.cloud_run_max_instances))
       duration        = "180s"
