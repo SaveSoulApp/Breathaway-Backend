@@ -9,6 +9,8 @@ description: >
   Also trigger whenever a new controller, guard, or endpoint handling user input or
   authentication is being created or reviewed — even if the user doesn't explicitly
   ask for a security review.
+metadata:
+  author: Breathaway
 ---
 
 # Security & Auth Reviewer

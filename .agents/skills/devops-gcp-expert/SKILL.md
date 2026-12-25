@@ -10,6 +10,8 @@ description: >
   "IAM", "environment variables", "staging environment", "production deploy".
   Also trigger whenever a Dockerfile, GitHub Actions workflow, or .tf file is being created
   or reviewed — even if the user doesn't explicitly ask for a DevOps review.
+metadata:
+  author: Breathaway
 ---
 
 # DevOps, Terraform & GCP Expert

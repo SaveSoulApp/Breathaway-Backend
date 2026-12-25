@@ -6,6 +6,8 @@ description: >-
   import organization, ESLint rules, TypeScript type-checking (tsc --noEmit), Jest unit tests,
   and git cleanliness. Trigger when the user runs "/prepare-for-pull-request", asks to prepare a PR,
   verifies CI readiness, or asks if changes are ready to push/merge.
+metadata:
+  author: Breathaway
 ---
 
 # Prepare for Pull Request (CI Quality Gate Runner)

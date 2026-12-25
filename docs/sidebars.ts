@@ -71,7 +71,12 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Overview',
       collapsed: false,
-      items: ['introduction', 'getting-started', 'folder-structure'],
+      items: [
+        'introduction',
+        'getting-started',
+        'folder-structure',
+        'ai-skills',
+      ],
     },
     {
       type: 'category',

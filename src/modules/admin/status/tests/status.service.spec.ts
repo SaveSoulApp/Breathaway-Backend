@@ -183,7 +183,7 @@ describe('StatusService', () => {
       expect(mockWhatsAppAdapter.send).toHaveBeenCalledWith({
         to: '919876543210',
         template: 'breathaway_someone_liked_you_hint_v2',
-        language: 'en',
+        language: 'en_US',
         params: {
           variables: ['Priya', 'their number is 91999XXXXXXX'],
         },
@@ -194,7 +194,7 @@ describe('StatusService', () => {
         success: true,
         templateId: NotificationType.LIKE_RECEIVED_WITH_HINT,
         templateName: 'breathaway_someone_liked_you_hint_v2',
-        language: 'en',
+        language: 'en_US',
         recipient: '91****3210',
         credentialSource: CredentialSource.GCP_SECRET_MANAGER,
         messageId: 'wamid.12345',

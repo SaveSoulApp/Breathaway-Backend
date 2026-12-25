@@ -8,6 +8,8 @@ description: >
   to build, scaffold, or modify TypeScript backend code in this project. Ensures strict adherence 
   to Prisma ORM patterns, GCP stateless deployment constraints, enterprise DTO architecture, 
   and import/naming conventions that are baked into this codebase.
+metadata:
+  author: Breathaway
 ---
 
 # NestJS & GCP Expert

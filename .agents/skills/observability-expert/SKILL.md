@@ -13,6 +13,8 @@ description: >
   Also trigger whenever a new service, controller, guard, or exception filter is being written
   or reviewed — even if the user doesn't explicitly ask about logging — since every code path
   that can fail needs to be observable, not just functional.
+metadata:
+  author: Breathaway
 ---
 
 # Observability Expert

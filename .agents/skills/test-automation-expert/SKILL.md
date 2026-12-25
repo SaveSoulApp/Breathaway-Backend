@@ -10,6 +10,8 @@ description: >
   Also trigger whenever a new service, controller, guard, or use case is created or modified —
   even if the user doesn't explicitly ask for tests — since every unit of business logic in
   this project ships with a corresponding spec file.
+metadata:
+  author: Breathaway
 ---
 
 # Test Automation Specialist

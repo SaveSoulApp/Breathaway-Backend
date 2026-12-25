@@ -5,6 +5,8 @@ description: >-
   Performance Concerns, Maintainability issues, and Suggested Improvements). Trigger when the user runs
   "/resolve-review", "/fix-review", asks to fix or apply review findings, or says "Lets work on the
   suggested improvement to solve the Potential bugs, Security Concerns, Performance Concerns and Maintainability".
+metadata:
+  author: Breathaway
 ---
 
 # Resolve AI Review Findings (`/resolve-review`, `/fix-review`)
