@@ -266,3 +266,4 @@ metadata:
 - Prefer **first-party vendor repositories** (e.g., `redis/`, `supabase/`, `trailofbits/`) or well-audited open-source maintainers (`obra/superpowers`).
 - Inspect downloaded `SKILL.md` files and bundled scripts before committing them, especially avoiding unverified trending packages from public registries.
 - Commit both `.agents/skills/` updates and `skills-lock.json` together in pull requests so the team shares deterministic skill versions.
+- Run `pnpm run verify:skills` locally (also enforced in `.github/workflows/tests.yaml`) to verify every locked skill folder in `.agents/skills/` matches its SHA-256 `computedHash` in `skills-lock.json` and catch manual tampering.

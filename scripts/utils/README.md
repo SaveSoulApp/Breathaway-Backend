@@ -6,9 +6,10 @@ Standalone developer and cryptographic helper scripts.
 
 ## Files
 
-| File                                                               | Purpose                                                                           |
-| :----------------------------------------------------------------- | :-------------------------------------------------------------------------------- |
-| [`export-supabase-public-key.ts`](./export-supabase-public-key.ts) | Converts a PEM ES256 private key (`SUPABASE_JWT_PRIVATE_KEY`) to JWK for Supabase |
+| File                                                               | Purpose                                                                                |
+| :----------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
+| [`export-supabase-public-key.ts`](./export-supabase-public-key.ts) | Converts a PEM ES256 private key (`SUPABASE_JWT_PRIVATE_KEY`) to JWK for Supabase      |
+| [`verify-skills-lock.mjs`](./verify-skills-lock.mjs)               | Validates `.agents/skills/` contents against `computedHash` in `skills-lock.json` (CI) |
 
 ---
 
