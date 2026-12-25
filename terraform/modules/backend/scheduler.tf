@@ -119,6 +119,13 @@ resource "google_cloud_scheduler_job" "expire_credit_bundles_job" {
   region      = var.region
   project     = var.project_id
 
+  retry_config {
+    retry_count          = 3
+    min_backoff_duration = "10s"
+    max_backoff_duration = "300s"
+    max_doublings        = 2
+  }
+
   http_target {
     http_method = "POST"
     uri         = "${data.google_cloud_run_v2_service.maintenance_service.uri}/api/v1/internal/jobs/expire-bundles"
@@ -203,6 +210,33 @@ resource "google_cloud_scheduler_job" "process_whatsapp_deliveries_job" {
   http_target {
     http_method = "POST"
     uri         = "${data.google_cloud_run_v2_service.maintenance_service.uri}/api/v1/internal/jobs/process-whatsapp-deliveries"
+
+    oidc_token {
+      service_account_email = google_service_account.scheduler_invoker.email
+      audience              = data.google_cloud_run_v2_service.maintenance_service.uri
+    }
+  }
+}
+
+# 16. Create the Expire Subscriptions Job (Runs daily at 01:00 AM UTC)
+resource "google_cloud_scheduler_job" "expire_subscriptions_job" {
+  name        = "expire-subscriptions-job"
+  description = "Daily sweep marking subscriptions whose expiresAt has passed as EXPIRED via Maintenance Service"
+  schedule    = "0 1 * * *"
+  time_zone   = "UTC"
+  region      = var.region
+  project     = var.project_id
+
+  retry_config {
+    retry_count          = 3
+    min_backoff_duration = "10s"
+    max_backoff_duration = "300s"
+    max_doublings        = 2
+  }
+
+  http_target {
+    http_method = "POST"
+    uri         = "${data.google_cloud_run_v2_service.maintenance_service.uri}/api/v1/internal/jobs/expire-subscriptions"
 
     oidc_token {
       service_account_email = google_service_account.scheduler_invoker.email

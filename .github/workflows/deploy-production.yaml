@@ -58,17 +58,86 @@ jobs:
       - name: Deploy to Cloud Run
         run: bash scripts/deploy/deploy.sh --env=prod
 
-      - name: Resolve Production Service URL
-        id: resolve_url
+      - name: Resolve Service URLs & Verify Cloud Run Ready Conditions
+        id: resolve_services
         run: |
-          SERVICE_URL=$(gcloud run services describe backend-service --project=breathaway --region=asia-south1 --format="value(status.url)")
-          echo "url=${SERVICE_URL}" >> "$GITHUB_OUTPUT"
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          import subprocess
+          import sys
+
+          project = "breathaway"
+          region = "asia-south1"
+          outputs = {}
+
+          for prefix, service in (("backend", "backend-service"), ("maint", "maintenance-service")):
+              raw = subprocess.check_output(
+                  [
+                      "gcloud", "run", "services", "describe", service,
+                      f"--project={project}", f"--region={region}",
+                      "--format=json(status.url,status.conditions,metadata.annotations)",
+                      "--quiet",
+                  ],
+                  text=True,
+              )
+              data = json.loads(raw)
+              url = data.get("status", {}).get("url", "")
+              annotations = data.get("metadata", {}).get("annotations", {}) or {}
+              ingress = annotations.get("run.googleapis.com/ingress", "all")
+              conditions = data.get("status", {}).get("conditions", []) or []
+              ready = next((c for c in conditions if c.get("type") == "Ready"), None)
+              if not ready or ready.get("status") != "True":
+                  print(f"ERROR: Cloud Run service {service} is not Ready: {ready}", file=sys.stderr)
+                  sys.exit(1)
+              print(f"Verified {service} Ready=True (url={url}, ingress={ingress})")
+              outputs[f"{prefix}_url"] = url
+              outputs[f"{prefix}_ingress"] = ingress
+
+          for key, value in outputs.items():
+              print(f"{key}={value}")
+          EOF
 
       - name: Verify Service Health & Readiness
+        env:
+          API_HEALTHCHECK_URL: ${{ vars.API_HEALTHCHECK_URL }}
         run: |
-          echo "Probing deployment liveness (/health) and readiness (/ready)..."
-          curl --fail --retry 5 --retry-delay 6 --retry-all-errors -H "x-request-id: ci-health-check" -s "${{ steps.resolve_url.outputs.url }}/health"
-          curl --fail --retry 5 --retry-delay 6 --retry-all-errors -H "x-request-id: ci-ready-check" -s "${{ steps.resolve_url.outputs.url }}/ready"
+          BACKEND_URL="${{ steps.resolve_services.outputs.backend_url }}"
+          BACKEND_INGRESS="${{ steps.resolve_services.outputs.backend_ingress }}"
+
+          if [[ -n "${API_HEALTHCHECK_URL}" ]]; then
+            TARGET_URL="${API_HEALTHCHECK_URL%/}"
+          elif [[ "${BACKEND_INGRESS}" == "internal-and-cloud-load-balancing" ]]; then
+            TARGET_URL=""
+            echo "backend-service ingress is internal-and-cloud-load-balancing without API_HEALTHCHECK_URL; relying on Cloud Run Ready=True condition."
+          else
+            TARGET_URL="${BACKEND_URL%/}"
+          fi
+
+          if [[ -n "${TARGET_URL}" ]]; then
+            echo "Probing backend liveness (/health) and readiness (/ready) at ${TARGET_URL}..."
+            curl --fail --retry 5 --retry-delay 6 --retry-all-errors -H "x-request-id: ci-health-check" -sS "${TARGET_URL}/health"
+            curl --fail --retry 5 --retry-delay 6 --retry-all-errors -H "x-request-id: ci-ready-check" -sS "${TARGET_URL}/ready"
+          fi
+
+          MAINT_URL="${{ steps.resolve_services.outputs.maint_url }}"
+          MAINT_INGRESS="${{ steps.resolve_services.outputs.maint_ingress }}"
+          if [[ "${MAINT_INGRESS}" != "internal-and-cloud-load-balancing" && -n "${MAINT_URL}" ]]; then
+            ID_TOKEN=$(gcloud auth print-identity-token --audiences="${MAINT_URL}" --quiet 2>/dev/null || true)
+            if [[ -n "${ID_TOKEN}" ]]; then
+              echo "Probing private maintenance-service (/health & /ready) with OIDC token..."
+              STATUS=$(curl --retry 5 --retry-delay 6 --retry-all-errors -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${ID_TOKEN}" -H "x-request-id: ci-maint-health" "${MAINT_URL%/}/health")
+              if [[ "${STATUS}" == "403" || "${STATUS}" == "401" ]]; then
+                echo "::notice::CI WIF service account lacks run.invoker on maintenance-service (HTTP ${STATUS}); relying on Cloud Run startup/liveness probes."
+              elif [[ "${STATUS}" != "200" ]]; then
+                echo "::error::maintenance-service /health returned HTTP ${STATUS}"
+                exit 1
+              else
+                curl --fail --retry 5 --retry-delay 6 --retry-all-errors -H "Authorization: Bearer ${ID_TOKEN}" -H "x-request-id: ci-maint-ready" -sS "${MAINT_URL%/}/ready"
+              fi
+            else
+              echo "::notice::Could not mint OIDC identity token in CI for maintenance-service; relying on Cloud Run startup/liveness probes."
+            fi
+          fi
 
       - name: Write Deployment Summary
         if: success()
@@ -77,7 +146,8 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "- **Environment**: \`Production\`" >> $GITHUB_STEP_SUMMARY
           echo "- **Services**: \`backend-service\`, \`maintenance-service\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Target URL**: [${{ steps.resolve_url.outputs.url }}](${{ steps.resolve_url.outputs.url }})" >> $GITHUB_STEP_SUMMARY
+          echo "- **Backend URL**: [${{ steps.resolve_services.outputs.backend_url }}](${{ steps.resolve_services.outputs.backend_url }})" >> $GITHUB_STEP_SUMMARY
+          echo "- **Maintenance URL**: \`${{ steps.resolve_services.outputs.maint_url }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- **Commit**: \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- **Triggered By**: \`${{ github.actor }}\` via \`${{ github.event_name }}\`" >> $GITHUB_STEP_SUMMARY
 

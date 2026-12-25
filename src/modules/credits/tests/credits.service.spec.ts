@@ -85,6 +85,7 @@ describe('CreditsService', () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     jest.clearAllMocks();
   });
 

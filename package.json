@@ -17,6 +17,7 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
+    "test:benchmark": "jest --testRegex='.*\\.benchmark\\.spec\\.ts$' --testPathIgnorePatterns='/node_modules/'",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "test:load:smoke": "k6 run test/load/scenarios/smoke.js",
     "test:load": "k6 run test/load/scenarios/load.js",
@@ -142,6 +143,10 @@
     ],
     "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      ".*\\.benchmark\\.spec\\.ts$"
+    ],
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
