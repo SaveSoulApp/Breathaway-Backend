@@ -171,7 +171,7 @@ export const WHATSAPP_TEMPLATE_MAP: Partial<
    */
   [NotificationType.LIKE_RECEIVED_WITH_HINT]: {
     template: 'breathaway_someone_liked_you_hint_v2',
-    language: 'en',
+    language: 'en_US',
     description:
       'Notifies a recipient that someone liked them and includes a masked phone or Instagram clue.',
     placeholders: [
