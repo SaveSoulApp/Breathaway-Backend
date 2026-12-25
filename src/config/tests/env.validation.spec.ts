@@ -644,6 +644,27 @@ describe('envValidationSchema', () => {
 
       expect(validProdError).toBeUndefined();
     });
+
+    it('should enforce production requirements when DEPLOYMENT_ENV is production even if NODE_ENV is not', () => {
+      const { error } = envValidationSchema.validate(
+        {
+          ...baseValidEnv,
+          NODE_ENV: 'development',
+          DEPLOYMENT_ENV: 'production',
+          REDIS_URL: 'redis://redis.internal:6379',
+        },
+        envValidationOptions,
+      );
+
+      expect(error).toBeDefined();
+      const messages = error?.details.map((d) => d.message).join('; ') ?? '';
+      expect(messages).toContain(
+        'REDIS_URL must use rediss:// (TLS) in production',
+      );
+      expect(messages).toContain('"JWT_SECRET" is required');
+      expect(messages).toContain('"GCP_PROJECT_ID" is required');
+      expect(messages).toContain('"RAZORPAY_KEY_ID" is required');
+    });
   });
 
   describe('NestJS ConfigModule integration', () => {

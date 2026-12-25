@@ -7,7 +7,7 @@ import { OneTimePasswordsModule } from '@modules/one-time-passwords/one-time-pas
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 describe('OneTimePasswordsController (e2e)', () => {
   let app: INestApplication;
@@ -33,11 +33,7 @@ describe('OneTimePasswordsController (e2e)', () => {
   async function createTestUser() {
     const user = await prisma.user.create({ data: {} });
     allCreatedUserIds.push(user.id);
-    const token = jwtService.sign({
-      sub: user.id,
-      iss: configService.get<string>('JWT_ISSUER'),
-      aud: configService.get<string>('JWT_AUDIENCE'),
-    });
+    const token = signTestAccessToken(jwtService, configService, user.id);
     return { user, token };
   }
 

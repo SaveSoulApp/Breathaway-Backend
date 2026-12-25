@@ -17,7 +17,7 @@ import { ChatCryptoService } from '@modules/chats/services/chat-crypto.service';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 // Mock Supabase SDK for E2E Tests
 jest.mock('@supabase/supabase-js', () => ({
@@ -87,14 +87,9 @@ describe('ChatsController (e2e)', () => {
     seededUserId = user1.id;
     allCreatedUserIds.push(user1.id);
 
-    validJwt = jwtService.sign(
-      {
-        sub: user1.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      },
-      { secret: configService.get<string>('JWT_SECRET') || 'test-secret' },
-    );
+    validJwt = signTestAccessToken(jwtService, configService, user1.id, {
+      secret: configService.get<string>('JWT_SECRET') || 'test-secret',
+    });
 
     // Seed matched user and establish reciprocal likes + active match
     const user2 = await prisma.user.create({ data: {} });

@@ -1,7 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Device, DevicePlatform } from '@prisma/client';
-import * as admin from 'firebase-admin';
+import type {
+  AndroidConfig,
+  ApnsConfig,
+  Message,
+  MulticastMessage,
+  WebpushConfig,
+} from 'firebase-admin/messaging';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
@@ -20,9 +26,9 @@ export interface FcmPayload {
     body?: string;
   };
   data: Record<string, string>;
-  apns?: admin.messaging.ApnsConfig;
-  android?: admin.messaging.AndroidConfig;
-  webpush?: admin.messaging.WebpushConfig;
+  apns?: ApnsConfig;
+  android?: AndroidConfig;
+  webpush?: WebpushConfig;
 }
 
 /**
@@ -152,7 +158,7 @@ export class FcmProviderService
 
       // For multiple tokens, use sendEachForMulticast for better performance
       if (uniqueTokens.length > 1) {
-        const message: admin.messaging.MulticastMessage = {
+        const message: MulticastMessage = {
           tokens: uniqueTokens,
           notification: payload.notification,
           data: payload.data,
@@ -197,7 +203,7 @@ export class FcmProviderService
         }
       } else {
         // Single token
-        const message: admin.messaging.Message = {
+        const message: Message = {
           token: uniqueTokens[0],
           notification: payload.notification,
           data: payload.data,

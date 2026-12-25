@@ -1,7 +1,7 @@
 import { InternalServerErrorException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
-import { UserProfile } from '@prisma/client';
+import { IdentityType, LikeStatus, UserProfile } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
 import { DateUtil } from '@common/utils/date.utils';
@@ -12,6 +12,7 @@ import {
   createPrismaMock,
   MockPrismaService,
 } from '@infrastructure/database/tests/mocks/prisma.mock';
+import { JwtAuthCacheService } from '@modules/auth/services/jwt-auth-cache.service';
 
 import {
   ProfileAlreadyExistsException,
@@ -29,6 +30,10 @@ describe('ProfilesService', () => {
   let prisma: MockPrismaService;
   let loggerServiceMock: jest.Mocked<LoggerService>;
   let identityCryptoServiceMock: jest.Mocked<IdentityCryptoService>;
+  let jwtAuthCacheServiceMock: {
+    revokeAllBefore: jest.Mock;
+    revokeUser: jest.Mock;
+  };
 
   const userId = 'user-id-123';
   const profileId = 'profile-id-123';
@@ -89,6 +94,11 @@ describe('ProfilesService', () => {
         ),
     } as unknown as jest.Mocked<IdentityCryptoService>;
 
+    jwtAuthCacheServiceMock = {
+      revokeAllBefore: jest.fn().mockResolvedValue(undefined),
+      revokeUser: jest.fn().mockResolvedValue(undefined),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         { provide: ClsService, useValue: { get: jest.fn() } },
@@ -99,6 +109,10 @@ describe('ProfilesService', () => {
         {
           provide: IdentityCryptoService,
           useValue: identityCryptoServiceMock,
+        },
+        {
+          provide: JwtAuthCacheService,
+          useValue: jwtAuthCacheServiceMock,
         },
       ],
     }).compile();
@@ -464,16 +478,41 @@ describe('ProfilesService', () => {
   });
 
   describe('deleteProfile', () => {
-    it('should soft delete account if user exists', async () => {
+    it('should soft delete account, revoke sessions/cache, dissolve matches/likes, and detach identities', async () => {
       // Arrange
       const mockUser = { id: userId, deletedAt: null };
+      const phoneHash = Buffer.from('phone-hash-bytes');
       prisma.user.findUnique.mockResolvedValue(mockUser as any);
 
       const mockTx = {
         user: { update: jest.fn() },
-        identity: { updateMany: jest.fn() },
+        userSession: { updateMany: jest.fn() },
+        identity: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'id-phone-1',
+              type: IdentityType.PHONE,
+              publicValueHash: phoneHash,
+            },
+          ]),
+          updateMany: jest.fn(),
+        },
         authCredential: { updateMany: jest.fn() },
         device: { updateMany: jest.fn() },
+        match: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'match-1',
+              likeOneId: 'like-self',
+              likeTwoId: 'like-counterpart',
+              userOneId: userId,
+              userTwoId: 'other-user-1',
+            },
+          ]),
+          deleteMany: jest.fn(),
+        },
+        like: { updateMany: jest.fn() },
+        block: { updateMany: jest.fn(), deleteMany: jest.fn() },
       };
 
       prisma.$transaction.mockImplementation(async (callback) => {
@@ -492,9 +531,9 @@ describe('ProfilesService', () => {
         where: { id: userId },
         data: { deletedAt: expect.any(Date) },
       });
-      expect(mockTx.identity.updateMany).toHaveBeenCalledWith({
-        where: { userId, deletedAt: null },
-        data: { deletedAt: expect.any(Date) },
+      expect(mockTx.userSession.updateMany).toHaveBeenCalledWith({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
       });
       expect(mockTx.authCredential.updateMany).toHaveBeenCalledWith({
         where: { userId, deletedAt: null },
@@ -504,6 +543,78 @@ describe('ProfilesService', () => {
         where: { userId, isActive: true },
         data: { isActive: false },
       });
+      expect(mockTx.like.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['like-counterpart'] } },
+        data: { status: LikeStatus.VOIDED },
+      });
+      expect(mockTx.match.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['match-1'] } },
+      });
+      expect(mockTx.like.updateMany).toHaveBeenCalledWith({
+        where: { senderUserId: userId },
+        data: { status: LikeStatus.DELETED, deletedAt: expect.any(Date) },
+      });
+      expect(mockTx.like.updateMany).toHaveBeenCalledWith({
+        where: {
+          targetIdentityId: { in: ['id-phone-1'] },
+          status: LikeStatus.PENDING,
+        },
+        data: { status: LikeStatus.VOIDED },
+      });
+      expect(mockTx.block.updateMany).toHaveBeenCalledWith({
+        where: { blockedUserId: userId },
+        data: { blockedPhoneHash: phoneHash, blockedUserId: null },
+      });
+      expect(mockTx.identity.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['id-phone-1'] } },
+        data: {
+          userId: null,
+          isVerified: false,
+          deletedAt: expect.any(Date),
+        },
+      });
+      expect(jwtAuthCacheServiceMock.revokeAllBefore).toHaveBeenCalledWith(
+        userId,
+      );
+      expect(jwtAuthCacheServiceMock.revokeUser).toHaveBeenCalledWith(userId);
+    });
+
+    it('should delete phone-less block rows when deleted user has no phone identity', async () => {
+      // Arrange
+      prisma.user.findUnique.mockResolvedValue({
+        id: userId,
+        deletedAt: null,
+      } as any);
+
+      const mockTx = {
+        user: { update: jest.fn() },
+        userSession: { updateMany: jest.fn() },
+        identity: {
+          findMany: jest.fn().mockResolvedValue([]),
+          updateMany: jest.fn(),
+        },
+        authCredential: { updateMany: jest.fn() },
+        device: { updateMany: jest.fn() },
+        match: {
+          findMany: jest.fn().mockResolvedValue([]),
+          deleteMany: jest.fn(),
+        },
+        like: { updateMany: jest.fn() },
+        block: { updateMany: jest.fn(), deleteMany: jest.fn() },
+      };
+
+      prisma.$transaction.mockImplementation(async (callback) => {
+        return callback(mockTx as any);
+      });
+
+      // Act
+      await service.deleteProfile(userId);
+
+      // Assert
+      expect(mockTx.block.deleteMany).toHaveBeenCalledWith({
+        where: { blockedUserId: userId },
+      });
+      expect(mockTx.block.updateMany).not.toHaveBeenCalled();
     });
 
     it('should throw ProfileNotFoundException if user does not exist or already deleted', async () => {

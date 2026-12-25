@@ -14,7 +14,7 @@ import {
   mockPhoneFirebaseToken,
 } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 // ---------------------------------------------------------------------------
 // Auth E2E Test Suite
@@ -512,11 +512,7 @@ describe('AuthController (e2e)', () => {
       allCreatedUserIds.push(user.id);
 
       // Generate a real JWT the same way AuthTokenService would
-      validJwt = jwtService.sign({
-        sub: user.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      validJwt = signTestAccessToken(jwtService, configService, user.id);
     });
 
     afterEach(() => mockFirebaseValidation.mockReset());
@@ -601,11 +597,11 @@ describe('AuthController (e2e)', () => {
     });
 
     it('401 – user not found for an invalid JWT sub', async () => {
-      const ghostJwt = jwtService.sign({
-        sub: 'non-existent-user-id',
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      const ghostJwt = signTestAccessToken(
+        jwtService,
+        configService,
+        'non-existent-user-id',
+      );
 
       const phone = '+19995550402';
       mockFirebaseValidation.mockResolvedValueOnce(
@@ -641,11 +637,7 @@ describe('AuthController (e2e)', () => {
       seededUserId = user.id;
       allCreatedUserIds.push(user.id);
 
-      validJwt = jwtService.sign({
-        sub: user.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      validJwt = signTestAccessToken(jwtService, configService, user.id);
     });
 
     afterEach(() => mockFirebaseValidation.mockReset());
@@ -699,11 +691,7 @@ describe('AuthController (e2e)', () => {
       const user = await prisma.user.create({ data: {} });
       allCreatedUserIds.push(user.id);
 
-      validJwt = jwtService.sign({
-        sub: user.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      validJwt = signTestAccessToken(jwtService, configService, user.id);
     });
 
     it('204 – signs out an authenticated user', async () => {

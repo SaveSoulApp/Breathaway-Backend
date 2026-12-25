@@ -4,6 +4,7 @@ import { PaymentGateway } from '@prisma/client';
 import { Cashfree, CFEnvironment } from 'cashfree-pg';
 
 import { DateUtil } from '@common/utils/date.utils';
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { GatewayOrderCreationException } from '@modules/payments/application/exceptions';
 
 import {
@@ -44,8 +45,7 @@ export class CashfreeGateway implements PaymentGatewayAdapter {
       this.configService.get<string>('APP_URL') || 'https://breathaway.app/app'
     ).replace(/\/+$/, '');
 
-    const isProduction =
-      this.configService.get<string>('NODE_ENV') === 'production';
+    const isProduction = isProductionEnvironment(this.configService);
     const env = isProduction ? CFEnvironment.PRODUCTION : CFEnvironment.SANDBOX;
 
     // Initialize Cashfree client; set 7th param (XEnableErrorAnalytics) to false to prevent external Sentry calls.

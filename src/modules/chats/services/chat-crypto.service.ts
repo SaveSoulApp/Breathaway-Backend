@@ -8,6 +8,7 @@ import {
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import {
@@ -88,8 +89,7 @@ export class ChatCryptoService extends BaseService {
       }
     }
 
-    const isProduction =
-      this.configService.get<string>('NODE_ENV') === 'production';
+    const isProduction = isProductionEnvironment(this.configService);
 
     // In testing or fallback environments without keys loaded, create an ephemeral key.
     // In production, fail fast immediately to avoid irreversible encryption with temporary keys.

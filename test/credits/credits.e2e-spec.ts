@@ -13,7 +13,7 @@ import {
   createAuthTestApp,
 } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 describe('CreditsModule (e2e)', () => {
   let app: INestApplication;
@@ -42,19 +42,11 @@ describe('CreditsModule (e2e)', () => {
     seededUserId = user.id;
     allCreatedUserIds.push(user.id);
 
-    validJwt = jwtService.sign({
-      sub: user.id,
-      iss: configService.get<string>('JWT_ISSUER'),
-      aud: configService.get<string>('JWT_AUDIENCE'),
-    });
+    validJwt = signTestAccessToken(jwtService, configService, user.id);
 
     const otherUser = await prisma.user.create({ data: {} });
     allCreatedUserIds.push(otherUser.id);
-    otherUserJwt = jwtService.sign({
-      sub: otherUser.id,
-      iss: configService.get<string>('JWT_ISSUER'),
-      aud: configService.get<string>('JWT_AUDIENCE'),
-    });
+    otherUserJwt = signTestAccessToken(jwtService, configService, otherUser.id);
 
     adminAuthHeader = buildAdminAuthHeader();
   });

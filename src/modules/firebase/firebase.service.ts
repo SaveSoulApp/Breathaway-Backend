@@ -5,7 +5,13 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import * as admin from 'firebase-admin';
+import { type App, deleteApp } from 'firebase-admin/app';
+import {
+  type DecodedIdToken,
+  type UserRecord,
+  getAuth,
+} from 'firebase-admin/auth';
+import { getMessaging } from 'firebase-admin/messaging';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
@@ -21,7 +27,7 @@ import {
  */
 export interface FirebaseValidationResult {
   /** The decoded Firebase ID token payload including uid, email, and sign-in provider claims. */
-  decodedToken: admin.auth.DecodedIdToken;
+  decodedToken: DecodedIdToken;
   /** The authentication method (e.g., Google, Apple, email) derived from the token's sign-in provider. */
   authMethod: AuthMethodInfo;
 }
@@ -39,7 +45,7 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
     loggerService: LoggerService,
     private readonly configService: ConfigService,
     @Inject('FIREBASE_ADMIN_APP')
-    private readonly firebaseApp: admin.app.App,
+    private readonly firebaseApp: App,
   ) {
     super(loggerService);
   }
@@ -47,7 +53,7 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
   async onModuleDestroy() {
     this.logger.log('Cleaning up Firebase Admin SDK app', { step: 'destroy' });
     try {
-      await this.firebaseApp.delete();
+      await deleteApp(this.firebaseApp);
     } catch (error) {
       this.logger.error('Failed to delete Firebase app', {
         appName: this.firebaseApp.name,
@@ -65,7 +71,7 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
    * @returns The FCM Messaging instance used to send messages to device tokens or topics.
    */
   getMessaging() {
-    return this.firebaseApp.messaging();
+    return getMessaging(this.firebaseApp);
   }
 
   /**
@@ -78,9 +84,9 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
    * @returns The decoded token payload including uid, email, and provider claims.
    * @throws {UnauthorizedException} When the token is invalid, expired, or revoked.
    */
-  async verifyIdToken(idToken: string): Promise<admin.auth.DecodedIdToken> {
+  async verifyIdToken(idToken: string): Promise<DecodedIdToken> {
     try {
-      return await this.firebaseApp.auth().verifyIdToken(idToken, true);
+      return await getAuth(this.firebaseApp).verifyIdToken(idToken, true);
     } catch (error) {
       this.logger.error('Firebase ID token verification failed', {
         step: 'verify_token',
@@ -100,9 +106,9 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
    * @returns The UserRecord containing account metadata and provider details.
    * @throws {UnauthorizedException} When no Firebase user exists with the given UID.
    */
-  async getUser(uid: string): Promise<admin.auth.UserRecord> {
+  async getUser(uid: string): Promise<UserRecord> {
     try {
-      return await this.firebaseApp.auth().getUser(uid);
+      return await getAuth(this.firebaseApp).getUser(uid);
     } catch (error) {
       this.logger.error('Failed to fetch Firebase user', {
         uid,
@@ -120,11 +126,9 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
    * @param phoneNumber - E.164 formatted phone number (e.g. +919876543210).
    * @returns The UserRecord or null if not found.
    */
-  async getUserByPhoneNumber(
-    phoneNumber: string,
-  ): Promise<admin.auth.UserRecord | null> {
+  async getUserByPhoneNumber(phoneNumber: string): Promise<UserRecord | null> {
     try {
-      return await this.firebaseApp.auth().getUserByPhoneNumber(phoneNumber);
+      return await getAuth(this.firebaseApp).getUserByPhoneNumber(phoneNumber);
     } catch (error) {
       const err = error as { code?: string; errorInfo?: { code?: string } };
       const errorCode = err.code ?? err.errorInfo?.code;
@@ -146,9 +150,9 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
    * @param email - Normalized email address.
    * @returns The UserRecord or null if not found.
    */
-  async getUserByEmail(email: string): Promise<admin.auth.UserRecord | null> {
+  async getUserByEmail(email: string): Promise<UserRecord | null> {
     try {
-      return await this.firebaseApp.auth().getUserByEmail(email);
+      return await getAuth(this.firebaseApp).getUserByEmail(email);
     } catch (error) {
       const err = error as { code?: string; errorInfo?: { code?: string } };
       const errorCode = err.code ?? err.errorInfo?.code;
@@ -171,7 +175,7 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
    */
   async deleteUser(uid: string): Promise<void> {
     try {
-      await this.firebaseApp.auth().deleteUser(uid);
+      await getAuth(this.firebaseApp).deleteUser(uid);
       this.logger.log('Firebase user deleted', { uid, step: 'delete_user' });
     } catch (error) {
       const err = error as { code?: string; errorInfo?: { code?: string } };
@@ -223,9 +227,10 @@ export class FirebaseService extends BaseService implements OnModuleDestroy {
       });
 
       // Verify the Firebase ID token and check revocation status
-      const decodedToken = await this.firebaseApp
-        .auth()
-        .verifyIdToken(idToken, true);
+      const decodedToken = await getAuth(this.firebaseApp).verifyIdToken(
+        idToken,
+        true,
+      );
 
       // Verify that the UID matches the token
       if (decodedToken.uid !== uid) {

@@ -10,7 +10,7 @@ import { SessionsModule } from '@modules/sessions/sessions.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 describe('SessionsController (e2e)', () => {
   let app: INestApplication;
@@ -40,12 +40,9 @@ describe('SessionsController (e2e)', () => {
     currentFamilyId = crypto.randomUUID();
     otherFamilyId = crypto.randomUUID();
 
-    // 2. Issue valid JWT with familyId claim for user1
-    user1Jwt = jwtService.sign({
-      sub: user1Id,
+    // 2. Issue valid JWT with familyId and jti claims for user1
+    user1Jwt = signTestAccessToken(jwtService, configService, user1Id, {
       familyId: currentFamilyId,
-      iss: configService.get<string>('JWT_ISSUER'),
-      aud: configService.get<string>('JWT_AUDIENCE'),
     });
 
     const now = new Date();

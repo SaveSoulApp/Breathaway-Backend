@@ -7,7 +7,7 @@ FROM node:22-slim@sha256:c3de60bf2f9dd0ac6370e6117950ff62d6e339527e7472301c9c78a
 # Prisma requires OpenSSL to run its query engine
 RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
 # Pin pnpm version explicitly to avoid corepack update warnings
-RUN npm install -g pnpm@9
+RUN npm install -g pnpm@10
 
 # ---------------------------
 # 2. Builder Stage

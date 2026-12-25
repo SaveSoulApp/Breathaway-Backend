@@ -11,6 +11,7 @@ import {
 } from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
@@ -76,8 +77,7 @@ export class PaymentsReconciliationService extends BaseService {
       [razorpayGateway.provider, razorpayGateway],
       [cashfreeGateway.provider, cashfreeGateway],
     ]);
-    this.isProduction =
-      this.configService.get<string>('NODE_ENV') === 'production';
+    this.isProduction = isProductionEnvironment(this.configService);
   }
 
   /**

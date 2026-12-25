@@ -4,6 +4,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SubscriptionEventType } from '@prisma/client';
 
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
@@ -421,7 +422,7 @@ export class AppleSubscriptionService extends BaseService {
 
   /**
    * Validates decoded Apple S2S notification claims (`notificationType`, `APPLE_BUNDLE_ID`,
-   * and `environment`, rejecting Sandbox payloads when `NODE_ENV === 'production'`).
+   * and `environment`, rejecting Sandbox payloads in production).
    */
   private validateNotificationClaims(payload: AppleJwsPayload): void {
     if (
@@ -457,8 +458,7 @@ export class AppleSubscriptionService extends BaseService {
         );
       }
 
-      const isProduction =
-        this.configService.get<string>('NODE_ENV') === 'production';
+      const isProduction = isProductionEnvironment(this.configService);
       if (isProduction && env === 'Sandbox') {
         this.logger.warn(
           'Received Apple Sandbox notification in production environment',
@@ -473,7 +473,7 @@ export class AppleSubscriptionService extends BaseService {
 
   /**
    * Validates decoded Apple StoreKit transaction claims (`APPLE_BUNDLE_ID` and `environment`,
-   * rejecting Sandbox transactions when `NODE_ENV === 'production'`).
+   * rejecting Sandbox transactions in production).
    */
   private validateTransactionClaims(tx: AppleTransactionInfo): void {
     const expectedBundleId = this.configService.get<string>('APPLE_BUNDLE_ID');
@@ -495,8 +495,7 @@ export class AppleSubscriptionService extends BaseService {
         );
       }
 
-      const isProduction =
-        this.configService.get<string>('NODE_ENV') === 'production';
+      const isProduction = isProductionEnvironment(this.configService);
       if (isProduction && tx.environment === 'Sandbox') {
         this.logger.warn(
           'Received Apple Sandbox transaction in production environment',

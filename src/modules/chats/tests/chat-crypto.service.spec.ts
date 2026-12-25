@@ -128,6 +128,20 @@ describe('ChatCryptoService', () => {
       );
     });
 
+    it('should also throw an Error when DEPLOYMENT_ENV is production even if NODE_ENV is not', () => {
+      const prodConfig = {
+        get: jest.fn((key: string) => {
+          if (key === 'NODE_ENV') return 'development';
+          if (key === 'DEPLOYMENT_ENV') return 'production';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      expect(() => new ChatCryptoService(loggerService, prodConfig)).toThrow(
+        /Fatal: GCP_SECRET_CHAT_MASTER_KEYS is required in production environment/,
+      );
+    });
+
     it('should trim whitespace and trailing newlines from master key IDs and base64 payloads', () => {
       const rawKey = randomBytes(32);
       const untrimmedConfig = {

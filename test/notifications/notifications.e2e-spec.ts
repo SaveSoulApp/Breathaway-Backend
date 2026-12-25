@@ -16,7 +16,7 @@ import {
   createAuthTestApp,
 } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 // Mock the FirebaseService if it exists inside NotificationsModule
 // to avoid hitting actual external providers during E2E.
@@ -69,20 +69,12 @@ describe('NotificationsModule (e2e)', () => {
     const user1 = await prisma.user.create({ data: {} });
     user1Id = user1.id;
     allCreatedUserIds.push(user1.id);
-    user1Jwt = jwtService.sign({
-      sub: user1.id,
-      iss: configService.get<string>('JWT_ISSUER'),
-      aud: configService.get<string>('JWT_AUDIENCE'),
-    });
+    user1Jwt = signTestAccessToken(jwtService, configService, user1.id);
 
     const user2 = await prisma.user.create({ data: {} });
     user2Id = user2.id;
     allCreatedUserIds.push(user2.id);
-    user2Jwt = jwtService.sign({
-      sub: user2.id,
-      iss: configService.get<string>('JWT_ISSUER'),
-      aud: configService.get<string>('JWT_AUDIENCE'),
-    });
+    user2Jwt = signTestAccessToken(jwtService, configService, user2.id);
   });
 
   afterAll(async () => {
