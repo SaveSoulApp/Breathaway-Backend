@@ -4,6 +4,7 @@ import eslintPluginPrettierRecommended from 'eslint-plugin-prettier/recommended'
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import localRules from './eslint-rules/no-missing-log-step.js';
+import postCommitRules from './eslint-rules/require-tx-in-post-commit.js';
 
 export default tseslint.config(
   {
@@ -86,6 +87,18 @@ export default tseslint.config(
     },
     rules: {
       'local/no-missing-log-step': 'error',
+    },
+  },
+  {
+    // TRANSACTION POST-COMMIT SAFETY — ensure enqueuePostCommit/flushPostCommit
+    // receives a TransactionClient (`tx`) rather than `this.prisma` or `undefined`.
+    files: ['src/**/*.ts'],
+    ignores: ['**/*.spec.ts', '**/*.e2e-spec.ts'],
+    plugins: {
+      'local-tx': postCommitRules,
+    },
+    rules: {
+      'local-tx/require-tx-in-post-commit': 'error',
     },
   },
 );

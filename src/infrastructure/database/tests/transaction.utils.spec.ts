@@ -4,6 +4,7 @@ import {
 } from '../tests/mocks/prisma.mock';
 import {
   enqueuePostCommit,
+  flushPostCommit,
   runInTransactionWithPostCommit,
 } from '../transaction.utils';
 
@@ -100,5 +101,48 @@ describe('transaction.utils', () => {
     // Assert
     expect(result).toBe('committed');
     expect(secondCallbackSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('explicitly flushes queued callbacks via flushPostCommit without double-firing on commit', async () => {
+    // Arrange
+    const flushedSpy = jest.fn();
+    const postCommitSpy = jest.fn();
+    const mockTx = {} as never;
+    let flushedCount = 0;
+    prisma.$transaction.mockImplementation(async (cb: any) => cb(mockTx));
+
+    // Act
+    await runInTransactionWithPostCommit(prisma as never, async (tx) => {
+      enqueuePostCommit(tx, flushedSpy);
+      flushedCount = flushPostCommit(tx);
+      enqueuePostCommit(tx, postCommitSpy);
+    });
+
+    // Assert
+    expect(flushedCount).toBe(1);
+    expect(flushedSpy).toHaveBeenCalledTimes(1);
+    expect(postCommitSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 0 from flushPostCommit when client has no active queue', () => {
+    expect(flushPostCommit(undefined)).toBe(0);
+    expect(flushPostCommit({})).toBe(0);
+  });
+
+  it('cleans up cleanly if fn(tx) throws and discards queued callbacks', async () => {
+    // Arrange
+    const postCommitSpy = jest.fn();
+    const mockTx = {} as never;
+    prisma.$transaction.mockImplementation(async (cb: any) => cb(mockTx));
+
+    // Act & Assert
+    await expect(
+      runInTransactionWithPostCommit(prisma as never, async (tx) => {
+        enqueuePostCommit(tx, postCommitSpy);
+        throw new Error('Domain validation error');
+      }),
+    ).rejects.toThrow('Domain validation error');
+    expect(postCommitSpy).not.toHaveBeenCalled();
+    expect(flushPostCommit(mockTx)).toBe(0);
   });
 });
