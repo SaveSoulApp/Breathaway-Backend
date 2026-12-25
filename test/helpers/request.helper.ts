@@ -1,5 +1,8 @@
+import { randomUUID } from 'crypto';
+
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import request, { Test as SupertestChain } from 'supertest';
 import { App } from 'supertest/types';
 
@@ -99,4 +102,30 @@ export function authedRequest(app: INestApplication): {
     patch: (url: string) => attach(request(server).patch(url)),
     delete: (url: string) => attach(request(server).delete(url)),
   };
+}
+
+/**
+ * Signs an E2E access JWT matching `JwtStrategy.validate` requirements (`sub`, `jti`,
+ * `familyId`, `iss`, `aud`).
+ */
+export function signTestAccessToken(
+  jwtService: JwtService,
+  configService: ConfigService,
+  userId: string,
+  options?: {
+    jti?: string;
+    familyId?: string;
+    secret?: string;
+  },
+): string {
+  return jwtService.sign(
+    {
+      sub: userId,
+      jti: options?.jti ?? randomUUID(),
+      familyId: options?.familyId ?? randomUUID(),
+      iss: configService.get<string>('JWT_ISSUER'),
+      aud: configService.get<string>('JWT_AUDIENCE'),
+    },
+    options?.secret ? { secret: options.secret } : undefined,
+  );
 }

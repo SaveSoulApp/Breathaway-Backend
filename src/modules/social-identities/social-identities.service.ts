@@ -1,30 +1,45 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
+import { HttpClientService } from '@infrastructure/http';
 import { AuditActionType } from '@modules/audit/dto';
-import { ConfigService } from '@nestjs/config';
-import { Injectable } from '@nestjs/common';
 import { DomainException } from '@shared/domain/exceptions/domain.exception';
-import { SocialIdentityResponseDto } from './dto';
+
 import {
   MissingSocialIdentityConfigException,
   SocialIdentityApiException,
   SocialIdentityNetworkException,
 } from './application/exceptions';
+import { SocialIdentityResponseDto } from './dto';
+
+interface InstagramGraphApiResponse {
+  id?: string;
+  name?: string;
+  username?: string;
+  profile_pic?: string;
+  is_verified_user?: boolean;
+  follower_count?: number;
+  is_user_follow_business?: boolean;
+  is_business_follow_user?: boolean;
+  error?: { message?: string };
+}
 
 /**
  * Integrates with third-party social platforms to verify that a claimed
  * identity belongs to a real, active account.
  *
- * Currently supports Instagram via the Instagram Graph API. Verification is
- * purely read-only — no data is persisted; callers are responsible for
- * storing or linking the verified identity after a successful response.
+ * Currently supports Instagram via the Instagram Graph API using `HttpClientService`
+ * with bounded request timeouts, CLS distributed trace propagation, and Bearer header auth.
  */
 @Injectable()
 export class SocialidentitiesService extends BaseService {
   constructor(
     logger: LoggerService,
     private readonly configService: ConfigService,
+    private readonly httpClient: HttpClientService,
   ) {
     super(logger);
   }
@@ -33,10 +48,6 @@ export class SocialidentitiesService extends BaseService {
    * Fetches and validates an Instagram account against the Graph API,
    * returning a normalised profile snapshot.
    *
-   * When `userId` is provided, an audit event is emitted to record that this
-   * user performed a social identity verification. Pass `null` during
-   * pre-authentication flows where no user session exists yet.
-   *
    * @param userId - ID of the authenticated user initiating verification, or
    *                 `null` to skip audit logging.
    * @param instagramId - The Instagram user ID (numeric string) to verify.
@@ -44,8 +55,7 @@ export class SocialidentitiesService extends BaseService {
    *   badge, and mutual follow status relative to the business account.
    * @throws {MissingSocialIdentityConfigException} When `INSTAGRAM_ACCESS_TOKEN` is
    *   absent from the environment configuration.
-   * @throws {SocialIdentityApiException} When the Graph API responds with a
-   *   client-level error (e.g., invalid ID, insufficient permissions).
+   * @throws {SocialIdentityApiException} When the Graph API responds with an HTTP error.
    * @throws {SocialIdentityNetworkException} When a network or unexpected error occurs
    *   while communicating with the Graph API.
    */
@@ -53,8 +63,6 @@ export class SocialidentitiesService extends BaseService {
     userId: string | null,
     instagramId: string,
   ): Promise<SocialIdentityResponseDto> {
-    // instagramId is an opaque numeric platform ID — safe to include in ctx.
-    // userId may be null in pre-auth flows; log the boolean presence instead.
     const ctx = { instagramId, hasUserId: userId !== null };
     this.logger.log('Instagram identity verification started', {
       ...ctx,
@@ -73,42 +81,27 @@ export class SocialidentitiesService extends BaseService {
     }
     this.logger.debug('Config check passed', { ...ctx, step: 'config_check' });
 
-    const url = `https://graph.facebook.com/${encodeURIComponent(instagramId)}?fields=id,name,username,profile_pic,is_verified_user,follower_count,is_user_follow_business,is_business_follow_user&access_token=${encodeURIComponent(accessToken)}`;
+    const url = `https://graph.facebook.com/${encodeURIComponent(instagramId)}`;
 
     try {
       this.logger.debug('Calling Instagram Graph API', {
         ...ctx,
         step: 'api_call',
       });
-      const response = await fetch(url);
+      const response = await this.httpClient.get<InstagramGraphApiResponse>(
+        url,
+        {
+          params: {
+            fields:
+              'id,name,username,profile_pic,is_verified_user,follower_count,is_user_follow_business,is_business_follow_user',
+          },
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        },
+      );
+      const data = response.data;
 
-      const data = (await response.json()) as {
-        id?: string;
-        name?: string;
-        username?: string;
-        profile_pic?: string;
-        is_verified_user?: boolean;
-        follower_count?: number;
-        is_user_follow_business?: boolean;
-        is_business_follow_user?: boolean;
-        error?: { message?: string };
-      };
-
-      if (!response.ok) {
-        // Log only the API status and sanitized error message — not the full
-        // data payload which may contain name/username (PII from Instagram).
-        this.logger.warn('Instagram API returned an error response', {
-          ...ctx,
-          step: 'api_call',
-          apiStatus: response.status,
-          apiErrorMessage: data?.error?.message ?? 'unknown',
-        });
-        const errorMessage =
-          data?.error?.message || 'Failed to verify Instagram identity';
-        throw new SocialIdentityApiException(
-          `Instagram API Error: ${errorMessage}`,
-        );
-      }
       this.logger.debug('Instagram API call succeeded', {
         ...ctx,
         step: 'api_call',
@@ -131,7 +124,6 @@ export class SocialidentitiesService extends BaseService {
         ...ctx,
       });
 
-      // Map to standard response format
       return {
         id: data.id,
         name: data.name,
@@ -144,9 +136,26 @@ export class SocialidentitiesService extends BaseService {
         platform: 'instagram',
       } as SocialIdentityResponseDto;
     } catch (err) {
-      // Re-throw domain exceptions (SocialIdentityApiException) without
-      // double-logging — the warn was already emitted above.
       if (err instanceof DomainException) throw err;
+
+      if (this.httpClient.isAxiosError(err) && err.response) {
+        const errorData = err.response.data as
+          | InstagramGraphApiResponse
+          | undefined;
+        const apiErrorMessage = errorData?.error?.message ?? 'unknown';
+        this.logger.warn('Instagram API returned an error response', {
+          ...ctx,
+          step: 'api_call',
+          apiStatus: err.response.status,
+          apiErrorMessage,
+        });
+        const errorMessage =
+          errorData?.error?.message || 'Failed to verify Instagram identity';
+        throw new SocialIdentityApiException(
+          `Instagram API Error: ${errorMessage}`,
+        );
+      }
+
       this.logger.error('Network or unexpected error calling Instagram API', {
         ...ctx,
         step: 'api_call',

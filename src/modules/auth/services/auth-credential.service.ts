@@ -100,6 +100,7 @@ export class AuthCredentialService extends BaseService {
     });
 
     let user: User;
+    let claimedGhostIdentity = false;
     try {
       user = await this.prisma.$transaction(async (tx) => {
         const ipAddress = this.cls?.get<string | undefined>('ipAddress');
@@ -161,36 +162,17 @@ export class AuthCredentialService extends BaseService {
               userId: newUser.id,
               isVerified,
               verifiedAt: isVerified ? DateUtil.now() : null,
+              deletedAt: null,
             },
           });
           identityId = updatedIdentity.id;
+          claimedGhostIdentity = true;
           this.logger.debug('Ghost identity claimed', {
             ...ctx,
             step: 'provision_user',
             identityId,
             userId: newUser.id,
           });
-
-          // A ghost identity was claimed — publish the event so the
-          // identity-workflows handler can attempt match resolution for any
-          // pending likes that targeted this identity.
-          // Fire-and-forget; Pub/Sub provides delivery durability.
-          this.pubSubPublisher
-            .publish(
-              PubSubTopic.IDENTITY_WORKFLOWS,
-              PubSubEvent.IDENTITY_CLAIMED,
-              {
-                userId: newUser.id,
-              },
-            )
-            .catch((err: unknown) => {
-              this.logger.error('Failed to publish IDENTITY_CLAIMED event', {
-                ...ctx,
-                step: 'pubsub_publish',
-                userId: newUser.id,
-                err: serializeError(err),
-              });
-            });
         } else {
           const newIdentity = await tx.identity.create({
             data: {
@@ -258,6 +240,22 @@ export class AuthCredentialService extends BaseService {
         err: serializeError(err),
       });
       throw err;
+    }
+
+    if (claimedGhostIdentity) {
+      // Published strictly post-commit so subscribers only run against committed rows.
+      this.pubSubPublisher
+        .publish(PubSubTopic.IDENTITY_WORKFLOWS, PubSubEvent.IDENTITY_CLAIMED, {
+          userId: user.id,
+        })
+        .catch((err: unknown) => {
+          this.logger.error('Failed to publish IDENTITY_CLAIMED event', {
+            ...ctx,
+            step: 'pubsub_publish',
+            userId: user.id,
+            err: serializeError(err),
+          });
+        });
     }
 
     this.logger.event(LOG_EVENT.USER_PROVISIONED, {

@@ -19,11 +19,16 @@ import { IdentityAlreadyClaimedException } from '@modules/identities/application
 import { IdentitiesService } from '@modules/identities/identities.service';
 import { InstagramService } from '@modules/instagram/instagram.service';
 import { MatchResolverService } from '@modules/match-resolver/match-resolver.service';
-import { NotificationsService } from '@modules/notifications/notifications.service';
 import { OneTimePasswordsService } from '@modules/one-time-passwords/one-time-passwords.service';
 import { SocialIdentityResponseDto } from '@modules/social-identities/dto/response/social-identity.response.dto';
 import { SocialidentitiesService } from '@modules/social-identities/social-identities.service';
 
+import {
+  INSTAGRAM_IDENTITY_LINKED_EVENT,
+  INSTAGRAM_VERIFICATION_FAILED_EVENT,
+  InstagramIdentityLinkedEvent,
+  InstagramVerificationFailedEvent,
+} from '../events';
 import { IdentityWorkflowsService } from '../identity-workflows.service';
 
 describe('IdentityWorkflowsService', () => {
@@ -33,7 +38,7 @@ describe('IdentityWorkflowsService', () => {
   let socialidentitiesService: jest.Mocked<SocialidentitiesService>;
   let identitiesService: jest.Mocked<IdentitiesService>;
   let instagramService: jest.Mocked<InstagramService>;
-  let notificationsService: jest.Mocked<NotificationsService>;
+  let eventEmitter: { emit: jest.Mock };
   let matchResolverService: jest.Mocked<MatchResolverService>;
   let contextualLogger: {
     log: jest.Mock;
@@ -79,9 +84,7 @@ describe('IdentityWorkflowsService', () => {
       }),
     };
 
-    const mockNotificationsService = {
-      dispatch: jest.fn().mockResolvedValue(undefined),
-    };
+    eventEmitter = { emit: jest.fn() };
 
     const mockMatchResolverService = {
       resolveFromLike: jest.fn().mockResolvedValue(null),
@@ -90,7 +93,7 @@ describe('IdentityWorkflowsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         { provide: ClsService, useValue: { get: jest.fn() } },
-        { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        { provide: EventEmitter2, useValue: eventEmitter },
         IdentityWorkflowsService,
         { provide: LoggerService, useValue: logger },
         { provide: PrismaService, useValue: createPrismaMock() },
@@ -104,7 +107,6 @@ describe('IdentityWorkflowsService', () => {
         },
         { provide: IdentitiesService, useValue: mockIdentitiesService },
         { provide: InstagramService, useValue: mockInstagramService },
-        { provide: NotificationsService, useValue: mockNotificationsService },
         { provide: MatchResolverService, useValue: mockMatchResolverService },
       ],
     }).compile();
@@ -115,7 +117,6 @@ describe('IdentityWorkflowsService', () => {
     socialidentitiesService = module.get(SocialidentitiesService);
     identitiesService = module.get(IdentitiesService);
     instagramService = module.get(InstagramService);
-    notificationsService = module.get(NotificationsService);
     matchResolverService = module.get(MatchResolverService);
   });
 
@@ -178,11 +179,9 @@ describe('IdentityWorkflowsService', () => {
         'sender_1',
         expect.stringContaining('@test_user'),
       );
-      expect(notificationsService.dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          userIds: ['user_123'],
-          title: 'Instagram Connected',
-        }),
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        INSTAGRAM_IDENTITY_LINKED_EVENT,
+        new InstagramIdentityLinkedEvent('user_123', 'test_user'),
       );
     });
 
@@ -214,11 +213,9 @@ describe('IdentityWorkflowsService', () => {
         'sender_1',
         expect.stringContaining('@JohnDoe'),
       );
-      expect(notificationsService.dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          userIds: ['user_123'],
-          title: 'Instagram Connected',
-        }),
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        INSTAGRAM_IDENTITY_LINKED_EVENT,
+        new InstagramIdentityLinkedEvent('user_123', 'JohnDoe'),
       );
     });
 
@@ -248,11 +245,14 @@ describe('IdentityWorkflowsService', () => {
           actual: 'actual_user',
         }),
       );
-      expect(notificationsService.dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          userIds: ['user_123'],
-          title: 'Instagram Verification Failed',
-        }),
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        INSTAGRAM_VERIFICATION_FAILED_EVENT,
+        new InstagramVerificationFailedEvent(
+          'user_123',
+          'actual_user',
+          'HANDLE_MISMATCH',
+          'wrong_user',
+        ),
       );
       expect(instagramService.sendDirectMessage).not.toHaveBeenCalled();
     });
@@ -285,11 +285,13 @@ describe('IdentityWorkflowsService', () => {
         'sender_1',
         'The Instagram account @taken_user is already linked to another Breathaway account.',
       );
-      expect(notificationsService.dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          userIds: ['user_123'],
-          title: 'Instagram Verification Failed',
-        }),
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        INSTAGRAM_VERIFICATION_FAILED_EVENT,
+        new InstagramVerificationFailedEvent(
+          'user_123',
+          'taken_user',
+          'ALREADY_CLAIMED',
+        ),
       );
     });
 
@@ -403,38 +405,6 @@ describe('IdentityWorkflowsService', () => {
       expect(contextualLogger.error).toHaveBeenCalled();
     });
 
-    it('should silently log when notification dispatch fails after identity is linked', async () => {
-      // Arrange
-      oneTimePasswordsService.verifyAndConsumeOtp.mockResolvedValue('user_123');
-      socialidentitiesService.verifyInstagramIdentity.mockResolvedValue({
-        username: 'test_user',
-      } as unknown as SocialIdentityResponseDto);
-      identitiesService.claimOrCreateIdentity.mockResolvedValue(
-        {} as unknown as Identity,
-      );
-      const dispatchError = new Error('Push service unavailable');
-      notificationsService.dispatch.mockRejectedValue(dispatchError);
-
-      // Act — must not throw
-      await service.handleInstagramOtpReceived(defaultData, defaultMessageId);
-
-      // Allow the fire-and-forget .catch() to run
-      await Promise.resolve();
-
-      // Assert — identity still linked, error logged via .catch
-      expect(identitiesService.claimOrCreateIdentity).toHaveBeenCalled();
-      expect(contextualLogger.error).toHaveBeenCalledWith(
-        'Failed to dispatch identity claimed notification',
-        expect.objectContaining({
-          messageId: 'msg_1',
-          senderId: 'sender_1',
-          userId: 'user_123',
-          step: 'notify',
-          err: expect.objectContaining({ message: dispatchError.message }),
-        }),
-      );
-    });
-
     it('should silently log when sendDirectMessage fails after identity is linked', async () => {
       // Arrange
       oneTimePasswordsService.verifyAndConsumeOtp.mockResolvedValue('user_123');
@@ -479,7 +449,10 @@ describe('IdentityWorkflowsService', () => {
 
       // Assert
       expect(identitiesService.claimOrCreateIdentity).not.toHaveBeenCalled();
-      expect(notificationsService.dispatch).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        INSTAGRAM_IDENTITY_LINKED_EVENT,
+        expect.anything(),
+      );
       expect(contextualLogger.warn).toHaveBeenCalledWith(
         'Could not extract a valid username from Instagram identity payload',
         expect.objectContaining({

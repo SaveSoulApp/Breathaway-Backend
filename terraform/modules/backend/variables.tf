@@ -47,3 +47,21 @@ variable "api_domain" {
   type        = string
   default     = ""
 }
+
+variable "enable_monitoring" {
+  description = "Whether to enable Cloud Monitoring API, uptime checks, and alerting policies"
+  type        = bool
+  default     = true
+}
+
+variable "alert_notification_emails" {
+  description = "Email addresses notified when Cloud Monitoring alert policies fire"
+  type        = list(string)
+  default     = ["admin@breathaway.app"]
+}
+
+variable "cloud_run_max_instances" {
+  description = "Configured max_instances ceiling for backend-service used to calculate saturation alert thresholds"
+  type        = number
+  default     = 20
+}

@@ -10,21 +10,22 @@ import { AuditActionType } from '@modules/audit/dto';
 import { IdentityAlreadyClaimedException } from '@modules/identities/application/exceptions';
 import { IdentitiesService } from '@modules/identities/identities.service';
 import { InstagramService } from '@modules/instagram/instagram.service';
-import { ACTIVE_LIKE_FILTER } from '@modules/likes/likes.types';
+import { buildActiveLikeFilter } from '@modules/likes/likes.types';
 import {
   LikeSummary,
   MatchResolverService,
 } from '@modules/match-resolver/match-resolver.service';
-import { NotificationCategory } from '@modules/notifications/enums/notification-category.enum';
-import { NotificationChannel } from '@modules/notifications/enums/notification-channel.enum';
-import { NotificationPriority } from '@modules/notifications/enums/notification-priority.enum';
-import { NotificationType } from '@modules/notifications/enums/notification-type.enum';
-import { NotificationsService } from '@modules/notifications/notifications.service';
 import { OneTimePasswordsService } from '@modules/one-time-passwords/one-time-passwords.service';
 import { PubSubEvent } from '@modules/pubsub/enums';
 import { PubSubListener } from '@modules/pubsub/pubsub.decorator';
 import { SocialidentitiesService } from '@modules/social-identities/social-identities.service';
 
+import {
+  INSTAGRAM_IDENTITY_LINKED_EVENT,
+  INSTAGRAM_VERIFICATION_FAILED_EVENT,
+  InstagramIdentityLinkedEvent,
+  InstagramVerificationFailedEvent,
+} from './events';
 import { InstagramVerificationResponseGenerator } from './utils/instagram-verification-response-generator.util';
 
 /**
@@ -48,7 +49,6 @@ export class IdentityWorkflowsService extends BaseService {
     private readonly socialidentitiesService: SocialidentitiesService,
     private readonly identitiesService: IdentitiesService,
     private readonly instagramService: InstagramService,
-    private readonly notificationsService: NotificationsService,
     private readonly matchResolverService: MatchResolverService,
   ) {
     super(logger);
@@ -142,26 +142,15 @@ export class IdentityWorkflowsService extends BaseService {
 
             await this.identitiesService.clearPendingInstagramHandle(userId);
 
-            this.notificationsService
-              .dispatch({
-                userIds: [userId],
-                channels: [NotificationChannel.PUSH],
-                title: 'Instagram Verification Failed',
-                body: `The Instagram account you messaged from (@${username}) does not match the handle you entered (@${expectedHandle}).`,
-                type: NotificationType.SYSTEM_ALERT,
-                category: NotificationCategory.SECURITY,
-                priority: NotificationPriority.HIGH,
-              })
-              .catch((err) => {
-                this.logger.error(
-                  'Failed to dispatch handle mismatch notification',
-                  {
-                    ...resolvedCtx,
-                    step: 'notify_mismatch',
-                    err: serializeError(err),
-                  },
-                );
-              });
+            this.eventEmitter.emit(
+              INSTAGRAM_VERIFICATION_FAILED_EVENT,
+              new InstagramVerificationFailedEvent(
+                userId,
+                username,
+                'HANDLE_MISMATCH',
+                expectedHandle,
+              ),
+            );
 
             return;
           }
@@ -209,26 +198,14 @@ export class IdentityWorkflowsService extends BaseService {
                 );
               });
 
-            this.notificationsService
-              .dispatch({
-                userIds: [userId],
-                channels: [NotificationChannel.PUSH],
-                title: 'Instagram Verification Failed',
-                body: `The Instagram account (@${username}) is already linked to another account.`,
-                type: NotificationType.SYSTEM_ALERT,
-                category: NotificationCategory.SECURITY,
-                priority: NotificationPriority.HIGH,
-              })
-              .catch((err) => {
-                this.logger.error(
-                  'Failed to dispatch identity conflict notification',
-                  {
-                    ...resolvedCtx,
-                    step: 'notify_conflict',
-                    err: serializeError(err),
-                  },
-                );
-              });
+            this.eventEmitter.emit(
+              INSTAGRAM_VERIFICATION_FAILED_EVENT,
+              new InstagramVerificationFailedEvent(
+                userId,
+                username,
+                'ALREADY_CLAIMED',
+              ),
+            );
 
             return;
           }
@@ -255,26 +232,10 @@ export class IdentityWorkflowsService extends BaseService {
             );
           });
 
-        this.notificationsService
-          .dispatch({
-            userIds: [userId],
-            channels: [NotificationChannel.PUSH],
-            title: 'Instagram Connected',
-            body: `Your Instagram identity (${username}) has been successfully linked to your account.`,
-            type: NotificationType.SYSTEM_ALERT,
-            category: NotificationCategory.SECURITY,
-            priority: NotificationPriority.HIGH,
-          })
-          .catch((err) => {
-            this.logger.error(
-              'Failed to dispatch identity claimed notification',
-              {
-                ...resolvedCtx,
-                step: 'notify',
-                err: serializeError(err),
-              },
-            );
-          });
+        this.eventEmitter.emit(
+          INSTAGRAM_IDENTITY_LINKED_EVENT,
+          new InstagramIdentityLinkedEvent(userId, username),
+        );
       } else {
         this.logger.warn(
           'Could not extract a valid username from Instagram identity payload',
@@ -357,7 +318,7 @@ export class IdentityWorkflowsService extends BaseService {
         targetIdentityId: { in: identityIds },
         status: LikeStatus.PENDING,
         deletedAt: null,
-        ...ACTIVE_LIKE_FILTER,
+        ...buildActiveLikeFilter(),
       },
       select: {
         id: true,

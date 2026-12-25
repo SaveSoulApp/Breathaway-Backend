@@ -39,6 +39,12 @@ import {
   IdentityRemovedEvent,
 } from '@modules/identities/events';
 import {
+  INSTAGRAM_IDENTITY_LINKED_EVENT,
+  INSTAGRAM_VERIFICATION_FAILED_EVENT,
+  InstagramIdentityLinkedEvent,
+  InstagramVerificationFailedEvent,
+} from '@modules/identity-workflows/events';
+import {
   LIKE_SENT_EVENT,
   LIKE_WITHDRAWN_EVENT,
   LikeSentEvent,
@@ -1131,6 +1137,61 @@ export class NotificationEventsListener extends BaseService {
         step: 'handle_dsar_export_completed',
         err: serializeError(err),
       });
+    }
+  }
+
+  @OnEvent(INSTAGRAM_IDENTITY_LINKED_EVENT, { async: true })
+  async handleInstagramIdentityLinked(
+    event: InstagramIdentityLinkedEvent,
+  ): Promise<void> {
+    try {
+      await this.notificationsService.dispatch({
+        userIds: [event.userId],
+        channels: [NotificationChannel.PUSH],
+        title: 'Instagram Connected',
+        body: `Your Instagram identity (@${event.username}) has been successfully linked to your account.`,
+        type: NotificationType.SYSTEM_ALERT,
+        category: NotificationCategory.SECURITY,
+        priority: NotificationPriority.HIGH,
+      });
+    } catch (err: unknown) {
+      this.logger.error('Failed to dispatch Instagram connected notification', {
+        userId: event.userId,
+        step: 'handle_instagram_identity_linked',
+        err: serializeError(err),
+      });
+    }
+  }
+
+  @OnEvent(INSTAGRAM_VERIFICATION_FAILED_EVENT, { async: true })
+  async handleInstagramVerificationFailed(
+    event: InstagramVerificationFailedEvent,
+  ): Promise<void> {
+    const body =
+      event.reason === 'HANDLE_MISMATCH'
+        ? `The Instagram account you messaged from (@${event.username}) does not match the handle you entered (@${event.expectedHandle ?? ''}).`
+        : `The Instagram account (@${event.username}) is already linked to another account.`;
+
+    try {
+      await this.notificationsService.dispatch({
+        userIds: [event.userId],
+        channels: [NotificationChannel.PUSH],
+        title: 'Instagram Verification Failed',
+        body,
+        type: NotificationType.SYSTEM_ALERT,
+        category: NotificationCategory.SECURITY,
+        priority: NotificationPriority.HIGH,
+      });
+    } catch (err: unknown) {
+      this.logger.error(
+        'Failed to dispatch Instagram verification failed notification',
+        {
+          userId: event.userId,
+          reason: event.reason,
+          step: 'handle_instagram_verification_failed',
+          err: serializeError(err),
+        },
+      );
     }
   }
 

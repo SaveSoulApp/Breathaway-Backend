@@ -7,6 +7,8 @@ import { ConfigService } from '@nestjs/config';
 import { ClsService } from 'nestjs-cls';
 import * as pino from 'pino';
 
+import { isProductionEnvironment } from '@common/utils/env.utils';
+
 import {
   createGcpLoggerConfig,
   parseCloudTraceContext,
@@ -35,8 +37,7 @@ export class LoggerService implements NestLoggerService, OnApplicationShutdown {
     private readonly configService: ConfigService,
     private readonly cls: ClsService,
   ) {
-    const isProduction =
-      this.configService.get<string>('NODE_ENV') === 'production';
+    const isProduction = isProductionEnvironment(this.configService);
     const logLevel = this.configService.get<string>('LOG_LEVEL') || 'info';
     const validLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace'];
 

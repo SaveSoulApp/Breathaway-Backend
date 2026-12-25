@@ -1,9 +1,10 @@
+import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
-import { ConfigService } from '@nestjs/config';
 import { ClsService } from 'nestjs-cls';
 
-import { LOG_EVENT, LoggerService } from '@core/logger';
+import { LoggerService } from '@core/logger';
+import { HttpClientService } from '@infrastructure/http';
 
 import {
   MissingSocialIdentityConfigException,
@@ -15,8 +16,16 @@ import { SocialidentitiesService } from '../social-identities.service';
 describe('SocialidentitiesService', () => {
   let service: SocialidentitiesService;
   let configService: jest.Mocked<ConfigService>;
-  let contextualLogger: any;
-  let logger: any;
+  let httpClient: { get: jest.Mock; isAxiosError: jest.Mock };
+  let contextualLogger: {
+    log: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+    debug: jest.Mock;
+    info: jest.Mock;
+    event: jest.Mock;
+    verbose: jest.Mock;
+  };
 
   beforeEach(async () => {
     contextualLogger = {
@@ -29,12 +38,13 @@ describe('SocialidentitiesService', () => {
       verbose: jest.fn(),
     };
 
-    logger = {
+    const logger = {
       forContext: jest.fn().mockReturnValue(contextualLogger),
     };
 
-    const mockConfigService = {
+    httpClient = {
       get: jest.fn(),
+      isAxiosError: jest.fn().mockReturnValue(false),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -42,15 +52,14 @@ describe('SocialidentitiesService', () => {
         { provide: ClsService, useValue: { get: jest.fn() } },
         { provide: EventEmitter2, useValue: { emit: jest.fn() } },
         SocialidentitiesService,
-        { provide: ConfigService, useValue: mockConfigService },
+        { provide: ConfigService, useValue: { get: jest.fn() } },
+        { provide: HttpClientService, useValue: httpClient },
         { provide: LoggerService, useValue: logger },
       ],
     }).compile();
 
     service = module.get<SocialidentitiesService>(SocialidentitiesService);
     configService = module.get(ConfigService);
-
-    global.fetch = jest.fn();
   });
 
   afterEach(() => {
@@ -73,14 +82,15 @@ describe('SocialidentitiesService', () => {
 
     it('should throw SocialIdentityApiException if Instagram API returns an error', async () => {
       configService.get.mockReturnValue('valid-token');
-      const mockResponse = {
-        ok: false,
-        status: 400,
-        json: jest.fn().mockResolvedValue({
-          error: { message: 'Invalid token' },
-        }),
+      const axiosErr = {
+        isAxiosError: true,
+        response: {
+          status: 400,
+          data: { error: { message: 'Invalid token' } },
+        },
       };
-      (global.fetch as jest.Mock).mockResolvedValue(mockResponse);
+      httpClient.isAxiosError.mockReturnValue(true);
+      httpClient.get.mockRejectedValue(axiosErr);
 
       await expect(
         service.verifyInstagramIdentity(null, 'test-id'),
@@ -97,12 +107,15 @@ describe('SocialidentitiesService', () => {
 
     it('should throw SocialIdentityApiException if Instagram API returns an error without a message', async () => {
       configService.get.mockReturnValue('valid-token');
-      const mockResponse = {
-        ok: false,
-        status: 400,
-        json: jest.fn().mockResolvedValue({}),
+      const axiosErr = {
+        isAxiosError: true,
+        response: {
+          status: 400,
+          data: {},
+        },
       };
-      (global.fetch as jest.Mock).mockResolvedValue(mockResponse);
+      httpClient.isAxiosError.mockReturnValue(true);
+      httpClient.get.mockRejectedValue(axiosErr);
 
       await expect(
         service.verifyInstagramIdentity(null, 'test-id'),
@@ -115,7 +128,8 @@ describe('SocialidentitiesService', () => {
 
     it('should throw SocialIdentityNetworkException if network request fails completely', async () => {
       configService.get.mockReturnValue('valid-token');
-      (global.fetch as jest.Mock).mockRejectedValue(new Error('Network error'));
+      httpClient.isAxiosError.mockReturnValue(false);
+      httpClient.get.mockRejectedValue(new Error('Network error'));
 
       await expect(
         service.verifyInstagramIdentity(null, 'test-id'),
@@ -127,7 +141,7 @@ describe('SocialidentitiesService', () => {
       );
     });
 
-    it('should map and return data successfully if Instagram API responds correctly', async () => {
+    it('should map and return data successfully using Authorization Bearer header without token in URL', async () => {
       configService.get.mockReturnValue('valid-token');
 
       const apiResponseData = {
@@ -141,11 +155,7 @@ describe('SocialidentitiesService', () => {
         is_business_follow_user: false,
       };
 
-      const mockResponse = {
-        ok: true,
-        json: jest.fn().mockResolvedValue(apiResponseData),
-      };
-      (global.fetch as jest.Mock).mockResolvedValue(mockResponse);
+      httpClient.get.mockResolvedValue({ status: 200, data: apiResponseData });
 
       const result = await service.verifyInstagramIdentity(null, '123');
 
@@ -161,31 +171,31 @@ describe('SocialidentitiesService', () => {
         platform: 'instagram',
       });
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('https://graph.facebook.com/123?fields='),
-      );
-
-      expect(contextualLogger.debug).toHaveBeenCalledWith(
-        'Calling Instagram Graph API',
-        expect.objectContaining({ instagramId: '123' }),
+      expect(httpClient.get).toHaveBeenCalledWith(
+        'https://graph.facebook.com/123',
+        {
+          params: {
+            fields:
+              'id,name,username,profile_pic,is_verified_user,follower_count,is_user_follow_business,is_business_follow_user',
+          },
+          headers: {
+            Authorization: 'Bearer valid-token',
+          },
+        },
       );
     });
 
     it('should URL-encode instagramId when constructing the Graph API request URL', async () => {
       configService.get.mockReturnValue('valid-token');
-
-      const mockResponse = {
-        ok: true,
-        json: jest.fn().mockResolvedValue({ id: '123' }),
-      };
-      (global.fetch as jest.Mock).mockResolvedValue(mockResponse);
+      httpClient.get.mockResolvedValue({ status: 200, data: { id: '123' } });
 
       await service.verifyInstagramIdentity(null, '123?extra=param');
 
-      expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'https://graph.facebook.com/123%3Fextra%3Dparam?fields=',
-        ),
+      expect(httpClient.get).toHaveBeenCalledWith(
+        'https://graph.facebook.com/123%3Fextra%3Dparam',
+        expect.objectContaining({
+          headers: { Authorization: 'Bearer valid-token' },
+        }),
       );
     });
   });

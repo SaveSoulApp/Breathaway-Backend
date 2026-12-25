@@ -556,4 +556,134 @@ describe('WhatsAppDeliveryRetryService', () => {
       expect(summary.claimed).toBe(0);
     });
   });
+
+  describe('hasActiveTracker', () => {
+    it('returns false without querying DB when retry tracking is disabled', async () => {
+      // Arrange
+      const disabledModule = await Test.createTestingModule({
+        providers: [
+          WhatsAppDeliveryRetryService,
+          { provide: LoggerService, useValue: mockLogger },
+          { provide: PrismaService, useValue: prisma },
+          {
+            provide: ConfigService,
+            useValue: {
+              get: jest.fn((key: string, defaultVal?: unknown) =>
+                key === 'WHATSAPP_RETRY_ENABLED' ? false : defaultVal,
+              ),
+            },
+          },
+          {
+            provide: IdentityCryptoService,
+            useValue: mockIdentityCryptoService,
+          },
+          {
+            provide: WhatsAppRetryEligibilityService,
+            useValue: mockEligibilityService,
+          },
+          { provide: WHATSAPP_ADAPTER_TOKEN, useValue: mockWhatsAppAdapter },
+          { provide: ClsService, useValue: { get: jest.fn() } },
+          { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        ],
+      }).compile();
+      const disabledService = disabledModule.get(WhatsAppDeliveryRetryService);
+
+      // Act
+      const result = await disabledService.hasActiveTracker(
+        '919876543210',
+        NotificationType.LIKE_RECEIVED,
+      );
+
+      // Assert
+      expect(result).toBe(false);
+      expect(mockIdentityCryptoService.computeHash).not.toHaveBeenCalled();
+      expect(prisma.whatsAppDeliveryTracker.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('returns false without querying DB when recipient is empty', async () => {
+      // Act
+      const result = await service.hasActiveTracker(
+        '',
+        NotificationType.LIKE_RECEIVED,
+      );
+
+      // Assert
+      expect(result).toBe(false);
+      expect(prisma.whatsAppDeliveryTracker.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('returns true when an active tracker row exists for recipient and notification type', async () => {
+      // Arrange
+      (
+        prisma.whatsAppDeliveryTracker.findFirst as jest.Mock
+      ).mockResolvedValueOnce({ id: 'tracker-1' });
+
+      // Act
+      const result = await service.hasActiveTracker(
+        '919876543210',
+        NotificationType.LIKE_RECEIVED,
+      );
+
+      // Assert
+      expect(result).toBe(true);
+      expect(mockIdentityCryptoService.computeHash).toHaveBeenCalledWith(
+        '919876543210',
+      );
+      expect(prisma.whatsAppDeliveryTracker.findFirst).toHaveBeenCalledWith({
+        where: {
+          recipientPhoneHash: Buffer.from('phone-hash-32-bytes-mock-value!!'),
+          notificationType: NotificationType.LIKE_RECEIVED,
+          status: {
+            in: [
+              WhatsAppDeliveryStatus.AWAITING_STATUS,
+              WhatsAppDeliveryStatus.PENDING_RETRY,
+              WhatsAppDeliveryStatus.PROCESSING,
+            ],
+          },
+        },
+        select: { id: true },
+      });
+    });
+
+    it('returns false when no active tracker row exists', async () => {
+      // Arrange
+      (
+        prisma.whatsAppDeliveryTracker.findFirst as jest.Mock
+      ).mockResolvedValueOnce(null);
+
+      // Act
+      const result = await service.hasActiveTracker(
+        '919876543210',
+        NotificationType.NEW_MATCH,
+      );
+
+      // Assert
+      expect(result).toBe(false);
+    });
+
+    it('fails open returning false and logs a warning if database lookup throws', async () => {
+      // Arrange
+      (
+        prisma.whatsAppDeliveryTracker.findFirst as jest.Mock
+      ).mockRejectedValueOnce(new Error('Database timeout'));
+
+      // Act
+      const result = await service.hasActiveTracker(
+        '919876543210',
+        NotificationType.LIKE_RECEIVED,
+      );
+
+      // Assert
+      expect(result).toBe(false);
+      expect(
+        mockLogger.forContext('WhatsAppDeliveryRetryService').warn,
+      ).toHaveBeenCalledWith(
+        'Failed to check active WhatsApp delivery tracker',
+        expect.objectContaining({
+          notificationType: NotificationType.LIKE_RECEIVED,
+          step: 'check_active_tracker',
+        }),
+      );
+    });
+  });
 });

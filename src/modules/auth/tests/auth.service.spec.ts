@@ -8,6 +8,7 @@ import {
   AuthCredentialType,
   IdentityType,
   LikeStatus,
+  Prisma,
   User,
 } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
@@ -486,6 +487,43 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       ).rejects.toThrow(AccountAlreadyExistsException);
     });
 
+    it('should map P2002 on partial active credential index to CredentialAlreadyLinkedException', async () => {
+      const dto: AddSecondaryAuthRequestDto = {
+        uid: 'firebase-uid-google',
+        uidToken: 'google-id-token',
+      };
+
+      firebaseService.validateFirebaseToken.mockResolvedValue({
+        decodedToken: { email: 'race@gmail.com', email_verified: true } as any,
+        authMethod: {
+          method: AuthMethod.GOOGLE,
+          identifier: 'race@gmail.com',
+          isVerified: true,
+        },
+      });
+
+      prisma.authCredential.findFirst.mockResolvedValueOnce(null);
+      prisma.authCredential.findFirst.mockResolvedValueOnce(null);
+      prisma.user.findUnique.mockResolvedValue(mockUser);
+      prisma.identity.findUnique.mockResolvedValue(null);
+      prisma.identity.create.mockResolvedValue({
+        id: 'new-identity-id',
+        isVerified: true,
+      } as any);
+      prisma.authCredential.count.mockResolvedValue(1);
+      prisma.authCredential.create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+          code: 'P2002',
+          clientVersion: '7.8.0',
+          meta: { target: ['userId', 'type'] },
+        }),
+      );
+
+      await expect(
+        service.addSecondaryAuth(mockUser.id, dto, AuthMethod.EMAIL),
+      ).rejects.toThrow(CredentialAlreadyLinkedException);
+    });
+
     it('should claim ghost identity and dispatch IDENTITY_CLAIMED Pub/Sub event', async () => {
       const dto: AddSecondaryAuthRequestDto = {
         uid: 'firebase-uid-google',
@@ -528,6 +566,7 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
           data: expect.objectContaining({
             userId: mockUser.id,
             isVerified: true,
+            deletedAt: null,
           }),
         }),
       );
@@ -563,6 +602,28 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
           defaultDto,
           AuthMethod.EMAIL,
         ),
+      ).rejects.toThrow(UserNotFoundException);
+    });
+
+    it('should throw UserNotFoundException when target user is soft-deleted', async () => {
+      firebaseService.validateFirebaseToken.mockResolvedValue({
+        decodedToken: {
+          email: 'secondary@example.com',
+          email_verified: true,
+        } as any,
+        authMethod: {
+          method: AuthMethod.EMAIL,
+          identifier: 'secondary@example.com',
+          isVerified: true,
+        },
+      });
+      prisma.user.findUnique.mockResolvedValue({
+        ...mockUser,
+        deletedAt: new Date(),
+      });
+
+      await expect(
+        service.addSecondaryAuth(mockUser.id, defaultDto, AuthMethod.EMAIL),
       ).rejects.toThrow(UserNotFoundException);
     });
 

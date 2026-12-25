@@ -1,7 +1,18 @@
 import { IdentityType, IntentType, LikeStatus, Prisma } from '@prisma/client';
 
-/** Minimal targetIdentity shape returned by like queries. */
-export type RawLikeIdentity = {
+import { DateUtil } from '@common/utils/date.utils';
+
+/** Encrypted public value fields projected from Identity for zero-query decryption. */
+export interface RawLikeIdentityCrypto {
+  publicValueCiphertext?: Uint8Array;
+  publicValueIv?: Uint8Array;
+  publicValueTag?: Uint8Array;
+  publicValueWrappedKey?: Uint8Array;
+  publicValueKeyId?: string;
+}
+
+/** Minimal targetIdentity shape returned by like queries (with optional inline crypto). */
+export type RawLikeIdentity = RawLikeIdentityCrypto & {
   id: string;
   type: IdentityType;
 };
@@ -53,25 +64,28 @@ export const LIKE_SELECT = {
     select: {
       id: true,
       type: true,
+      publicValueCiphertext: true,
+      publicValueIv: true,
+      publicValueTag: true,
+      publicValueWrappedKey: true,
+      publicValueKeyId: true,
     },
   },
 } as const;
 
 /**
- * Reusable Prisma `where` fragment that admits only likes which have not yet
- * expired, regardless of whether they carry an explicit expiry date.
+ * Builds a fresh Prisma `where` fragment admitting only likes that have not yet
+ * expired against the current evaluation timestamp (`now`), preventing stale startup
+ * timestamps on long-lived Cloud Run containers.
  *
  * Two categories of active likes exist:
  *  - Permanent likes: `expiresAt IS NULL` — valid indefinitely.
- *  - Time-limited likes: `expiresAt > now()` — still within their window.
- *
- * The `OR` is mandatory. A plain `expiresAt: { gt: now }` filter silently
- * excludes `NULL` rows in SQL (NULL > X is always UNKNOWN, not TRUE), which
- * would incorrectly block permanent likes from matching or being queried.
- *
- * Import and spread this into any Prisma `where` clause that operates on
- * "active" likes. Never inline the condition — define it here once.
+ *  - Time-limited likes: `expiresAt > now` — still within their window.
  */
-export const ACTIVE_LIKE_FILTER: Prisma.LikeWhereInput = {
-  OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-};
+export function buildActiveLikeFilter(
+  now: Date = DateUtil.now(),
+): Prisma.LikeWhereInput {
+  return {
+    OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+  };
+}

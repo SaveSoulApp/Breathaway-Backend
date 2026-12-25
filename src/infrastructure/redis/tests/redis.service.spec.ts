@@ -3,6 +3,10 @@ import Redis from 'ioredis';
 
 import { LoggerService } from '@core/logger';
 
+import {
+  RedisCircuitBreakerService,
+  RedisCircuitOpenException,
+} from '../redis-circuit-breaker.service';
 import { REDIS_CLIENT } from '../redis.constants';
 import { RedisService } from '../redis.service';
 
@@ -603,6 +607,54 @@ describe('RedisService', () => {
     it('eval returns null gracefully', async () => {
       const result = await service.eval('return 1', ['any-key']);
       expect(result).toBeNull();
+    });
+  });
+
+  describe('with RedisCircuitBreakerService', () => {
+    it('opens circuit after consecutive failures, fast-fails with RedisCircuitOpenException, and closes on ping recovery', async () => {
+      const client = {
+        get: jest.fn().mockRejectedValue(new Error('ETIMEDOUT')),
+        ping: jest.fn().mockResolvedValue('PONG'),
+      };
+      const localLogger = {
+        log: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn(),
+      };
+      const localLoggerService = {
+        forContext: jest.fn().mockReturnValue(localLogger),
+      };
+      const breaker = new RedisCircuitBreakerService(
+        undefined,
+        localLoggerService as unknown as LoggerService,
+      );
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          RedisService,
+          { provide: REDIS_CLIENT, useValue: client },
+          { provide: LoggerService, useValue: localLoggerService },
+          { provide: RedisCircuitBreakerService, useValue: breaker },
+        ],
+      }).compile();
+
+      const guardedService = module.get<RedisService>(RedisService);
+
+      // Two consecutive failures trip the default threshold (2)
+      await expect(guardedService.get('k1')).rejects.toThrow('ETIMEDOUT');
+      await expect(guardedService.get('k2')).rejects.toThrow('ETIMEDOUT');
+      expect(breaker.state).toBe('OPEN');
+      expect(client.get).toHaveBeenCalledTimes(2);
+
+      // Subsequent command fast-fails without invoking Redis client
+      await expect(guardedService.get('k3')).rejects.toThrow(
+        RedisCircuitOpenException,
+      );
+      expect(client.get).toHaveBeenCalledTimes(2);
+
+      // ping() bypasses the OPEN gate and resets the circuit upon PONG
+      await expect(guardedService.ping()).resolves.toBe('PONG');
+      expect(breaker.state).toBe('CLOSED');
     });
   });
 });

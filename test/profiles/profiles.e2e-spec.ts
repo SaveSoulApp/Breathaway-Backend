@@ -7,7 +7,7 @@ import { ProfilesModule } from '@modules/profiles/profiles.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 describe('ProfilesController (e2e)', () => {
   let app: INestApplication;
@@ -42,22 +42,14 @@ describe('ProfilesController (e2e)', () => {
       seededUserId = user1.id;
       allCreatedUserIds.push(user1.id);
 
-      validJwt = jwtService.sign({
-        sub: user1.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      validJwt = signTestAccessToken(jwtService, configService, user1.id);
 
       // Seed second user
       const user2 = await prisma.user.create({ data: {} });
       secondUserId = user2.id;
       allCreatedUserIds.push(user2.id);
 
-      secondUserJwt = jwtService.sign({
-        sub: user2.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      secondUserJwt = signTestAccessToken(jwtService, configService, user2.id);
     });
 
     it('POST /api/v1/profiles - creates a new profile', async () => {
@@ -163,6 +155,12 @@ describe('ProfilesController (e2e)', () => {
     });
 
     it('DELETE /api/v1/profiles - soft deletes the user account', async () => {
+      // Warm Redis JWT cache via authenticated read before deletion
+      const preDeleteRes = await authedRequest(app)
+        .get('/api/v1/profiles')
+        .set('authorization', `Bearer ${validJwt}`);
+      expect(preDeleteRes.status).toBe(404);
+
       const res = await authedRequest(app)
         .delete('/api/v1/profiles')
         .set('authorization', `Bearer ${validJwt}`);
@@ -182,7 +180,7 @@ describe('ProfilesController (e2e)', () => {
       });
       expect(profileInDb).not.toBeNull();
 
-      // Verify soft-deleted user cannot access their profile via API (rejected by JwtStrategy)
+      // Verify soft-deleted user cannot access their profile via API (Redis cache invalidated immediately)
       const checkRes = await authedRequest(app)
         .get('/api/v1/profiles')
         .set('authorization', `Bearer ${validJwt}`);

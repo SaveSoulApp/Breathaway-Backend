@@ -13,7 +13,7 @@ import { MatchesModule } from '@modules/matches/matches.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 describe('MatchesController (e2e)', () => {
   let app: INestApplication;
@@ -71,11 +71,7 @@ describe('MatchesController (e2e)', () => {
       user1Id = user1.id;
       allCreatedUserIds.push(user1.id);
 
-      user1Jwt = jwtService.sign({
-        sub: user1.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      user1Jwt = signTestAccessToken(jwtService, configService, user1.id);
 
       // Seed user 2
       const user2 = await prisma.user.create({

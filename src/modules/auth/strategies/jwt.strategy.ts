@@ -10,8 +10,8 @@ import { JwtAuthCacheService } from '../services/jwt-auth-cache.service';
 interface JwtPayload {
   sub: string;
   email?: string;
-  jti?: string;
-  familyId?: string;
+  jti: string;
+  familyId: string;
   iat?: number;
   token_type?: string;
   [key: string]: unknown;
@@ -50,10 +50,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
    * @returns An authenticated request user shape (`userId`, `email`, `jti`, `familyId`).
    * @throws {UnauthorizedException} When the user does not exist or has been soft-deleted.
    */
-  async validate(payload: JwtPayload) {
+  async validate(payload: Partial<JwtPayload>) {
     if (
       typeof payload?.sub !== 'string' ||
       payload.sub.length === 0 ||
+      typeof payload.jti !== 'string' ||
+      payload.jti.length === 0 ||
       typeof payload.familyId !== 'string' ||
       payload.familyId.length === 0 ||
       typeof payload.token_type === 'string'

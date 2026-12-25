@@ -1,8 +1,12 @@
+import { ExecutionContext } from '@nestjs/common';
+import { INTERCEPTORS_METADATA } from '@nestjs/common/constants';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PaymentGateway } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
+import { lastValueFrom, of } from 'rxjs';
 
+import { SerializeExposerInterceptor } from '@common/interceptors';
 import { LoggerService } from '@core/logger';
 
 import {
@@ -191,6 +195,52 @@ describe('PaymentRoutesAdminController', () => {
 
       // Assert
       expect(service.deleteRoute).toHaveBeenCalledWith(routeId);
+    });
+  });
+
+  describe('@SerializeExpose(PaymentRouteResponseDto)', () => {
+    it.each([
+      'createRoute',
+      'listRoutes',
+      'reorderRoutes',
+      'getRouteById',
+      'updateRoute',
+      'toggleRoute',
+    ] as const)('attaches SerializeExposerInterceptor on %s', (methodName) => {
+      const interceptors = Reflect.getMetadata(
+        INTERCEPTORS_METADATA,
+        PaymentRoutesAdminController.prototype[methodName],
+      ) as unknown[];
+
+      expect(Array.isArray(interceptors)).toBe(true);
+      expect(
+        interceptors.some((i) => i instanceof SerializeExposerInterceptor),
+      ).toBe(true);
+    });
+
+    it('strips extraneous non-@Expose fields from both single and array responses', async () => {
+      const interceptors = Reflect.getMetadata(
+        INTERCEPTORS_METADATA,
+        PaymentRoutesAdminController.prototype.listRoutes,
+      ) as SerializeExposerInterceptor[];
+      const interceptor = interceptors.find(
+        (i) => i instanceof SerializeExposerInterceptor,
+      )!;
+
+      const leakedPrismaRow = {
+        ...mockRoute,
+        internalSecretColumn: 'should-be-stripped',
+      };
+
+      const stream = (await interceptor.intercept({} as ExecutionContext, {
+        handle: () => of([leakedPrismaRow]),
+      })) as ReturnType<typeof of>;
+      const output = (await lastValueFrom(stream)) as Record<string, unknown>[];
+
+      expect(output).toHaveLength(1);
+      expect(output[0]).not.toHaveProperty('internalSecretColumn');
+      expect(output[0].id).toBe(routeId);
+      expect(output[0].gateway).toBe(PaymentGateway.RAZORPAY);
     });
   });
 });

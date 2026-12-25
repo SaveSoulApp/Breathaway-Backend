@@ -326,8 +326,9 @@ deploy_cloud_run_service() {
 
     # 4. Application Configuration
     local swagger_enabled="${10:-false}"
+    local request_timeout="${11:-60s}"
 
-    print_status "Deploying to Cloud Run: ${target_service} (${REGION}) [CPU: ${cpu}, Memory: ${memory}, Scaling: ${min_instances}-${max_instances} instances, Concurrency: ${concurrency}, CPU Boost: Enabled, Ingress: ${ingress}]"
+    print_status "Deploying to Cloud Run: ${target_service} (${REGION}) [CPU: ${cpu}, Memory: ${memory}, Scaling: ${min_instances}-${max_instances} instances, Concurrency: ${concurrency}, Timeout: ${request_timeout}, CPU Boost: Enabled, Ingress: ${ingress}]"
 
     local gcloud_run_args=(
         run deploy "${target_service}"
@@ -339,6 +340,9 @@ deploy_cloud_run_service() {
         --min-instances="${min_instances}"
         --max-instances="${max_instances}"
         --concurrency="${concurrency}"
+        --timeout="${request_timeout}"
+        --startup-probe="httpGet.path=/ready,httpGet.port=8080,initialDelaySeconds=5,timeoutSeconds=5,periodSeconds=10,failureThreshold=3"
+        --liveness-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=15,timeoutSeconds=5,periodSeconds=30,failureThreshold=3"
         --cpu-boost
         --service-account="${service_account}"
         --ingress="${ingress}"
@@ -390,7 +394,8 @@ deploy_public_service() {
         "${BACKEND_MIN_INSTANCES:-${MIN_INSTANCES:-0}}" \
         "${BACKEND_MAX_INSTANCES:-${MAX_INSTANCES:-20}}" \
         "${BACKEND_CONCURRENCY:-${CONCURRENCY:-40}}" \
-        "${SWAGGER_ENABLED:-true}"
+        "${SWAGGER_ENABLED:-true}" \
+        "${BACKEND_TIMEOUT:-60s}"
 }
 
 deploy_maintenance_service() {
@@ -406,7 +411,8 @@ deploy_maintenance_service() {
         "${MAINTENANCE_MIN_INSTANCES:-0}" \
         "${MAINTENANCE_MAX_INSTANCES:-3}" \
         "${MAINTENANCE_CONCURRENCY:-20}" \
-        "false"
+        "false" \
+        "${MAINTENANCE_TIMEOUT:-300s}"
 }
 
 main() {

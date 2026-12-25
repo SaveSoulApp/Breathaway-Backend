@@ -272,10 +272,11 @@ Production architectures must never let a cache failure cascade into an API outa
 
 In serverless Cloud Run environments, hanging network calls can exhaust request execution budgets. To ensure absolute resilience:
 
-- **Connect Timeout (`REDIS_CONNECT_TIMEOUT_MS = 5000`)**: If the initial TCP socket connection to Upstash Redis or Cloud Memorystore does not complete within 5 seconds, the client fails fast.
-- **Command Timeout (`REDIS_COMMAND_TIMEOUT_MS = 3000`)**: Individual read/write operations (like `SISMEMBER` or `saddWithExpire`) are capped at 3,000 ms. If a network partition occurs mid-request, the command aborts cleanly.
+- **Connect Timeout (`REDIS_CONNECT_TIMEOUT_MS = 1500`)**: If the initial TCP/TLS socket connection to Upstash Redis or Cloud Memorystore does not complete within 1.5 seconds, the client fails fast.
+- **Command Timeout (`REDIS_COMMAND_TIMEOUT_MS = 2000`, `maxRetriesPerRequest: 0`)**: Individual read/write operations (like `SISMEMBER` or `saddWithExpire`) are capped at 2,000 ms with zero per-request retries so timed-out commands do not double latency.
+- **Shared Circuit Breaker (`RedisCircuitBreakerService`)**: After `REDIS_CIRCUIT_FAILURE_THRESHOLD` (default: `2`) consecutive failures, the circuit opens for `REDIS_CIRCUIT_COOLDOWN_MS` (default: `15000` ms) so rate limiting, JWT cache checks, and refresh-rotation polling skip Redis in `< 1 ms` instead of stalling multiple sequential buckets (`9–15s`), recovering via single-probe `HALF_OPEN` testing or successful `/ready` pings.
 - **TCP Keep-Alive (`keepAlive = 10000`)**: Proactively maintains socket liveness and purges stale serverless connections.
-- **Graceful Fallback**: `JwtAuthCacheService` wraps all operations in `try/catch`. On timeout or network rejection, it logs a warning, emits `AUTH_CACHE_FALLBACK`, and returns `false`, enabling `JwtStrategy` to resolve the user via PostgreSQL without dropping requests.
+- **Graceful Fallback**: `JwtAuthCacheService` wraps all operations in `try/catch`. On timeout, open circuit, or network rejection, it logs a warning/fallback event and returns `false`, enabling `JwtStrategy` to resolve the user via PostgreSQL without dropping requests.
 
 ### 3. Integration Testing Verification
 
@@ -349,13 +350,15 @@ The initial cold request pays the standard 11.5 ms PostgreSQL lookup cost to ver
 
 ## 10. Configuration Reference
 
-| Environment Variable       | Type    | Default | Required | Description                                                                                                                                                                     |
-| :------------------------- | :------ | :-----: | :------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `JWT_CACHE_ENABLED`        | Boolean | `true`  |    No    | Feature flag to toggle Redis JWT active session caching. When `false`, all validations route directly to PostgreSQL.                                                            |
-| `JWT_CACHE_TTL_SECONDS`    | Number  |  `300`  |    No    | Sliding TTL for active session sets (in seconds). Defaults to 300 (5 minutes) if set to 0, negative, or `NaN`.                                                                  |
-| `REDIS_CONNECT_TIMEOUT_MS` | Number  | `5000`  |    No    | TCP connect timeout in milliseconds for the Redis client on Cloud Run.                                                                                                          |
-| `REDIS_COMMAND_TIMEOUT_MS` | Number  | `3000`  |    No    | Execution timeout in milliseconds for individual Redis read/write commands.                                                                                                     |
-| `REDIS_URL`                | String  |    —    |   Yes    | Full Redis connection URI. Must use TLS (`rediss://`, with `rejectUnauthorized: true`) when `NODE_ENV=production` (enforced by both `envValidationSchema` and `redisProvider`). |
+| Environment Variable              | Type    | Default | Required | Description                                                                                                                                                                                    |
+| :-------------------------------- | :------ | :-----: | :------: | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `JWT_CACHE_ENABLED`               | Boolean | `true`  |    No    | Feature flag to toggle Redis JWT active session caching. When `false`, all validations route directly to PostgreSQL.                                                                           |
+| `JWT_CACHE_TTL_SECONDS`           | Number  |  `300`  |    No    | Sliding TTL for active session sets (in seconds). Defaults to 300 (5 minutes) if set to 0, negative, or `NaN`.                                                                                 |
+| `REDIS_CONNECT_TIMEOUT_MS`        | Number  | `1500`  |    No    | TCP/TLS connect timeout in milliseconds for the Redis client on Cloud Run (kept shorter than `REDIS_COMMAND_TIMEOUT_MS`).                                                                      |
+| `REDIS_COMMAND_TIMEOUT_MS`        | Number  | `2000`  |    No    | Execution timeout in milliseconds for individual Redis read/write commands (`maxRetriesPerRequest: 0`).                                                                                          |
+| `REDIS_CIRCUIT_FAILURE_THRESHOLD` | Number  |   `2`   |    No    | Consecutive Redis command failures before the shared circuit breaker opens.                                                                                                                    |
+| `REDIS_CIRCUIT_COOLDOWN_MS`       | Number  | `15000` |    No    | Cooldown duration in milliseconds before the open Redis circuit admits a single half-open probe.                                                                                               |
+| `REDIS_URL`                       | String  |    —    |  Yes\*   | Full Redis connection URI. Required in production (`NODE_ENV=production` or `DEPLOYMENT_ENV=production`) with TLS (`rediss://`, `rejectUnauthorized: true`); optional in local dev/CI tests. |
 
 ---
 

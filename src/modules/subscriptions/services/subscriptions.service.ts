@@ -15,6 +15,7 @@ import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { runInTransactionWithPostCommit } from '@infrastructure/database/transaction.utils';
 import { AuditActionType } from '@modules/audit/dto';
 import { CreditsService } from '@modules/credits/credits.service';
 
@@ -446,87 +447,90 @@ export class SubscriptionsService extends BaseService {
     let isNewSubscription = false;
     let subscription;
     try {
-      subscription = await this.prisma.$transaction(async (tx) => {
-        // Idempotency: check inside transaction to prevent concurrent duplicate inserts
-        const existing = await tx.userSubscription.findFirst({
-          where: {
-            storePlatform: params.storePlatform,
-            storeTransactionId: params.storeTransactionId,
-          },
-          include: { plan: true },
-        });
+      subscription = await runInTransactionWithPostCommit(
+        this.prisma,
+        async (tx) => {
+          // Idempotency: check inside transaction to prevent concurrent duplicate inserts
+          const existing = await tx.userSubscription.findFirst({
+            where: {
+              storePlatform: params.storePlatform,
+              storeTransactionId: params.storeTransactionId,
+            },
+            include: { plan: true },
+          });
 
-        if (existing) {
-          if (existing.userId !== params.userId) {
-            this.logger.warn(
-              'Attempted to claim subscription transaction belonging to another user',
+          if (existing) {
+            if (existing.userId !== params.userId) {
+              this.logger.warn(
+                'Attempted to claim subscription transaction belonging to another user',
+                {
+                  userId: params.userId,
+                  ownerId: existing.userId,
+                  storeTransactionId: params.storeTransactionId,
+                  step: 'check_ownership',
+                },
+              );
+              throw new ConflictException(
+                'This subscription purchase has already been claimed by another account',
+              );
+            }
+
+            this.logger.debug(
+              'Subscription already exists, skipping initial purchase',
               {
-                userId: params.userId,
-                ownerId: existing.userId,
                 storeTransactionId: params.storeTransactionId,
-                step: 'check_ownership',
+                step: 'check_existing',
               },
             );
-            throw new ConflictException(
-              'This subscription purchase has already been claimed by another account',
-            );
+            return existing;
           }
 
-          this.logger.debug(
-            'Subscription already exists, skipping initial purchase',
-            {
+          const sub = await tx.userSubscription.create({
+            data: {
+              userId: params.userId,
+              planId: plan.id,
+              status: SubscriptionStatus.ACTIVE,
+              storePlatform: params.storePlatform,
               storeTransactionId: params.storeTransactionId,
-              step: 'check_existing',
+              storeProductId: params.storeProductId,
+              currentPeriodStart: params.purchaseDate,
+              currentPeriodEnd: params.expiresDate,
+              expiresAt: params.expiresDate,
+              autoRenewing: true,
+              currencyCode: params.currencyCode,
+              pricePaid: params.pricePaid,
+              countryCode: params.countryCode,
             },
+          });
+
+          await this.logSubscriptionEvent(
+            {
+              subscriptionId: sub.id,
+              eventType: SubscriptionEventType.INITIAL_PURCHASE,
+              storePlatform: params.storePlatform,
+              storeEventId: params.storeEventId,
+              rawPayload: params.rawPayload,
+            },
+            tx,
           );
-          return existing;
-        }
 
-        const sub = await tx.userSubscription.create({
-          data: {
-            userId: params.userId,
-            planId: plan.id,
-            status: SubscriptionStatus.ACTIVE,
-            storePlatform: params.storePlatform,
-            storeTransactionId: params.storeTransactionId,
-            storeProductId: params.storeProductId,
-            currentPeriodStart: params.purchaseDate,
-            currentPeriodEnd: params.expiresDate,
-            expiresAt: params.expiresDate,
-            autoRenewing: true,
-            currencyCode: params.currencyCode,
-            pricePaid: params.pricePaid,
-            countryCode: params.countryCode,
-          },
-        });
+          await this.creditsService.grantCredits(
+            {
+              userId: params.userId,
+              amount: plan.creditsGranted,
+              source: CreditSource.SUBSCRIPTION,
+              referenceId: sub.id,
+              // SUBSCRIPTION credits are permanent — users keep them even if the
+              // subscription lapses. The subscription's own expiresAt still
+              // governs access to subscription-gated features.
+            },
+            tx,
+          );
 
-        await this.logSubscriptionEvent(
-          {
-            subscriptionId: sub.id,
-            eventType: SubscriptionEventType.INITIAL_PURCHASE,
-            storePlatform: params.storePlatform,
-            storeEventId: params.storeEventId,
-            rawPayload: params.rawPayload,
-          },
-          tx,
-        );
-
-        await this.creditsService.grantCredits(
-          {
-            userId: params.userId,
-            amount: plan.creditsGranted,
-            source: CreditSource.SUBSCRIPTION,
-            referenceId: sub.id,
-            // SUBSCRIPTION credits are permanent — users keep them even if the
-            // subscription lapses. The subscription's own expiresAt still
-            // governs access to subscription-gated features.
-          },
-          tx,
-        );
-
-        isNewSubscription = true;
-        return sub;
-      });
+          isNewSubscription = true;
+          return sub;
+        },
+      );
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -592,43 +596,46 @@ export class SubscriptionsService extends BaseService {
 
     let updatedSubscription;
     try {
-      updatedSubscription = await this.prisma.$transaction(async (tx) => {
-        const sub = await tx.userSubscription.update({
-          where: { id: subscription.id },
-          data: {
-            currentPeriodStart: params.newPeriodStart,
-            currentPeriodEnd: params.newPeriodEnd,
-            expiresAt: params.newPeriodEnd,
-            status: SubscriptionStatus.ACTIVE,
-          },
-          include: { plan: true },
-        });
+      updatedSubscription = await runInTransactionWithPostCommit(
+        this.prisma,
+        async (tx) => {
+          const sub = await tx.userSubscription.update({
+            where: { id: subscription.id },
+            data: {
+              currentPeriodStart: params.newPeriodStart,
+              currentPeriodEnd: params.newPeriodEnd,
+              expiresAt: params.newPeriodEnd,
+              status: SubscriptionStatus.ACTIVE,
+            },
+            include: { plan: true },
+          });
 
-        await this.logSubscriptionEvent(
-          {
-            subscriptionId: sub.id,
-            eventType: SubscriptionEventType.RENEWAL,
-            storePlatform: params.storePlatform,
-            storeEventId: params.storeEventId,
-            rawPayload: params.rawPayload,
-          },
-          tx,
-        );
+          await this.logSubscriptionEvent(
+            {
+              subscriptionId: sub.id,
+              eventType: SubscriptionEventType.RENEWAL,
+              storePlatform: params.storePlatform,
+              storeEventId: params.storeEventId,
+              rawPayload: params.rawPayload,
+            },
+            tx,
+          );
 
-        await this.creditsService.grantCredits(
-          {
-            userId: sub.userId,
-            amount: sub.plan.creditsGranted,
-            source: CreditSource.SUBSCRIPTION,
-            referenceId: sub.id,
-            // SUBSCRIPTION credits are permanent — users keep them even after
-            // the renewal period ends or the subscription lapses.
-          },
-          tx,
-        );
+          await this.creditsService.grantCredits(
+            {
+              userId: sub.userId,
+              amount: sub.plan.creditsGranted,
+              source: CreditSource.SUBSCRIPTION,
+              referenceId: sub.id,
+              // SUBSCRIPTION credits are permanent — users keep them even after
+              // the renewal period ends or the subscription lapses.
+            },
+            tx,
+          );
 
-        return sub;
-      });
+          return sub;
+        },
+      );
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -804,42 +811,45 @@ export class SubscriptionsService extends BaseService {
 
     let updatedSubscription;
     try {
-      updatedSubscription = await this.prisma.$transaction(async (tx) => {
-        const sub = await tx.userSubscription.update({
-          where: { id: subscription.id },
-          data: {
-            status: SubscriptionStatus.ACTIVE,
-            currentPeriodEnd: params.newPeriodEnd,
-            expiresAt: params.newPeriodEnd,
-          },
-          include: { plan: true },
-        });
+      updatedSubscription = await runInTransactionWithPostCommit(
+        this.prisma,
+        async (tx) => {
+          const sub = await tx.userSubscription.update({
+            where: { id: subscription.id },
+            data: {
+              status: SubscriptionStatus.ACTIVE,
+              currentPeriodEnd: params.newPeriodEnd,
+              expiresAt: params.newPeriodEnd,
+            },
+            include: { plan: true },
+          });
 
-        await this.logSubscriptionEvent(
-          {
-            subscriptionId: sub.id,
-            eventType: SubscriptionEventType.BILLING_RECOVERY,
-            storePlatform: params.storePlatform,
-            storeEventId: params.storeEventId,
-            rawPayload: params.rawPayload,
-          },
-          tx,
-        );
+          await this.logSubscriptionEvent(
+            {
+              subscriptionId: sub.id,
+              eventType: SubscriptionEventType.BILLING_RECOVERY,
+              storePlatform: params.storePlatform,
+              storeEventId: params.storeEventId,
+              rawPayload: params.rawPayload,
+            },
+            tx,
+          );
 
-        await this.creditsService.grantCredits(
-          {
-            userId: sub.userId,
-            amount: sub.plan.creditsGranted,
-            source: CreditSource.SUBSCRIPTION,
-            referenceId: sub.id,
-            // SUBSCRIPTION credits are permanent — users keep them even after
-            // the renewal period ends or the subscription lapses.
-          },
-          tx,
-        );
+          await this.creditsService.grantCredits(
+            {
+              userId: sub.userId,
+              amount: sub.plan.creditsGranted,
+              source: CreditSource.SUBSCRIPTION,
+              referenceId: sub.id,
+              // SUBSCRIPTION credits are permanent — users keep them even after
+              // the renewal period ends or the subscription lapses.
+            },
+            tx,
+          );
 
-        return sub;
-      });
+          return sub;
+        },
+      );
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&

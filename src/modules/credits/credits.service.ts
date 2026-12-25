@@ -6,6 +6,10 @@ import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import {
+  enqueuePostCommit,
+  runInTransactionWithPostCommit,
+} from '@infrastructure/database/transaction.utils';
 import { AuditActionType } from '@modules/audit/dto';
 import { PubSubEvent } from '@modules/pubsub/enums/pubsub-events.enum';
 import { PubSubListener } from '@modules/pubsub/pubsub.decorator';
@@ -490,39 +494,47 @@ export class CreditsService extends BaseService {
       throw error;
     }
 
-    this.emitAuditLog({
-      actionType: AuditActionType.CREDITS_GRANTED,
-      userId: dto.userId,
-      resourceId: ledger.id,
-      metadata: {
+    const purchaseBalance =
+      dto.source === CreditSource.PURCHASE
+        ? await this.getBalance(dto.userId, client)
+        : undefined;
+
+    // Defer audit/event emission until the enclosing transaction commits cleanly
+    // (or flush immediately if called outside a managed transaction).
+    enqueuePostCommit(client, () => {
+      this.emitAuditLog({
+        actionType: AuditActionType.CREDITS_GRANTED,
+        userId: dto.userId,
+        resourceId: ledger.id,
+        metadata: {
+          amount: Math.abs(dto.amount),
+          source: dto.source,
+          transactionId: dto.referenceId,
+        },
+      });
+
+      this.logger.event(LOG_EVENT.CREDITS_GRANTED, {
+        userId: dto.userId,
+        ledgerId: ledger.id,
         amount: Math.abs(dto.amount),
         source: dto.source,
-        transactionId: dto.referenceId,
-      },
-    });
+        referenceId: dto.referenceId ?? null,
+        expiresAt: ledger.expiresAt?.toISOString() ?? null,
+      });
 
-    this.logger.event(LOG_EVENT.CREDITS_GRANTED, {
-      userId: dto.userId,
-      ledgerId: ledger.id,
-      amount: Math.abs(dto.amount),
-      source: dto.source,
-      referenceId: dto.referenceId ?? null,
-      expiresAt: ledger.expiresAt?.toISOString() ?? null,
+      if (purchaseBalance !== undefined) {
+        this.eventEmitter.emit(
+          CREDITS_PURCHASED_EVENT,
+          new CreditsPurchasedEvent(
+            dto.userId,
+            dto.amount,
+            purchaseBalance,
+            dto.referenceId,
+            ledger.expiresAt,
+          ),
+        );
+      }
     });
-
-    if (dto.source === CreditSource.PURCHASE) {
-      const balance = await this.getBalance(dto.userId, client);
-      this.eventEmitter.emit(
-        CREDITS_PURCHASED_EVENT,
-        new CreditsPurchasedEvent(
-          dto.userId,
-          dto.amount,
-          balance,
-          dto.referenceId,
-          ledger.expiresAt,
-        ),
-      );
-    }
 
     return ledger;
   }
@@ -550,7 +562,7 @@ export class CreditsService extends BaseService {
       return this.executeConsumeCredits(dto, tx);
     }
 
-    return this.prisma.$transaction((innerTx) =>
+    return runInTransactionWithPostCommit(this.prisma, (innerTx) =>
       this.executeConsumeCredits(dto, innerTx),
     );
   }
@@ -601,30 +613,40 @@ export class CreditsService extends BaseService {
       throw error;
     }
 
-    this.emitAuditLog({
-      actionType: AuditActionType.USAGE_TRIGGERED,
-      userId: dto.userId,
-      resourceId: ledger.id,
-      metadata: {
+    const postConsumeBalance =
+      ledger.source === CreditSource.LIKE_USAGE
+        ? await this.getBalance(dto.userId, client)
+        : undefined;
+
+    enqueuePostCommit(client, () => {
+      this.emitAuditLog({
+        actionType: AuditActionType.USAGE_TRIGGERED,
+        userId: dto.userId,
+        resourceId: ledger.id,
+        metadata: {
+          amount: Math.abs(dto.amount),
+          usageType: CreditSource.LIKE_USAGE,
+        },
+      });
+
+      this.logger.event(LOG_EVENT.CREDITS_DEDUCTED, {
+        userId: dto.userId,
         amount: Math.abs(dto.amount),
-        usageType: CreditSource.LIKE_USAGE,
-      },
-    });
+        ledgerId: ledger.id,
+        referenceId: dto.referenceId ?? null,
+      });
 
-    this.logger.event(LOG_EVENT.CREDITS_DEDUCTED, {
-      userId: dto.userId,
-      amount: Math.abs(dto.amount),
-      ledgerId: ledger.id,
-      referenceId: dto.referenceId ?? null,
+      if (postConsumeBalance !== undefined) {
+        this.eventEmitter.emit(
+          CREDITS_USED_EVENT,
+          new CreditsUsedEvent(
+            dto.userId,
+            Math.abs(dto.amount),
+            postConsumeBalance,
+          ),
+        );
+      }
     });
-
-    if (ledger.source === CreditSource.LIKE_USAGE) {
-      const balance = await this.getBalance(dto.userId, client);
-      this.eventEmitter.emit(
-        CREDITS_USED_EVENT,
-        new CreditsUsedEvent(dto.userId, Math.abs(dto.amount), balance),
-      );
-    }
 
     return ledger;
   }

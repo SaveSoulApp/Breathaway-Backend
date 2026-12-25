@@ -1,5 +1,9 @@
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
-import { Prisma, UserProfile } from '@prisma/client';
+import {
+  Injectable,
+  InternalServerErrorException,
+  Optional,
+} from '@nestjs/common';
+import { IdentityType, Prisma, UserProfile } from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
@@ -7,8 +11,10 @@ import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
+import { teardownSoftDeletedUserAccount } from '@infrastructure/database/account-teardown.utils';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { AuditActionType } from '@modules/audit/dto';
+import { JwtAuthCacheService } from '@modules/auth/services/jwt-auth-cache.service';
 
 import {
   ProfileAlreadyExistsException,
@@ -36,6 +42,8 @@ export class ProfilesService extends BaseService {
     logger: LoggerService,
     private readonly prisma: PrismaService,
     private readonly identityCryptoService: IdentityCryptoService,
+    @Optional()
+    private readonly jwtAuthCacheService?: JwtAuthCacheService,
   ) {
     super(logger);
   }
@@ -399,49 +407,44 @@ export class ProfilesService extends BaseService {
     this.logger.debug('User status verified', { ...ctx, step: 'user_check' });
 
     try {
-      const now = new Date();
+      const now = DateUtil.now();
 
       await this.prisma.$transaction(async (tx) => {
-        // Soft delete the user
-        await tx.user.update({
-          where: { id: userId },
-          data: { deletedAt: now },
+        // Fetch active identities before detaching so inbound likes and phone-hash blocks are cleaned accurately
+        const userIdentities = await tx.identity.findMany({
+          where: { userId, deletedAt: null },
+          select: { id: true, type: true, publicValueHash: true },
         });
-        this.logger.debug('User record soft-deleted', {
-          ...ctx,
-          step: 'soft_delete_user',
+        const userIdentityIds = userIdentities.map((i) => i.id);
+        const primaryPhoneHash =
+          userIdentities.find((i) => i.type === IdentityType.PHONE)
+            ?.publicValueHash ?? null;
+
+        await teardownSoftDeletedUserAccount(tx, {
+          userId,
+          userIdentityIds,
+          primaryPhoneHash,
+          now,
         });
 
-        // Soft delete identities
-        await tx.identity.updateMany({
-          where: { userId, deletedAt: null },
-          data: { deletedAt: now },
-        });
-        this.logger.debug('User identities soft-deleted', {
+        this.logger.debug('User operational state torn down', {
           ...ctx,
           step: 'soft_delete_identities',
-        });
-
-        // Soft delete auth credentials
-        await tx.authCredential.updateMany({
-          where: { userId, deletedAt: null },
-          data: { deletedAt: now },
-        });
-        this.logger.debug('User auth credentials soft-deleted', {
-          ...ctx,
-          step: 'soft_delete_credentials',
-        });
-
-        // Deactivate all devices
-        await tx.device.updateMany({
-          where: { userId, isActive: true },
-          data: { isActive: false },
-        });
-        this.logger.debug('User devices deactivated', {
-          ...ctx,
-          step: 'deactivate_devices',
+          count: userIdentityIds.length,
         });
       });
+
+      // Synchronously revoke Redis active JWT cache so existing tokens are rejected immediately
+      try {
+        await this.jwtAuthCacheService?.revokeAllBefore?.(userId);
+        await this.jwtAuthCacheService?.revokeUser(userId);
+      } catch (cacheErr) {
+        this.logger.warn('Failed to revoke active user JWT cache in Redis', {
+          ...ctx,
+          step: 'revoke_jwt_cache',
+          err: serializeError(cacheErr),
+        });
+      }
 
       this.emitAuditLog({
         actionType: AuditActionType.ACCOUNT_DELETED,

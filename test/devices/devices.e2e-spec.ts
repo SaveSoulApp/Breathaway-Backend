@@ -8,7 +8,7 @@ import { DevicesModule } from '@modules/devices/devices.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 describe('DevicesController (e2e)', () => {
   let app: INestApplication;
@@ -40,11 +40,7 @@ describe('DevicesController (e2e)', () => {
       seededUserId = user.id;
       allCreatedUserIds.push(user.id);
 
-      validJwt = jwtService.sign({
-        sub: user.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      validJwt = signTestAccessToken(jwtService, configService, user.id);
     });
 
     it('POST /api/v1/devices - registers a device', async () => {

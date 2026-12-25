@@ -12,7 +12,7 @@ import { PubSubModule } from '@modules/pubsub/pubsub.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest } from '../helpers/request.helper';
+import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
 
 describe('IdentitiesController (e2e)', () => {
   let app: INestApplication;
@@ -51,22 +51,14 @@ describe('IdentitiesController (e2e)', () => {
       seededUserId = user1.id;
       allCreatedUserIds.push(user1.id);
 
-      validJwt = jwtService.sign({
-        sub: user1.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      validJwt = signTestAccessToken(jwtService, configService, user1.id);
 
       // Seed second user
       const user2 = await prisma.user.create({ data: {} });
       otherUserId = user2.id;
       allCreatedUserIds.push(user2.id);
 
-      otherUserJwt = jwtService.sign({
-        sub: user2.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      otherUserJwt = signTestAccessToken(jwtService, configService, user2.id);
     });
 
     const uniqueSuffix = Date.now();
@@ -288,11 +280,7 @@ describe('IdentitiesController (e2e)', () => {
       emailUserId = user.id;
       allCreatedUserIds.push(user.id);
 
-      emailUserJwt = jwtService.sign({
-        sub: user.id,
-        iss: configService.get<string>('JWT_ISSUER'),
-        aud: configService.get<string>('JWT_AUDIENCE'),
-      });
+      emailUserJwt = signTestAccessToken(jwtService, configService, user.id);
     });
 
     const uniqueTimestamp = Date.now();

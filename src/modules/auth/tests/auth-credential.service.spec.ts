@@ -189,6 +189,7 @@ describe('AuthCredentialService', () => {
         data: expect.objectContaining({
           userId: 'user-new-1',
           isVerified: false,
+          deletedAt: null,
         }),
       });
       expect(pubSubPublisher.publish).toHaveBeenCalledWith(
@@ -220,6 +221,40 @@ describe('AuthCredentialService', () => {
       await expect(
         service.createUserWithCredential('+15550009999', AuthMethod.PHONE),
       ).rejects.toThrow(AccountAlreadyExistsException);
+    });
+
+    it('should not publish IDENTITY_CLAIMED if transaction rolls back after claiming ghost identity', async () => {
+      // Arrange
+      const existingGhost = {
+        id: 'ghost-identity-id',
+        userId: null,
+      };
+      const dbError = new Error(
+        'Unique constraint violation on AuthCredential',
+      );
+
+      const mockTx = {
+        user: { create: jest.fn().mockResolvedValue(mockUser) },
+        identity: {
+          findUnique: jest.fn().mockResolvedValue(existingGhost),
+          update: jest.fn().mockResolvedValue({ id: 'ghost-identity-id' }),
+        },
+        authCredential: { create: jest.fn().mockRejectedValue(dbError) },
+      };
+
+      prisma.$transaction.mockImplementation(async (callback) =>
+        callback(mockTx as any),
+      );
+
+      // Act & Assert
+      await expect(
+        service.createUserWithCredential(
+          'user@example.com',
+          AuthMethod.EMAIL,
+          false,
+        ),
+      ).rejects.toThrow(dbError);
+      expect(pubSubPublisher.publish).not.toHaveBeenCalled();
     });
 
     it('should log error and rethrow when unexpected database error occurs', async () => {

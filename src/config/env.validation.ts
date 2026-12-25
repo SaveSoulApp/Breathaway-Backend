@@ -12,6 +12,25 @@ export const envValidationOptions: Joi.ValidationOptions = {
 };
 
 /**
+ * Applies `prodSchema` whenever either `NODE_ENV` or `DEPLOYMENT_ENV` is `'production'`,
+ * matching runtime `isProductionEnvironment()` semantics.
+ */
+function whenProduction(
+  prodSchema: Joi.Schema,
+  nonProdSchema: Joi.Schema,
+): Joi.Schema {
+  return Joi.when('NODE_ENV', {
+    is: 'production',
+    then: prodSchema,
+    otherwise: Joi.when('DEPLOYMENT_ENV', {
+      is: 'production',
+      then: prodSchema,
+      otherwise: nonProdSchema,
+    }),
+  });
+}
+
+/**
  * Joi schema for validating application environment variables at startup.
  * Enforces strict typing, value coercion, enum checking, and serverless-resilient defaults
  * across core runtime settings, database pools, authentication, and external services.
@@ -56,20 +75,29 @@ export const envValidationSchema = Joi.object({
   // ============================================================================
   // 3. Redis Cache & Distributed Throttling
   // ============================================================================
-  REDIS_URL: Joi.string()
-    .when('NODE_ENV', {
-      is: 'production',
-      then: Joi.string()
-        .pattern(/^rediss:\/\//i)
-        .messages({
-          'string.pattern.base':
-            'REDIS_URL must use rediss:// (TLS) in production',
-        }),
-      otherwise: Joi.string(),
-    })
-    .optional(),
-  REDIS_CONNECT_TIMEOUT_MS: Joi.number().integer().positive().default(5000),
-  REDIS_COMMAND_TIMEOUT_MS: Joi.number().integer().positive().default(3000),
+  REDIS_URL: whenProduction(
+    Joi.string()
+      .pattern(/^rediss:\/\//i)
+      .required()
+      .messages({
+        'string.pattern.base':
+          'REDIS_URL must use rediss:// (TLS) in production',
+        'any.required': 'REDIS_URL is required in production',
+      }),
+    Joi.string().optional(),
+  ),
+  REDIS_CONNECT_TIMEOUT_MS: Joi.number().integer().positive().default(1500),
+  REDIS_COMMAND_TIMEOUT_MS: Joi.number().integer().positive().default(2000),
+  REDIS_CIRCUIT_FAILURE_THRESHOLD: Joi.number()
+    .integer()
+    .min(1)
+    .max(20)
+    .default(2),
+  REDIS_CIRCUIT_COOLDOWN_MS: Joi.number()
+    .integer()
+    .min(1000)
+    .max(120000)
+    .default(15000),
   IS_THROTTLING_ENABLED_VIA_REDIS: Joi.boolean().default(true),
   THROTTLING_REDIS_ENABLED: Joi.boolean().optional(),
 
@@ -78,11 +106,10 @@ export const envValidationSchema = Joi.object({
   // ============================================================================
   API_KEYS: Joi.string().optional(),
   CLIENT_IDS: Joi.string().optional(),
-  JWT_SECRET: Joi.string().when('NODE_ENV', {
-    is: 'production',
-    then: Joi.string().min(32).required(),
-    otherwise: Joi.optional(),
-  }),
+  JWT_SECRET: whenProduction(
+    Joi.string().min(32).required(),
+    Joi.string().optional(),
+  ),
   JWT_EXPIRES_IN: Joi.string().default('15m'),
   JWT_REFRESH_EXPIRES_IN: Joi.string().default('14d'),
   JWT_AUDIENCE: Joi.string().default('breathaway-mobile-app'),
@@ -118,36 +145,30 @@ export const envValidationSchema = Joi.object({
   // ============================================================================
   // 7. Payments & Subscriptions (Gateways & In-App Purchases)
   // ============================================================================
-  RAZORPAY_KEY_ID: Joi.string().when('NODE_ENV', {
-    is: 'production',
-    then: Joi.required(),
-    otherwise: Joi.optional(),
-  }),
-  RAZORPAY_KEY_SECRET: Joi.string().when('NODE_ENV', {
-    is: 'production',
-    then: Joi.required(),
-    otherwise: Joi.optional(),
-  }),
-  RAZORPAY_WEBHOOK_SECRET: Joi.string().when('NODE_ENV', {
-    is: 'production',
-    then: Joi.required(),
-    otherwise: Joi.optional(),
-  }),
-  CASHFREE_APP_ID: Joi.string().when('NODE_ENV', {
-    is: 'production',
-    then: Joi.required(),
-    otherwise: Joi.optional(),
-  }),
-  CASHFREE_SECRET_KEY: Joi.string().when('NODE_ENV', {
-    is: 'production',
-    then: Joi.required(),
-    otherwise: Joi.optional(),
-  }),
-  REVENUECAT_WEBHOOK_SECRET: Joi.string().when('NODE_ENV', {
-    is: 'production',
-    then: Joi.required(),
-    otherwise: Joi.optional(),
-  }),
+  RAZORPAY_KEY_ID: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
+  RAZORPAY_KEY_SECRET: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
+  RAZORPAY_WEBHOOK_SECRET: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
+  CASHFREE_APP_ID: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
+  CASHFREE_SECRET_KEY: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
+  REVENUECAT_WEBHOOK_SECRET: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
   DEFAULT_COUNTRY_CODE: Joi.string().length(2).uppercase().default('IN'),
   APPLE_BUNDLE_ID: Joi.string().default('com.breathaway.app'),
   APPLE_ROOT_CA_PEM: Joi.string().optional(),
@@ -210,11 +231,10 @@ export const envValidationSchema = Joi.object({
   // ============================================================================
   // 10. GCP Infrastructure & Cloud Run
   // ============================================================================
-  GCP_PROJECT_ID: Joi.string().when('NODE_ENV', {
-    is: 'production',
-    then: Joi.string().required(),
-    otherwise: Joi.string().default('breathaway-development'),
-  }),
+  GCP_PROJECT_ID: whenProduction(
+    Joi.string().required(),
+    Joi.string().default('breathaway-development'),
+  ),
   GCP_BUCKET_NAME: Joi.string().default('breathaway-documents'),
   GCP_SECRET_CACHE_TTL_MS: Joi.number().integer().min(0).default(60000),
   GCP_OIDC_AUDIENCE: Joi.string().empty('').optional(),

@@ -10,7 +10,7 @@ import { DateUtil } from '@common/utils/date.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
-import { RedisService } from '@infrastructure/redis';
+import { RedisCircuitOpenException, RedisService } from '@infrastructure/redis';
 import { AuditActionType } from '@modules/audit/dto';
 
 import {
@@ -621,14 +621,24 @@ export class AuthTokenService extends BaseService {
         );
         return;
       } catch (err) {
-        this.logger.warn(
-          'Failed to cache rotated token pair in Redis, falling back to local memory',
-          {
-            step: 'cache_rotated_token_failed',
-            jti: consumedJti,
-            error: err instanceof Error ? err.message : String(err),
-          },
-        );
+        if (err instanceof RedisCircuitOpenException) {
+          this.logger.debug(
+            'Redis circuit open while caching rotated token pair; using local memory fallback',
+            {
+              step: 'cache_rotated_token_circuit_open',
+              jti: consumedJti,
+            },
+          );
+        } else {
+          this.logger.warn(
+            'Failed to cache rotated token pair in Redis, falling back to local memory',
+            {
+              step: 'cache_rotated_token_failed',
+              jti: consumedJti,
+              error: err instanceof Error ? err.message : String(err),
+            },
+          );
+        }
       }
     }
 
@@ -664,14 +674,24 @@ export class AuthTokenService extends BaseService {
         // Authoritative cache miss in Redis: do not fall back to local memory
         return null;
       } catch (err) {
-        this.logger.warn(
-          'Redis unreachable while retrieving rotated token, checking local memory fallback',
-          {
-            step: 'read_cached_token_failed',
-            jti: consumedJti,
-            error: err instanceof Error ? err.message : String(err),
-          },
-        );
+        if (err instanceof RedisCircuitOpenException) {
+          this.logger.debug(
+            'Redis circuit open while reading rotated token; checking local memory fallback',
+            {
+              step: 'read_cached_token_circuit_open',
+              jti: consumedJti,
+            },
+          );
+        } else {
+          this.logger.warn(
+            'Redis unreachable while retrieving rotated token, checking local memory fallback',
+            {
+              step: 'read_cached_token_failed',
+              jti: consumedJti,
+              error: err instanceof Error ? err.message : String(err),
+            },
+          );
+        }
       }
     }
 

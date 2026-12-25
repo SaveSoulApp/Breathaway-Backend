@@ -11,6 +11,7 @@ import Redis from 'ioredis';
 import { serializeError } from '@common/utils/error.utils';
 import { ContextualLogger, LoggerService } from '@core/logger';
 
+import { RedisCircuitBreakerService } from './redis-circuit-breaker.service';
 import { REDIS_CLIENT } from './redis.constants';
 
 export type ThrottlerStorageRecord = Awaited<
@@ -82,6 +83,8 @@ export class ThrottlerStorageRedisService
     private readonly redisClient: Redis | null,
     private readonly configService: ConfigService,
     loggerService: LoggerService,
+    @Optional()
+    private readonly circuitBreaker?: RedisCircuitBreakerService,
   ) {
     this.logger = loggerService.forContext(ThrottlerStorageRedisService.name);
     this.fallbackStorage = new ThrottlerStorageService();
@@ -129,15 +132,36 @@ export class ThrottlerStorageRedisService
       );
     }
 
-    try {
-      return await this.incrementInRedis(
+    if (this.circuitBreaker && !this.circuitBreaker.canExecute()) {
+      this.logger.debug?.(
+        'Redis circuit open; bypassing throttler Lua eval via in-memory fallback',
+        {
+          key,
+          throttlerName,
+          step: 'redis_throttler_circuit_open',
+        },
+      );
+      return this.fallbackStorage.increment(
         key,
         ttl,
         limit,
         blockDuration,
         throttlerName,
       );
+    }
+
+    try {
+      const record = await this.incrementInRedis(
+        key,
+        ttl,
+        limit,
+        blockDuration,
+        throttlerName,
+      );
+      this.circuitBreaker?.recordSuccess();
+      return record;
     } catch (error) {
+      this.circuitBreaker?.recordFailure(error);
       this.logger.warn(
         'Redis throttler increment failed; falling back to in-memory store',
         {

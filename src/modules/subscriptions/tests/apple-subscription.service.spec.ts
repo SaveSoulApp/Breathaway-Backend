@@ -840,5 +840,38 @@ describe('AppleSubscriptionService', () => {
         InvalidAppleJwsException,
       );
     });
+
+    it('should reject Sandbox transactions when DEPLOYMENT_ENV is production even if NODE_ENV is not', () => {
+      const prodDeploymentConfig = {
+        get: jest.fn((key: string) => {
+          if (key === 'APPLE_ROOT_CA_PEM') return trustedRootPem;
+          if (key === 'APPLE_BUNDLE_ID') return 'com.breathaway.app';
+          if (key === 'NODE_ENV') return 'development';
+          if (key === 'DEPLOYMENT_ENV') return 'production';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const prodService = new AppleSubscriptionService(
+        mockLoggerService as unknown as LoggerService,
+        prodDeploymentConfig,
+      );
+
+      const txPayload = {
+        originalTransactionId: 'orig_apple_123',
+        transactionId: 'apple_tx_456',
+        productId: 'com.breathaway.plan.monthly',
+        purchaseDate: Date.now(),
+        expiresDate: Date.now() + 30 * 24 * 60 * 60 * 1000,
+        bundleId: 'com.breathaway.app',
+        environment: 'Sandbox',
+      };
+
+      const jws = buildJws(txPayload);
+
+      expect(() => prodService.verifyAndDecodeTransaction(jws)).toThrow(
+        InvalidAppleJwsException,
+      );
+    });
   });
 });

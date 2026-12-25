@@ -4,6 +4,7 @@ import Redis from 'ioredis';
 
 import { LoggerService } from '@core/logger';
 
+import { RedisCircuitBreakerService } from '../redis-circuit-breaker.service';
 import { REDIS_CLIENT } from '../redis.constants';
 import { ThrottlerStorageRedisService } from '../throttler-storage-redis.service';
 
@@ -248,6 +249,75 @@ describe('ThrottlerStorageRedisService', () => {
 
     it('should clean up in-memory timeouts onApplicationShutdown', () => {
       expect(() => service.onApplicationShutdown()).not.toThrow();
+    });
+  });
+
+  describe('With shared RedisCircuitBreakerService', () => {
+    it('opens circuit after consecutive Redis failures and bypasses Redis on subsequent throttler buckets', async () => {
+      const client = {
+        eval: jest.fn().mockRejectedValue(new Error('ETIMEDOUT')),
+      };
+      const localLogger = {
+        log: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn(),
+        debug: jest.fn(),
+      };
+      const localLoggerService = {
+        forContext: jest.fn().mockReturnValue(localLogger),
+      };
+      const mockConfig = {
+        get: jest.fn((key: string, defaultVal?: unknown) => {
+          if (key === 'IS_THROTTLING_ENABLED_VIA_REDIS') return true;
+          return defaultVal;
+        }),
+      };
+      const breaker = new RedisCircuitBreakerService(
+        mockConfig as unknown as ConfigService,
+        localLoggerService as unknown as LoggerService,
+      );
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          ThrottlerStorageRedisService,
+          { provide: REDIS_CLIENT, useValue: client },
+          { provide: ConfigService, useValue: mockConfig },
+          { provide: LoggerService, useValue: localLoggerService },
+          { provide: RedisCircuitBreakerService, useValue: breaker },
+        ],
+      }).compile();
+
+      const guardedService = module.get<ThrottlerStorageRedisService>(
+        ThrottlerStorageRedisService,
+      );
+
+      try {
+        // Sequential throttler tiers (short, medium) trip the circuit after 2 failures
+        await guardedService.increment('short:ip-1', 1000, 5, 0, 'short');
+        await guardedService.increment('medium:ip-1', 10000, 20, 0, 'medium');
+        expect(breaker.state).toBe('OPEN');
+        expect(client.eval).toHaveBeenCalledTimes(2);
+
+        // Long tier skips Redis immediately without hitting client.eval
+        const longResult = await guardedService.increment(
+          'long:ip-1',
+          60000,
+          50,
+          0,
+          'long',
+        );
+        expect(client.eval).toHaveBeenCalledTimes(2);
+        expect(longResult.totalHits).toBe(1);
+        expect(localLogger.debug).toHaveBeenCalledWith(
+          'Redis circuit open; bypassing throttler Lua eval via in-memory fallback',
+          expect.objectContaining({
+            step: 'redis_throttler_circuit_open',
+            throttlerName: 'long',
+          }),
+        );
+      } finally {
+        guardedService.onApplicationShutdown();
+      }
     });
   });
 });

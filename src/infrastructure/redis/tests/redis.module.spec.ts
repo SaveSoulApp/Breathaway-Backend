@@ -56,8 +56,31 @@ describe('RedisModule & redisProvider', () => {
       );
     });
 
+    it('throws in production when REDIS_URL is not defined', () => {
+      mockConfigService.get.mockImplementation(
+        (key: string, defaultVal?: unknown) => {
+          if (key === 'NODE_ENV') return 'production';
+          if (key === 'REDIS_URL') return undefined;
+          return defaultVal;
+        },
+      );
+
+      const factory = (redisProvider as any).useFactory;
+      expect(() =>
+        factory(
+          mockConfigService as unknown as ConfigService,
+          mockLoggerService as unknown as LoggerService,
+        ),
+      ).toThrow('REDIS_URL environment variable is required in production');
+    });
+
     it('returns Redis instance when REDIS_URL is defined', () => {
-      mockConfigService.get.mockReturnValue('redis://localhost:6379');
+      mockConfigService.get.mockImplementation(
+        (key: string, defaultVal?: unknown) => {
+          if (key === 'REDIS_URL') return 'redis://localhost:6379';
+          return defaultVal;
+        },
+      );
 
       const mockRedisInstance = {
         on: jest.fn(),
@@ -74,10 +97,11 @@ describe('RedisModule & redisProvider', () => {
 
       expect(Redis).toHaveBeenCalledWith('redis://localhost:6379', {
         lazyConnect: true,
-        maxRetriesPerRequest: 1,
+        maxRetriesPerRequest: 0,
         enableReadyCheck: true,
-        connectTimeout: 5000,
-        commandTimeout: 3000,
+        retryStrategy: expect.any(Function),
+        connectTimeout: 1500,
+        commandTimeout: 2000,
         keepAlive: 10000,
       });
       expect(mockRedisInstance.on).toHaveBeenCalledWith(

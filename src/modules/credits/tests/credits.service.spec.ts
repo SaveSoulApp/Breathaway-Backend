@@ -85,6 +85,7 @@ describe('CreditsService', () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     jest.clearAllMocks();
   });
 
@@ -770,6 +771,31 @@ describe('CreditsService', () => {
 
       // Act & Assert
       await expect(service.consumeCredits(dto)).rejects.toThrow(dbError);
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        CREDITS_USED_EVENT,
+        expect.anything(),
+      );
+    });
+
+    it('should discard CREDITS_USED_EVENT if transaction fails on commit', async () => {
+      // Arrange
+      jest.spyOn(service, 'getBalance').mockResolvedValue(15);
+      prisma.creditLedger.create.mockResolvedValue({
+        ...mockLedgerEntry,
+        source: CreditSource.LIKE_USAGE,
+      });
+      const commitError = new Error('Serialization failure on commit');
+      prisma.$transaction.mockImplementationOnce(async (cb: any) => {
+        await cb(prisma);
+        throw commitError;
+      });
+
+      // Act & Assert
+      await expect(service.consumeCredits(dto)).rejects.toThrow(commitError);
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        CREDITS_USED_EVENT,
+        expect.anything(),
+      );
     });
   });
 

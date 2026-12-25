@@ -857,6 +857,24 @@ export class IdentitiesService extends BaseService {
   }
 
   /**
+   * Decrypts an identity's inline encryption payload without executing an extra
+   * PostgreSQL query. Used by hot-path list endpoints (`LikesService.findAllForUser`)
+   * that already project `publicValue*` columns via `LIKE_SELECT`.
+   *
+   * @param data - Inline encrypted public value columns selected from Identity.
+   * @returns The decrypted plaintext public value string.
+   */
+  async decryptPublicValueFromRecord(data: {
+    publicValueCiphertext: Uint8Array;
+    publicValueIv: Uint8Array;
+    publicValueTag: Uint8Array;
+    publicValueWrappedKey: Uint8Array;
+    publicValueKeyId: string;
+  }): Promise<string> {
+    return this.encryption.decryptPublicValue(data);
+  }
+
+  /**
    * Decrypts and returns the plaintext `publicValue` for a given identity by ID.
    *
    * Called by the LikesService to attach the decrypted identity value to like responses

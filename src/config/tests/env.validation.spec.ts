@@ -61,8 +61,10 @@ describe('envValidationSchema', () => {
       expect(value.JWT_ISSUER).toBe('https://breathaway.app');
       expect(value.JWT_CACHE_ENABLED).toBe(true);
       expect(value.JWT_CACHE_TTL_SECONDS).toBe(300);
-      expect(value.REDIS_CONNECT_TIMEOUT_MS).toBe(5000);
-      expect(value.REDIS_COMMAND_TIMEOUT_MS).toBe(3000);
+      expect(value.REDIS_CONNECT_TIMEOUT_MS).toBe(1500);
+      expect(value.REDIS_COMMAND_TIMEOUT_MS).toBe(2000);
+      expect(value.REDIS_CIRCUIT_FAILURE_THRESHOLD).toBe(2);
+      expect(value.REDIS_CIRCUIT_COOLDOWN_MS).toBe(15000);
       expect(value.IS_THROTTLING_ENABLED_VIA_REDIS).toBe(true);
       expect(value.OTP_TTL).toBe(900);
       expect(value.OTP_RATE_LIMIT_TTL).toBe(120);
@@ -508,6 +510,8 @@ describe('envValidationSchema', () => {
 
       expect(error).toBeDefined();
       const messages = error?.details.map((d) => d.message).join('; ') ?? '';
+      expect(messages).toContain('"GCP_PROJECT_ID" is required');
+      expect(messages).toContain('REDIS_URL is required in production');
       expect(messages).toContain('"JWT_SECRET" is required');
       expect(messages).toContain('"RAZORPAY_KEY_ID" is required');
       expect(messages).toContain('"RAZORPAY_KEY_SECRET" is required');
@@ -523,6 +527,7 @@ describe('envValidationSchema', () => {
           ...baseValidEnv,
           NODE_ENV: 'production',
           GCP_PROJECT_ID: 'breathaway-prod',
+          REDIS_URL: 'rediss://redis.internal:6379',
           JWT_SECRET: 'prod-jwt-secret-key-1234567890ab',
           RAZORPAY_KEY_ID: 'rzp_live_test_123',
           RAZORPAY_KEY_SECRET: 'rzp_live_secret_456',
@@ -633,6 +638,19 @@ describe('envValidationSchema', () => {
         '"GCP_PROJECT_ID" is required',
       );
 
+      const { error: missingRedisError } = envValidationSchema.validate(
+        {
+          ...prodCreds,
+          GCP_PROJECT_ID: 'breathaway-prod',
+        },
+        envValidationOptions,
+      );
+
+      expect(missingRedisError).toBeDefined();
+      expect(missingRedisError?.message).toContain(
+        'REDIS_URL is required in production',
+      );
+
       const { error: validProdError } = envValidationSchema.validate(
         {
           ...prodCreds,
@@ -643,6 +661,42 @@ describe('envValidationSchema', () => {
       );
 
       expect(validProdError).toBeUndefined();
+    });
+
+    it('should enforce production requirements when DEPLOYMENT_ENV is production even if NODE_ENV is not', () => {
+      const { error } = envValidationSchema.validate(
+        {
+          ...baseValidEnv,
+          NODE_ENV: 'development',
+          DEPLOYMENT_ENV: 'production',
+          REDIS_URL: 'redis://redis.internal:6379',
+        },
+        envValidationOptions,
+      );
+
+      expect(error).toBeDefined();
+      const messages = error?.details.map((d) => d.message).join('; ') ?? '';
+      expect(messages).toContain(
+        'REDIS_URL must use rediss:// (TLS) in production',
+      );
+      expect(messages).toContain('"JWT_SECRET" is required');
+      expect(messages).toContain('"GCP_PROJECT_ID" is required');
+      expect(messages).toContain('"RAZORPAY_KEY_ID" is required');
+
+      const { error: missingRedisInDeploymentProdError } =
+        envValidationSchema.validate(
+          {
+            ...baseValidEnv,
+            NODE_ENV: 'development',
+            DEPLOYMENT_ENV: 'production',
+          },
+          envValidationOptions,
+        );
+      expect(
+        missingRedisInDeploymentProdError?.details
+          .map((d) => d.message)
+          .join('; '),
+      ).toContain('REDIS_URL is required in production');
     });
   });
 

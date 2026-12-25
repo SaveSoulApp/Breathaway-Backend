@@ -187,6 +187,27 @@ describe('JwtStrategy', () => {
       ).rejects.toThrow('Invalid access token claims');
     });
 
+    it('should reject tokens missing jti claim', async () => {
+      await expect(
+        strategy.validate({
+          sub: 'user-uuid-1',
+          email: 'test@example.com',
+          familyId: 'family-uuid-1',
+        }),
+      ).rejects.toThrow('Invalid access token claims');
+    });
+
+    it('should reject tokens with empty jti claim', async () => {
+      await expect(
+        strategy.validate({
+          sub: 'user-uuid-1',
+          email: 'test@example.com',
+          jti: '',
+          familyId: 'family-uuid-1',
+        }),
+      ).rejects.toThrow('Invalid access token claims');
+    });
+
     it('should reject tokens carrying token_type (e.g. refresh tokens)', async () => {
       await expect(
         strategy.validate({

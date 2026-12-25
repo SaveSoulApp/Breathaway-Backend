@@ -4,6 +4,10 @@ import Redis from 'ioredis';
 import { serializeError } from '@common/utils/error.utils';
 import { ContextualLogger, LoggerService } from '@core/logger';
 
+import {
+  RedisCircuitBreakerService,
+  RedisCircuitOpenException,
+} from './redis-circuit-breaker.service';
 import { REDIS_CLIENT } from './redis.constants';
 
 export interface RedisSetOptions {
@@ -15,8 +19,8 @@ export interface RedisSetOptions {
  * Resilient, centralized Redis service encapsulating caching and ephemeral token operations.
  *
  * Provides a driver-agnostic abstraction preventing domain services from coupling
- * directly to the underlying `ioredis` npm package. Handles null/optional configurations
- * gracefully when Redis is unconfigured or unavailable.
+ * directly to the underlying `ioredis` npm package. Integrates with `RedisCircuitBreakerService`
+ * to fail fast during Redis outages and handles null/optional configurations gracefully.
  */
 @Injectable()
 export class RedisService {
@@ -27,6 +31,8 @@ export class RedisService {
     @Inject(REDIS_CLIENT)
     private readonly client: Redis | null,
     loggerService: LoggerService,
+    @Optional()
+    private readonly circuitBreaker?: RedisCircuitBreakerService,
   ) {
     this.logger = loggerService.forContext(RedisService.name);
   }
@@ -47,6 +53,35 @@ export class RedisService {
   }
 
   /**
+   * Executes a Redis operation guarded by the shared circuit breaker, updating
+   * circuit state on outcome and preserving uniform error logging.
+   */
+  private async executeWithCircuitBreaker<T>(
+    message: string,
+    step: string,
+    logMeta: Record<string, unknown>,
+    operation: (client: Redis) => Promise<T>,
+  ): Promise<T> {
+    if (this.circuitBreaker && !this.circuitBreaker.canExecute()) {
+      throw new RedisCircuitOpenException();
+    }
+
+    try {
+      const result = await operation(this.client!);
+      this.circuitBreaker?.recordSuccess();
+      return result;
+    } catch (error) {
+      this.circuitBreaker?.recordFailure(error);
+      this.logger.error(message, {
+        step,
+        ...logMeta,
+        err: serializeError(error),
+      });
+      throw error;
+    }
+  }
+
+  /**
    * Retrieves a string value by key from Redis.
    *
    * @param key - The cache key to retrieve.
@@ -54,16 +89,12 @@ export class RedisService {
    */
   async get(key: string): Promise<string | null> {
     if (!this.client) return null;
-    try {
-      return await this.client.get(key);
-    } catch (error) {
-      this.logger.error('Redis GET failed', {
-        step: 'redis_get',
-        key,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis GET failed',
+      'redis_get',
+      { key },
+      (client) => client.get(key),
+    );
   }
 
   /**
@@ -75,16 +106,12 @@ export class RedisService {
   async mget(...keys: string[]): Promise<(string | null)[]> {
     if (keys.length === 0) return [];
     if (!this.client) return keys.map(() => null);
-    try {
-      return await this.client.mget(...keys);
-    } catch (error) {
-      this.logger.error('Redis MGET failed', {
-        step: 'redis_mget',
-        keys,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis MGET failed',
+      'redis_mget',
+      { keys },
+      (client) => client.mget(...keys),
+    );
   }
 
   /**
@@ -108,43 +135,41 @@ export class RedisService {
   ): Promise<string | null> {
     if (!this.client) return null;
 
-    try {
-      // Positional arguments: set(key, value, 'EX', ttl, 'NX')
-      if (modeOrOptions === 'EX' && typeof ttl === 'number') {
-        if (flag === 'NX') {
-          return await this.client.set(key, value, 'EX', ttl, 'NX');
+    return this.executeWithCircuitBreaker(
+      'Redis SET failed',
+      'redis_set',
+      { key },
+      (client) => {
+        // Positional arguments: set(key, value, 'EX', ttl, 'NX')
+        if (modeOrOptions === 'EX' && typeof ttl === 'number') {
+          if (flag === 'NX') {
+            return client.set(key, value, 'EX', ttl, 'NX');
+          }
+          return client.set(key, value, 'EX', ttl);
         }
-        return await this.client.set(key, value, 'EX', ttl);
-      }
 
-      // Shorthand numeric TTL: set(key, value, ttlSeconds)
-      if (typeof modeOrOptions === 'number') {
-        return await this.client.set(key, value, 'EX', modeOrOptions);
-      }
+        // Shorthand numeric TTL: set(key, value, ttlSeconds)
+        if (typeof modeOrOptions === 'number') {
+          return client.set(key, value, 'EX', modeOrOptions);
+        }
 
-      // Structured options: set(key, value, { ttlSeconds: 60, nx: true })
-      if (typeof modeOrOptions === 'object' && modeOrOptions !== null) {
-        const { ttlSeconds, nx } = modeOrOptions;
-        if (ttlSeconds && nx) {
-          return await this.client.set(key, value, 'EX', ttlSeconds, 'NX');
+        // Structured options: set(key, value, { ttlSeconds: 60, nx: true })
+        if (typeof modeOrOptions === 'object' && modeOrOptions !== null) {
+          const { ttlSeconds, nx } = modeOrOptions;
+          if (ttlSeconds && nx) {
+            return client.set(key, value, 'EX', ttlSeconds, 'NX');
+          }
+          if (ttlSeconds) {
+            return client.set(key, value, 'EX', ttlSeconds);
+          }
+          if (nx) {
+            return client.set(key, value, 'NX');
+          }
         }
-        if (ttlSeconds) {
-          return await this.client.set(key, value, 'EX', ttlSeconds);
-        }
-        if (nx) {
-          return await this.client.set(key, value, 'NX');
-        }
-      }
 
-      return await this.client.set(key, value);
-    } catch (error) {
-      this.logger.error('Redis SET failed', {
-        step: 'redis_set',
-        key,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+        return client.set(key, value);
+      },
+    );
   }
 
   /**
@@ -155,16 +180,12 @@ export class RedisService {
    */
   async del(...keys: string[]): Promise<number> {
     if (!this.client || keys.length === 0) return 0;
-    try {
-      return await this.client.del(...keys);
-    } catch (error) {
-      this.logger.error('Redis DEL failed', {
-        step: 'redis_del',
-        keys,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis DEL failed',
+      'redis_del',
+      { keys },
+      (client) => client.del(...keys),
+    );
   }
 
   /**
@@ -176,16 +197,12 @@ export class RedisService {
    */
   async getdel(key: string): Promise<string | null> {
     if (!this.client) return null;
-    try {
-      return await this.client.getdel(key);
-    } catch (error) {
-      this.logger.error('Redis GETDEL failed', {
-        step: 'redis_getdel',
-        key,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis GETDEL failed',
+      'redis_getdel',
+      { key },
+      (client) => client.getdel(key),
+    );
   }
 
   /**
@@ -197,16 +214,12 @@ export class RedisService {
    */
   async sadd(key: string, ...members: string[]): Promise<number> {
     if (!this.client || members.length === 0) return 0;
-    try {
-      return await this.client.sadd(key, ...members);
-    } catch (error) {
-      this.logger.error('Redis SADD failed', {
-        step: 'redis_sadd',
-        key,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis SADD failed',
+      'redis_sadd',
+      { key },
+      (client) => client.sadd(key, ...members),
+    );
   }
 
   /**
@@ -217,16 +230,12 @@ export class RedisService {
    */
   async smembers(key: string): Promise<string[]> {
     if (!this.client) return [];
-    try {
-      return await this.client.smembers(key);
-    } catch (error) {
-      this.logger.error('Redis SMEMBERS failed', {
-        step: 'redis_smembers',
-        key,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis SMEMBERS failed',
+      'redis_smembers',
+      { key },
+      (client) => client.smembers(key),
+    );
   }
 
   /**
@@ -238,16 +247,12 @@ export class RedisService {
    */
   async srem(key: string, ...members: string[]): Promise<number> {
     if (!this.client || members.length === 0) return 0;
-    try {
-      return await this.client.srem(key, ...members);
-    } catch (error) {
-      this.logger.error('Redis SREM failed', {
-        step: 'redis_srem',
-        key,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis SREM failed',
+      'redis_srem',
+      { key },
+      (client) => client.srem(key, ...members),
+    );
   }
 
   /**
@@ -259,18 +264,15 @@ export class RedisService {
    */
   async sismember(key: string, member: string): Promise<boolean> {
     if (!this.client) return false;
-    try {
-      const result = await this.client.sismember(key, member);
-      return result === 1;
-    } catch (error) {
-      this.logger.error('Redis SISMEMBER failed', {
-        step: 'redis_sismember',
-        key,
-        member,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis SISMEMBER failed',
+      'redis_sismember',
+      { key, member },
+      async (client) => {
+        const result = await client.sismember(key, member);
+        return result === 1;
+      },
+    );
   }
 
   /**
@@ -289,29 +291,25 @@ export class RedisService {
     ttlSeconds: number,
   ): Promise<number> {
     if (!this.client) return 0;
-    try {
-      const pipeline = this.client.pipeline();
-      pipeline.sadd(key, member);
-      pipeline.expire(key, ttlSeconds);
-      const results = await pipeline.exec();
+    return this.executeWithCircuitBreaker(
+      'Redis SADD with EXPIRE failed',
+      'redis_sadd_expire',
+      { key, member, ttlSeconds },
+      async (client) => {
+        const pipeline = client.pipeline();
+        pipeline.sadd(key, member);
+        pipeline.expire(key, ttlSeconds);
+        const results = await pipeline.exec();
 
-      if (!results) return 0;
-      const [saddErr, saddRes] = results[0];
-      if (saddErr) throw saddErr;
-      const [expireErr] = results[1];
-      if (expireErr) throw expireErr;
+        if (!results) return 0;
+        const [saddErr, saddRes] = results[0];
+        if (saddErr) throw saddErr;
+        const [expireErr] = results[1];
+        if (expireErr) throw expireErr;
 
-      return typeof saddRes === 'number' ? saddRes : 1;
-    } catch (error) {
-      this.logger.error('Redis SADD with EXPIRE failed', {
-        step: 'redis_sadd_expire',
-        key,
-        member,
-        ttlSeconds,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+        return typeof saddRes === 'number' ? saddRes : 1;
+      },
+    );
   }
 
   /**
@@ -323,26 +321,32 @@ export class RedisService {
    */
   async expire(key: string, seconds: number): Promise<number> {
     if (!this.client) return 0;
-    try {
-      return await this.client.expire(key, seconds);
-    } catch (error) {
-      this.logger.error('Redis EXPIRE failed', {
-        step: 'redis_expire',
-        key,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis EXPIRE failed',
+      'redis_expire',
+      { key },
+      (client) => client.expire(key, seconds),
+    );
   }
 
   /**
    * Pings the Redis server to verify responsiveness and liveness.
    *
+   * Bypasses the circuit breaker's OPEN gate so `/ready` probes accurately detect
+   * recovery and proactively close the circuit once Redis responds cleanly.
+   *
    * @returns 'PONG' on success, or null if Redis is unconfigured.
    */
   async ping(): Promise<string | null> {
     if (!this.client) return null;
-    return this.client.ping();
+    try {
+      const result = await this.client.ping();
+      this.circuitBreaker?.recordSuccess();
+      return result;
+    } catch (error) {
+      this.circuitBreaker?.recordFailure(error);
+      throw error;
+    }
   }
 
   /**
@@ -353,16 +357,12 @@ export class RedisService {
    */
   async ttl(key: string): Promise<number> {
     if (!this.client) return -2;
-    try {
-      return await this.client.ttl(key);
-    } catch (error) {
-      this.logger.error('Redis TTL failed', {
-        step: 'redis_ttl',
-        key,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis TTL failed',
+      'redis_ttl',
+      { key },
+      (client) => client.ttl(key),
+    );
   }
 
   /**
@@ -373,16 +373,12 @@ export class RedisService {
    */
   async incr(key: string): Promise<number> {
     if (!this.client) return 0;
-    try {
-      return await this.client.incr(key);
-    } catch (error) {
-      this.logger.error('Redis INCR failed', {
-        step: 'redis_incr',
-        key,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis INCR failed',
+      'redis_incr',
+      { key },
+      (client) => client.incr(key),
+    );
   }
 
   /**
@@ -398,8 +394,12 @@ export class RedisService {
    */
   async incrWithTtl(key: string, ttlSeconds: number): Promise<number> {
     if (!this.client) return 0;
-    try {
-      const luaScript = `
+    return this.executeWithCircuitBreaker(
+      'Redis INCR with TTL failed',
+      'redis_incr_ttl',
+      { key, ttlSeconds },
+      async (client) => {
+        const luaScript = `
         local current = redis.call('INCR', KEYS[1])
         if current == 1 then
           redis.call('EXPIRE', KEYS[1], ARGV[1])
@@ -408,17 +408,12 @@ export class RedisService {
         end
         return current
       `;
-      const result = await this.client.eval(luaScript, 1, key, ttlSeconds);
-      return typeof result === 'number' ? result : parseInt(String(result), 10);
-    } catch (error) {
-      this.logger.error('Redis INCR with TTL failed', {
-        step: 'redis_incr_ttl',
-        key,
-        ttlSeconds,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+        const result = await client.eval(luaScript, 1, key, ttlSeconds);
+        return typeof result === 'number'
+          ? result
+          : parseInt(String(result), 10);
+      },
+    );
   }
 
   /**
@@ -435,21 +430,12 @@ export class RedisService {
     args: (string | number)[] = [],
   ): Promise<T | null> {
     if (!this.client) return null;
-    try {
-      return (await this.client.eval(
-        script,
-        keys.length,
-        ...keys,
-        ...args,
-      )) as T;
-    } catch (error) {
-      this.logger.error('Redis EVAL failed', {
-        step: 'redis_eval',
-        keyCount: keys.length,
-        keys,
-        err: serializeError(error),
-      });
-      throw error;
-    }
+    return this.executeWithCircuitBreaker(
+      'Redis EVAL failed',
+      'redis_eval',
+      { keyCount: keys.length, keys },
+      (client) =>
+        client.eval(script, keys.length, ...keys, ...args) as Promise<T>,
+    );
   }
 }

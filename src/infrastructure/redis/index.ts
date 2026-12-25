@@ -1,3 +1,4 @@
+export * from './redis-circuit-breaker.service';
 export * from './redis.constants';
 export * from './redis.module';
 export * from './redis.provider';

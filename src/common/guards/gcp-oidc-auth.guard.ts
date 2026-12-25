@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
 import { OAuth2Client, TokenPayload } from 'google-auth-library';
 
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { ContextualLogger, LoggerService } from '@core/logger';
 
@@ -155,7 +156,7 @@ export class GcpOidcAuthGuard implements CanActivate {
             `Service account ${payload.email} is not in GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS`,
           );
         }
-      } else if (this.configService.get<string>('NODE_ENV') === 'production') {
+      } else if (isProductionEnvironment(this.configService)) {
         this.logger.warn(
           'GCP_OIDC_ALLOWED_SERVICE_ACCOUNTS is not configured in production; falling back to project-wide service account check',
           {
