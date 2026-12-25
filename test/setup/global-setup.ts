@@ -68,6 +68,10 @@ export default async function globalSetup(): Promise<void> {
   process.env.GCP_OIDC_AUDIENCE =
     process.env.GCP_OIDC_AUDIENCE ||
     'https://backend-service-54c574542a-el.a.run.app';
+  process.env.JWT_AUDIENCE =
+    process.env.JWT_AUDIENCE || 'breathaway-mobile-app';
+  process.env.APP_NAME = process.env.APP_NAME || 'BreathAway';
+  process.env.MIN_APP_VERSION = process.env.MIN_APP_VERSION || '1.0.0';
 
   // Ensure test environment variables for payment gateways and external providers
   process.env.RAZORPAY_KEY_ID =
@@ -80,6 +84,8 @@ export default async function globalSetup(): Promise<void> {
     process.env.CASHFREE_APP_ID || 'cf_test_mock_app_id';
   process.env.CASHFREE_SECRET_KEY =
     process.env.CASHFREE_SECRET_KEY || 'cf_test_mock_secret_key';
+  process.env.REVENUECAT_WEBHOOK_SECRET =
+    process.env.REVENUECAT_WEBHOOK_SECRET || 'rc_test_mock_webhook_secret';
   process.env.INSTAGRAM_ACCESS_TOKEN =
     process.env.INSTAGRAM_ACCESS_TOKEN || 'test_instagram_token_12345';
   process.env.SUPABASE_URL =

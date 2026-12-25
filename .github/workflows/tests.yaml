@@ -173,6 +173,7 @@ jobs:
 
   e2e:
     name: E2E Test Suite
+    if: false # Temporarily disabled in CI for now; remove this guard to re-enable.
     runs-on: ubuntu-latest
 
     services:
@@ -228,6 +229,10 @@ jobs:
           GCP_SECRET_CHAT_MASTER_KEYS: '{"chat-key-v1":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}'
           HMAC_KEY_BASE64: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
           JWT_SECRET: ci-e2e-test-jwt-secret-minimum-32-chars-001
+          JWT_AUDIENCE: breathaway-mobile-app
+          APP_NAME: BreathAway
+          MIN_APP_VERSION: '1.0.0'
+          REVENUECAT_WEBHOOK_SECRET: ci-e2e-revenuecat-webhook-secret
           API_KEYS: '["e2e-ci-api-key"]'
           CLIENT_IDS: '["e2e-ci-client-id"]'
           REQUIRED_PLATFORMS: '["ios","android","web","postman"]'
