@@ -478,9 +478,20 @@ describe('DsarExportMapper', () => {
         publish_time: { value: '2026-01-05T12:00:00.000Z' },
         data: JSON.stringify({
           userId: 'user-ulid-1',
+          resourceId: 'res-ulid-1',
           eventType: 'user.login',
           platform: 'IOS',
-          nested: { targetUserId: 'user-ulid-2', city: 'Bengaluru' },
+          metadata: {
+            targetUserId: 'user-ulid-2',
+            adminEmail: 'admin@breathaway.app',
+            adminSub: 'google-oauth-sub-1',
+            adminEmailHash: 'deadbeef',
+            publicValueHash: 'cafebabe',
+            requestId: 'req-internal-1',
+            unlistedInternalField: 'should-be-stripped',
+            countryCode: 'IN',
+            consents: [{ type: 'PRIVACY_POLICY', version: '1.0.0' }],
+          },
         }),
         attributes: JSON.stringify({
           originRequestId: 'req-123',
@@ -522,7 +533,10 @@ describe('DsarExportMapper', () => {
         occurredAt: '2026-01-05T12:00:00.000Z',
         details: {
           platform: 'IOS',
-          nested: { city: 'Bengaluru' },
+          metadata: {
+            countryCode: 'IN',
+            consents: [{ type: 'PRIVACY_POLICY', version: '1.0.0' }],
+          },
         },
       },
     ]);
@@ -593,7 +607,10 @@ describe('DsarExportMapper', () => {
       {
         message_id: 'pubsub-msg-1000',
         publish_time: 'not-a-valid-date',
-        data: JSON.stringify({ userId: 'user-ulid-1', metadata: { ok: true } }),
+        data: JSON.stringify({
+          userId: 'user-ulid-1',
+          metadata: { reason: 'User initiated export', internalSecret: 'x' },
+        }),
         attributes: JSON.stringify({
           actionType: 'dsar.export.requested',
           eventType: 'system.audit.log',
@@ -622,7 +639,7 @@ describe('DsarExportMapper', () => {
       {
         eventType: 'Dsar Export Requested',
         occurredAt: null,
-        details: { metadata: { ok: true } },
+        details: { metadata: { reason: 'User initiated export' } },
       },
     ]);
     expect(chat.messages[0].readAt).toBeNull();

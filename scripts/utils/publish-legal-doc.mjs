@@ -48,6 +48,7 @@ Options:
       --title <TITLE>         Display title (default: standard title for the document type)
       --summary <TEXT>        Summary of material changes (changeSummary)
       --effective-at <ISO>    ISO 8601 effective timestamp (omitted defaults to server publish time)
+      --expected-hash <HEX>   Verify computed SHA-256 matches an expected 64-char hex digest before uploading/publishing
       --requires-reacceptance Require active users to re-accept this version (default: false)
       --upload                Upload immutable snapshot to GCS (uses ifGenerationMatch: 0 to prevent overwrites)
       --publish               POST payload to <api-url>/api/v1/legal/admin/versions
@@ -59,8 +60,12 @@ Options:
 `);
 }
 
-function fail(message) {
-  console.error(`Error: ${message}`);
+function fail(message, secretToRedact) {
+  const safeMessage =
+    secretToRedact && typeof message === 'string'
+      ? message.replaceAll(secretToRedact, '[REDACTED]')
+      : message;
+  console.error(`Error: ${safeMessage}`);
   process.exit(1);
 }
 
@@ -78,6 +83,7 @@ function parseCliArgs() {
         title: { type: 'string' },
         summary: { type: 'string' },
         'effective-at': { type: 'string' },
+        'expected-hash': { type: 'string' },
         'requires-reacceptance': { type: 'boolean', default: false },
         upload: { type: 'boolean', default: false },
         publish: { type: 'boolean', default: false },
@@ -128,6 +134,7 @@ function parseCliArgs() {
     title: values.title?.trim() || LEGAL_DOC_METADATA[values.type].defaultTitle,
     changeSummary: values.summary?.trim(),
     effectiveAt: values['effective-at']?.trim(),
+    expectedHash: values['expected-hash']?.trim().toLowerCase(),
     requiresReacceptance: Boolean(values['requires-reacceptance']),
     upload: Boolean(values.upload),
     publish: Boolean(values.publish),
@@ -191,6 +198,15 @@ function validateOptions(opts) {
     if (Number.isNaN(parsedTime)) {
       fail(`Invalid --effective-at ISO 8601 timestamp: ${opts.effectiveAt}`);
     }
+  }
+
+  if (
+    opts.expectedHash !== undefined &&
+    !SHA256_HEX_RE.test(opts.expectedHash)
+  ) {
+    fail(
+      '--expected-hash must be a valid 64-character SHA-256 hexadecimal digest',
+    );
   }
 
   if (opts.publish) {
@@ -315,13 +331,15 @@ async function publishToBackend({ apiUrl, token, payload, dryRun }) {
   }
 
   if (!response.ok) {
+    const safeErrorBody =
+      typeof responseBody === 'string'
+        ? responseBody
+        : JSON.stringify(responseBody, null, 2);
     console.error(
       `Failed to publish legal document version (HTTP ${response.status}):`,
     );
     console.error(
-      typeof responseBody === 'string'
-        ? responseBody
-        : JSON.stringify(responseBody, null, 2),
+      token ? safeErrorBody.replaceAll(token, '[REDACTED]') : safeErrorBody,
     );
     process.exit(1);
   }
@@ -330,11 +348,19 @@ async function publishToBackend({ apiUrl, token, payload, dryRun }) {
   console.log(JSON.stringify(responseBody, null, 2));
 }
 
+let activeToken = process.env.ADMIN_OIDC_TOKEN?.trim();
+
 async function main() {
   const opts = parseCliArgs();
+  activeToken = opts.token;
   validateOptions(opts);
 
   const { bytes, contentHash, sizeBytes } = validateAndReadFile(opts.filePath);
+  if (opts.expectedHash !== undefined && contentHash !== opts.expectedHash) {
+    fail(
+      `SHA-256 mismatch for ${opts.filePath}: expected ${opts.expectedHash}, computed ${contentHash}`,
+    );
+  }
   const objectKey = resolveObjectKey(opts);
   const snapshotStoragePath = opts.upload
     ? `gs://${opts.bucket}/${objectKey}`
@@ -392,6 +418,15 @@ async function main() {
     console.log(JSON.stringify(seedEntry, null, 2));
   }
 
+  if (
+    opts.expectedHash !== undefined &&
+    !SHA256_HEX_RE.test(opts.expectedHash)
+  ) {
+    fail(
+      '--expected-hash must be a valid 64-character SHA-256 hexadecimal digest',
+    );
+  }
+
   if (opts.publish) {
     await publishToBackend({
       apiUrl: opts.apiUrl,
@@ -403,5 +438,5 @@ async function main() {
 }
 
 main().catch((err) => {
-  fail(err instanceof Error ? err.message : String(err));
+  fail(err instanceof Error ? err.message : String(err), activeToken);
 });

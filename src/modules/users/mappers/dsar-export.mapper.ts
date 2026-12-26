@@ -240,20 +240,56 @@ const THREE_DECIMAL_CURRENCIES = new Set([
   'TND',
 ]);
 
-/** Internal keys stripped recursively from raw BigQuery audit event payloads. */
-const INTERNAL_AUDIT_KEYS = new Set([
-  'id',
-  'message_id',
-  'originRequestId',
-  'traceContext',
-  'wrappedRoomKey',
-  'roomKeyId',
-  'valueHash',
-  'tokenHash',
-  'userPhoneHash',
-  'blockedPhoneHash',
-  'eventType',
-  'actionType',
+/**
+ * Explicit allowlist of safe, user-facing keys permitted in `audit_logs.json` `details`.
+ * Using an allowlist instead of a denylist prevents newly added internal fields
+ * (e.g. `adminEmail`, `adminSub`, `adminEmailHash`, `publicValueHash`, `requestId`, `*Id`)
+ * from ever leaking into DSAR archives as the audit schema evolves.
+ */
+const ALLOWED_AUDIT_DETAIL_KEYS = new Set([
+  'acknowledgedAt',
+  'amount',
+  'appVersion',
+  'cancelledAt',
+  'channel',
+  'consentDeltas',
+  'consentGranted',
+  'consents',
+  'context',
+  'countryCode',
+  'creditsGranted',
+  'currency',
+  'currencyCode',
+  'discountAmount',
+  'documentType',
+  'effectiveAt',
+  'environment',
+  'gateway',
+  'hasMaskedIdentityHint',
+  'identityType',
+  'ipAddress',
+  'isNewUser',
+  'maskedValue',
+  'metadata',
+  'method',
+  'newPeriodEnd',
+  'notifyRecipientAnonymously',
+  'originalAmount',
+  'platform',
+  'productId',
+  'reason',
+  'requiredAmount',
+  'requiresReacceptance',
+  'revokedCount',
+  'source',
+  'storePlatform',
+  'targetIdentityType',
+  'type',
+  'updatedCategories',
+  'updatedFields',
+  'usageType',
+  'userAgent',
+  'version',
 ]);
 
 /** Raw profile source row passed from worker extraction after decryption. */
@@ -888,23 +924,37 @@ function extractStringFromAttributes(
   return extractStringField(parsed, key);
 }
 
-function isInternalAuditKey(key: string): boolean {
-  return (
-    INTERNAL_AUDIT_KEYS.has(key) || key.endsWith('Id') || key.endsWith('_id')
-  );
-}
-
 function sanitizeAuditValue(value: unknown): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => sanitizeAuditValue(item));
+    return value
+      .map((item) => sanitizeAuditValue(item))
+      .filter(
+        (item) =>
+          item !== undefined &&
+          !(isPlainRecord(item) && Object.keys(item).length === 0),
+      );
   }
 
   if (isPlainRecord(value)) {
     const sanitized: Record<string, unknown> = {};
     for (const [key, entryValue] of Object.entries(value)) {
-      if (!isInternalAuditKey(key)) {
-        sanitized[key] = sanitizeAuditValue(entryValue);
+      if (!ALLOWED_AUDIT_DETAIL_KEYS.has(key)) {
+        continue;
       }
+
+      const sanitizedEntry = sanitizeAuditValue(entryValue);
+      if (sanitizedEntry === undefined) {
+        continue;
+      }
+
+      if (
+        isPlainRecord(sanitizedEntry) &&
+        Object.keys(sanitizedEntry).length === 0
+      ) {
+        continue;
+      }
+
+      sanitized[key] = sanitizedEntry;
     }
     return sanitized;
   }
