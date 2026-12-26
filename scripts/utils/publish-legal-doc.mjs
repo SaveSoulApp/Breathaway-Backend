@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -169,6 +169,17 @@ function validateAndReadFile(filePath) {
 }
 
 function validateOptions(opts) {
+  if (/[\\/]|\.\./.test(opts.version)) {
+    fail('--version must not contain path separators or ".."');
+  }
+
+  if (
+    opts.objectKey &&
+    (opts.objectKey.includes('\\') || opts.objectKey.split('/').includes('..'))
+  ) {
+    fail('--object must not contain backslashes or ".." path segments');
+  }
+
   try {
     new URL(opts.documentUrl);
   } catch {
@@ -183,10 +194,21 @@ function validateOptions(opts) {
   }
 
   if (opts.publish) {
+    let parsedApiUrl;
     try {
-      new URL(opts.apiUrl);
+      parsedApiUrl = new URL(opts.apiUrl);
     } catch {
       fail(`Invalid --api-url value: ${opts.apiUrl}`);
+    }
+
+    const isLocalHost =
+      parsedApiUrl.hostname === 'localhost' ||
+      parsedApiUrl.hostname === '127.0.0.1' ||
+      parsedApiUrl.hostname === '[::1]';
+    if (!isLocalHost && parsedApiUrl.protocol !== 'https:') {
+      fail(
+        '--api-url must use https:// when publishing to a non-local host to protect ADMIN_OIDC_TOKEN',
+      );
     }
 
     if (!opts.dryRun && !opts.token) {
@@ -278,6 +300,7 @@ async function publishToBackend({ apiUrl, token, payload, dryRun }) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'x-request-id': randomUUID(),
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify(payload),
@@ -313,7 +336,9 @@ async function main() {
 
   const { bytes, contentHash, sizeBytes } = validateAndReadFile(opts.filePath);
   const objectKey = resolveObjectKey(opts);
-  const snapshotStoragePath = `gs://${opts.bucket}/${objectKey}`;
+  const snapshotStoragePath = opts.upload
+    ? `gs://${opts.bucket}/${objectKey}`
+    : undefined;
 
   if (opts.upload) {
     await uploadSnapshotToGcs({
@@ -334,7 +359,7 @@ async function main() {
     title: opts.title,
     documentUrl: opts.documentUrl,
     contentHash,
-    snapshotStoragePath,
+    ...(snapshotStoragePath ? { snapshotStoragePath } : {}),
     requiresReacceptance: opts.requiresReacceptance,
     ...(opts.changeSummary ? { changeSummary: opts.changeSummary } : {}),
     ...(opts.effectiveAt ? { effectiveAt: opts.effectiveAt } : {}),
@@ -343,7 +368,9 @@ async function main() {
   console.log('\nComputed Legal Document Metadata:');
   console.log(`  File:          ${opts.filePath} (${sizeBytes} bytes)`);
   console.log(`  SHA-256 Hash:  ${contentHash}`);
-  console.log(`  Snapshot URI:  ${snapshotStoragePath}`);
+  console.log(
+    `  Snapshot URI:  ${snapshotStoragePath ?? '(not uploaded; pass --upload to archive to GCS)'}`,
+  );
 
   console.log('\nCreateLegalDocumentVersionRequestDto Payload:');
   console.log(JSON.stringify(payload, null, 2));
@@ -355,7 +382,7 @@ async function main() {
       title: opts.title,
       documentUrl: opts.documentUrl,
       contentHash,
-      snapshotStoragePath,
+      ...(snapshotStoragePath ? { snapshotStoragePath } : {}),
       requiresReacceptance: opts.requiresReacceptance,
       changeSummary: opts.changeSummary ?? 'Initial launch baseline version.',
       effectiveAt: opts.effectiveAt ?? new Date().toISOString(),

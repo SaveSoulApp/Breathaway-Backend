@@ -541,4 +541,90 @@ describe('DsarExportMapper', () => {
       expect(FORBIDDEN_INTERNAL_KEYS.has(key)).toBe(false);
     }
   });
+
+  it('should scale zero-decimal and three-decimal currencies properly for payment orders', () => {
+    // Arrange
+    const orders = [
+      {
+        plan: { name: 'Like Pack (10)' },
+        amount: 1500,
+        originalAmount: 2000,
+        discountAmount: 500,
+        currency: 'JPY',
+        gateway: PaymentGateway.RAZORPAY,
+        status: PaymentOrderStatus.PAID,
+        gatewayOrderId: 'order_jpy_1',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+      {
+        plan: { name: 'Like Pack (10)' },
+        amount: 2500,
+        originalAmount: null,
+        discountAmount: null,
+        currency: 'KWD',
+        gateway: PaymentGateway.CASHFREE,
+        status: PaymentOrderStatus.PAID,
+        gatewayOrderId: 'order_kwd_1',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ];
+
+    // Act
+    const result = DsarExportMapper.toOrdersAndTransactionsExport(orders, []);
+
+    // Assert
+    expect(result.paymentOrders[0]).toMatchObject({
+      amount: 1500,
+      originalAmount: 2000,
+      discountAmount: 500,
+      currency: 'JPY',
+    });
+    expect(result.paymentOrders[1]).toMatchObject({
+      amount: 2.5,
+      originalAmount: null,
+      discountAmount: null,
+      currency: 'KWD',
+    });
+  });
+
+  it('should prefer attributes.actionType over attributes.eventType and handle invalid timestamps safely', () => {
+    // Arrange
+    const auditLogs = DsarExportMapper.toAuditLogsExport([
+      {
+        message_id: 'pubsub-msg-1000',
+        publish_time: 'not-a-valid-date',
+        data: JSON.stringify({ userId: 'user-ulid-1', metadata: { ok: true } }),
+        attributes: JSON.stringify({
+          actionType: 'dsar.export.requested',
+          eventType: 'system.audit.log',
+        }),
+      },
+    ]);
+    const chat = DsarExportMapper.toChatRoomExport(
+      {
+        roomId: 'room-1',
+        createdAt: '2026-01-02T09:55:00.000Z',
+        messages: [
+          {
+            id: 'msg-1',
+            isSender: true,
+            content: 'Hello',
+            sentAt: '2026-01-02T10:00:00.000Z',
+            readAt: 'invalid-date',
+          },
+        ],
+      },
+      1,
+    );
+
+    // Assert
+    expect(auditLogs).toEqual([
+      {
+        eventType: 'Dsar Export Requested',
+        occurredAt: null,
+        details: { metadata: { ok: true } },
+      },
+    ]);
+    expect(chat.messages[0].readAt).toBeNull();
+  });
 });

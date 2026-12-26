@@ -438,6 +438,8 @@ export class DsarAuditLogExportDto {
   @ApiPropertyOptional({
     description:
       'Sanitized event metadata with internal identifiers and trace headers removed',
+    type: 'object',
+    additionalProperties: true,
     nullable: true,
   })
   @Expose()

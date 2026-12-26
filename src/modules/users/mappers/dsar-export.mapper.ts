@@ -209,6 +209,37 @@ const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> = {
   [NotificationCategory.SUPPORT]: 'Support',
 };
 
+/** Currencies whose smallest unit equals the major unit (no decimal places). */
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'BIF',
+  'CLP',
+  'DJF',
+  'GNF',
+  'ISK',
+  'JPY',
+  'KMF',
+  'KRW',
+  'PYG',
+  'RWF',
+  'UGX',
+  'VND',
+  'VUV',
+  'XAF',
+  'XOF',
+  'XPF',
+]);
+
+/** Currencies whose smallest unit is 1/1000 of the major unit (3 decimal places). */
+const THREE_DECIMAL_CURRENCIES = new Set([
+  'BHD',
+  'IQD',
+  'JOD',
+  'KWD',
+  'LYD',
+  'OMR',
+  'TND',
+]);
+
 /** Internal keys stripped recursively from raw BigQuery audit event payloads. */
 const INTERNAL_AUDIT_KEYS = new Set([
   'id',
@@ -499,9 +530,15 @@ export class DsarExportMapper {
     return {
       paymentOrders: paymentOrders.map((order) => ({
         planName: order.plan.name,
-        amount: toMajorCurrencyAmount(order.amount) ?? 0,
-        originalAmount: toMajorCurrencyAmount(order.originalAmount),
-        discountAmount: toMajorCurrencyAmount(order.discountAmount),
+        amount: toMajorCurrencyAmount(order.amount, order.currency) ?? 0,
+        originalAmount: toMajorCurrencyAmount(
+          order.originalAmount,
+          order.currency,
+        ),
+        discountAmount: toMajorCurrencyAmount(
+          order.discountAmount,
+          order.currency,
+        ),
         currency: order.currency,
         gateway: humanizeEnum(order.gateway, PAYMENT_GATEWAY_LABELS),
         status: humanizeEnum(order.status, PAYMENT_ORDER_STATUS_LABELS),
@@ -669,6 +706,7 @@ export class DsarExportMapper {
         extractStringField(parsedData, 'actionType') ??
         extractStringField(row, 'actionType') ??
         extractStringField(row, 'eventType') ??
+        extractStringFromAttributes(row.attributes, 'actionType') ??
         extractStringFromAttributes(row.attributes, 'eventType') ??
         'account.activity';
 
@@ -746,22 +784,29 @@ function toIsoString(value: Date | string | null | undefined): string | null {
     return null;
   }
 
-  return value instanceof Date
-    ? value.toISOString()
-    : new Date(value).toISOString();
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function toRequiredIsoString(value: Date | string): string {
-  return value instanceof Date
-    ? value.toISOString()
-    : new Date(value).toISOString();
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
 }
 
 function toMajorCurrencyAmount(
   minorUnits: number | null | undefined,
+  currency?: string | null,
 ): number | null {
   if (minorUnits === null || minorUnits === undefined) {
     return null;
+  }
+
+  const normalizedCurrency = currency?.trim().toUpperCase();
+  if (normalizedCurrency && ZERO_DECIMAL_CURRENCIES.has(normalizedCurrency)) {
+    return minorUnits;
+  }
+  if (normalizedCurrency && THREE_DECIMAL_CURRENCIES.has(normalizedCurrency)) {
+    return Number((minorUnits / 1000).toFixed(3));
   }
 
   return Number((minorUnits / 100).toFixed(2));
@@ -809,7 +854,7 @@ function normalizeBigQueryTimestamp(raw: unknown): string | null {
   }
 
   if (raw instanceof Date) {
-    return raw.toISOString();
+    return toIsoString(raw);
   }
 
   if (typeof raw === 'string') {
