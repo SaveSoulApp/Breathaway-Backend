@@ -20,8 +20,7 @@ export APP_URL='https://breathaway.app/app'
 export GCP_OIDC_AUDIENCE='https://backend-service-iluznymhka-el.a.run.app,https://maintenance-service-iluznymhka-el.a.run.app'
 
 # Google Cloud Admin OIDC Audience (Web OAuth 2.0 Client ID for internal admin portal Google Sign-In)
-# TODO: Replace with your actual Web OAuth Client ID from breathaway GCP Console
-export GCP_ADMIN_OIDC_AUDIENCE='REPLACE_WITH_PROD_WEB_OAUTH_CLIENT_ID.apps.googleusercontent.com'
+export GCP_ADMIN_OIDC_AUDIENCE='650653106486-bupe38ekf4sd4ecge1nskeln1ip6qtu5.apps.googleusercontent.com'
 
 # Swagger UI Access Control (Disabled for prod)
 export SWAGGER_ENABLED='false'

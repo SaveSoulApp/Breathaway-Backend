@@ -1,10 +1,33 @@
 import { PassThrough } from 'stream';
 
-import archiver from 'archiver';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
-import { DsarExportStatus, IdentityType } from '@prisma/client';
+import {
+  AuthCredentialType,
+  ConsentChannel,
+  ConsentSource,
+  CreditSource,
+  CreditTransactionType,
+  DevicePlatform,
+  DsarExportStatus,
+  GenderType,
+  IdentityType,
+  IntentType,
+  LegalConsentContext,
+  LegalDocumentType,
+  LikeStatus,
+  MatchStatus,
+  PaymentGateway,
+  PaymentOrderStatus,
+  Prisma,
+  StorePlatform,
+  SubscriptionStatus,
+  TransactionChannel,
+  TransactionStatus,
+  TransactionType,
+} from '@prisma/client';
+import archiver from 'archiver';
 import { ClsService } from 'nestjs-cls';
 
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
@@ -20,10 +43,17 @@ import { DsarExportWorkerService } from '../services/dsar-export-worker.service'
 
 jest.mock('archiver-zip-encrypted', () => jest.fn());
 
+let latestMockArchive: {
+  append: jest.Mock;
+  pipe: jest.Mock;
+  on: jest.Mock;
+  finalize: jest.Mock;
+};
+
 jest.mock('archiver', () => {
   const createMockArchive = () => {
     const pt = new PassThrough();
-    return {
+    latestMockArchive = {
       append: jest.fn(),
       pipe: jest.fn((dest) => pt.pipe(dest)),
       on: jest.fn((event, cb) => pt.on(event, cb)),
@@ -32,6 +62,7 @@ jest.mock('archiver', () => {
         return Promise.resolve();
       }),
     };
+    return latestMockArchive;
   };
 
   const archiverFn = jest.fn(() => createMockArchive());
@@ -72,14 +103,13 @@ describe('DsarExportWorkerService', () => {
       },
       user: {
         findUnique: jest.fn().mockResolvedValue({
-          id: userId,
           countryCode: 'IN',
           createdAt: new Date('2026-01-01T00:00:00Z'),
           profile: {
             firstName: 'enc:v1:test-first',
             lastName: 'enc:v1:test-last',
-            dateOfBirth: new Date('1995-05-15'),
-            gender: 'MALE',
+            dateOfBirth: new Date('1995-05-15T00:00:00Z'),
+            gender: GenderType.MALE,
             createdAt: new Date('2026-01-01T00:00:00Z'),
             updatedAt: new Date('2026-01-02T00:00:00Z'),
           },
@@ -88,11 +118,10 @@ describe('DsarExportWorkerService', () => {
       identity: {
         findMany: jest.fn().mockResolvedValue([
           {
-            id: 'id-1',
             type: IdentityType.PHONE,
             isVerified: true,
-            verifiedAt: new Date(),
-            createdAt: new Date(),
+            verifiedAt: new Date('2026-01-01T00:05:00Z'),
+            createdAt: new Date('2026-01-01T00:00:00Z'),
             publicValueCiphertext: 'mock-cipher',
             publicValueIv: 'mock-iv',
             publicValueTag: 'mock-tag',
@@ -109,128 +138,173 @@ describe('DsarExportWorkerService', () => {
       authCredential: {
         findMany: jest.fn().mockResolvedValue([
           {
-            type: 'PHONE',
+            type: AuthCredentialType.PHONE,
             valueMasked: '+91••••9999',
             isPrimary: true,
-            createdAt: new Date(),
+            createdAt: new Date('2026-01-01T00:00:00Z'),
           },
         ]),
       },
       device: {
         findMany: jest.fn().mockResolvedValue([
           {
-            id: 'dev-1',
-            platform: 'IOS',
-            deviceModel: 'iPhone 15',
-            osVersion: '17.2',
+            platform: DevicePlatform.IOS,
+            deviceId: 'device-123',
             appVersion: '1.2.0',
-            lastActiveAt: new Date(),
-            createdAt: new Date(),
+            isActive: true,
+            createdAt: new Date('2026-01-01T00:00:00Z'),
           },
         ]),
       },
       userSubscription: {
         findMany: jest.fn().mockResolvedValue([
           {
-            id: 'sub-1',
-            plan: { name: 'Premium Monthly', code: 'PREMIUM_1M' },
-            status: 'ACTIVE',
-            storePlatform: 'APP_STORE',
-            currentPeriodStart: new Date(),
-            currentPeriodEnd: new Date(),
+            plan: { name: 'Premium Monthly' },
+            status: SubscriptionStatus.ACTIVE,
+            storePlatform: StorePlatform.APPLE,
+            currentPeriodStart: new Date('2026-01-01T00:00:00Z'),
+            currentPeriodEnd: new Date('2026-02-01T00:00:00Z'),
             autoRenewing: true,
-            pricePaid: 499,
+            pricePaid: new Prisma.Decimal('499.00'),
             currencyCode: 'INR',
             countryCode: 'IN',
             cancelledAt: null,
-            expiresAt: new Date(),
-            createdAt: new Date(),
+            expiresAt: new Date('2026-02-01T00:00:00Z'),
+            createdAt: new Date('2026-01-01T00:00:00Z'),
           },
         ]),
       },
       paymentOrder: {
-        findMany: jest.fn().mockResolvedValue([]),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            plan: { name: 'Like Pack (10)' },
+            amount: 29900,
+            originalAmount: 39900,
+            discountAmount: 10000,
+            currency: 'INR',
+            gateway: PaymentGateway.RAZORPAY,
+            status: PaymentOrderStatus.PAID,
+            gatewayOrderId: 'order_Nx123',
+            createdAt: new Date('2026-01-01T00:00:00Z'),
+          },
+        ]),
       },
       transaction: {
-        findMany: jest.fn().mockResolvedValue([]),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            gateway: PaymentGateway.RAZORPAY,
+            gatewayTransactionId: 'pay_Nx123',
+            type: TransactionType.PURCHASE,
+            status: TransactionStatus.COMPLETED,
+            channel: TransactionChannel.WEB,
+            productId: 'likes_10',
+            creditsGranted: 10,
+            amount: new Prisma.Decimal('299.00'),
+            currency: 'INR',
+            occurredAt: new Date('2026-01-01T00:00:05Z'),
+            createdAt: new Date('2026-01-01T00:00:06Z'),
+          },
+        ]),
       },
       creditLedger: {
         findMany: jest.fn().mockResolvedValue([
           {
-            id: 'cred-1',
             amount: 10,
-            type: 'CREDIT',
-            source: 'PURCHASE',
-            balanceAfter: 10,
-            expiresAt: new Date(),
-            createdAt: new Date(),
+            transactionType: CreditTransactionType.CREDIT,
+            source: CreditSource.PURCHASE,
+            expiresAt: new Date('2026-04-01T00:00:00Z'),
+            createdAt: new Date('2026-01-01T00:00:06Z'),
           },
         ]),
       },
       notification: {
         findMany: jest.fn().mockResolvedValue([
           {
-            id: 'notif-1',
             type: 'WELCOME',
             category: 'SYSTEM',
-            priority: 'NORMAL',
             title: 'Welcome to BreathAway',
             body: 'Welcome aboard!',
-            action: null,
             link: null,
             isRead: true,
-            readAt: new Date(),
-            createdAt: new Date(),
+            readAt: new Date('2026-01-01T01:00:00Z'),
+            createdAt: new Date('2026-01-01T00:00:00Z'),
           },
         ]),
       },
       consentLedger: {
         findMany: jest.fn().mockResolvedValue([
           {
-            id: 'cons-1',
-            channel: 'EMAIL',
+            channel: ConsentChannel.EMAIL,
             consentGranted: true,
-            source: 'SIGNUP',
+            source: ConsentSource.SIGNUP,
             ipAddress: '127.0.0.1',
             userAgent: 'Mozilla/5.0',
-            createdAt: new Date(),
+            createdAt: new Date('2026-01-01T00:00:00Z'),
           },
         ]),
       },
       notificationPreference: {
         findUnique: jest.fn().mockResolvedValue({
-          inAppEnabled: true,
-          emailEnabled: true,
           pushEnabled: true,
           whatsappEnabled: true,
-          updatedAt: new Date(),
+          smsEnabled: true,
+          emailEnabled: true,
+          updatedAt: new Date('2026-01-01T00:00:00Z'),
         }),
       },
       like: {
-        findMany: jest.fn().mockResolvedValue([]),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            intent: IntentType.RELATIONSHIP,
+            status: LikeStatus.PENDING,
+            label: null,
+            createdAt: new Date('2026-01-02T00:00:00Z'),
+            expiresAt: null,
+          },
+        ]),
       },
       match: {
-        findMany: jest.fn().mockResolvedValue([]),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            status: MatchStatus.ACTIVE,
+            matchedAt: new Date('2026-01-03T00:00:00Z'),
+            updatedAt: new Date('2026-01-03T00:00:00Z'),
+          },
+        ]),
       },
       block: {
-        findMany: jest.fn().mockResolvedValue([]),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            createdAt: new Date('2026-01-04T00:00:00Z'),
+          },
+        ]),
       },
       userLegalConsent: {
-        findMany: jest.fn().mockResolvedValue([]),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            documentType: LegalDocumentType.PRIVACY_POLICY,
+            version: '1.0.0',
+            context: LegalConsentContext.SIGNUP,
+            platform: DevicePlatform.IOS,
+            ipAddress: '127.0.0.1',
+            userAgent: 'Mozilla/5.0',
+            acceptedAt: new Date('2026-01-01T00:00:00Z'),
+          },
+        ]),
       },
     };
 
     const mockChatsService = {
       exportChatHistory: jest.fn().mockResolvedValue([
         {
-          roomId: 'room-1',
-          createdAt: new Date().toISOString(),
+          roomId: 'room-internal-1',
+          createdAt: '2026-01-03T00:00:00.000Z',
           messages: [
             {
-              id: 'msg-1',
+              id: 'msg-internal-1',
               isSender: true,
               content: 'Hello there!',
-              sentAt: new Date().toISOString(),
+              sentAt: '2026-01-03T00:01:00.000Z',
               readAt: null,
             },
           ],
@@ -251,7 +325,6 @@ describe('DsarExportWorkerService', () => {
     const mockStorage = {
       createWriteStream: jest.fn().mockImplementation(() => {
         const stream = new PassThrough();
-        // Emits finish automatically when input ends
         return stream;
       }),
     };
@@ -259,9 +332,10 @@ describe('DsarExportWorkerService', () => {
     const mockBigQuery = {
       queryUserAuditLogs: jest.fn().mockResolvedValue([
         {
-          publish_time: new Date().toISOString(),
-          actionType: 'user.login',
-          data: { userId },
+          message_id: 'pubsub-msg-1',
+          publish_time: '2026-01-05T00:00:00.000Z',
+          data: { userId, actionType: 'user.login', countryCode: 'IN' },
+          attributes: { originRequestId: 'req-1', traceContext: 'trace-1' },
         },
       ]),
     };
@@ -317,37 +391,111 @@ describe('DsarExportWorkerService', () => {
   });
 
   describe('processExport', () => {
-    it('should extract data across all datastores, stream archive, update COMPLETED, and emit event', async () => {
+    it('should extract data across all datastores, serialize mapped DTOs without internal IDs, stream archive, and emit event', async () => {
+      // Act
       await worker.processExport(exportId, userId, 'TestPassphrase123!');
 
-      // Check state transitions
+      // Assert state transitions & decryption
       expect(prisma.dsarExport.update).toHaveBeenCalledWith({
         where: { id: exportId },
         data: { status: DsarExportStatus.PROCESSING },
       });
-
-      // Check decryption
       expect(identityCryptoService.decryptText).toHaveBeenCalledWith(
         'enc:v1:test-first',
         CRYPTO_AAD.USER_PROFILE_FIRST_NAME,
       );
       expect(identityCryptoService.decryptPublicValue).toHaveBeenCalled();
 
-      // Check chats & bigquery
+      // Assert external datastore calls
       expect(chatsService.exportChatHistory).toHaveBeenCalledWith(userId);
       expect(bigQueryAuditService.queryUserAuditLogs).toHaveBeenCalledWith(
         userId,
       );
 
-      // Check stream creation to GCS
+      // Assert archive entries use mapped DTOs & zero internal IDs
+      const appendedByName = new Map<string, string>();
+      for (const [content, meta] of latestMockArchive.append.mock
+        .calls as Array<[string, { name: string }]>) {
+        appendedByName.set(meta.name, content);
+      }
+
+      expect(Array.from(appendedByName.keys())).toEqual([
+        'profile.json',
+        'identities.json',
+        'devices.json',
+        'subscriptions.json',
+        'orders_and_transactions.json',
+        'credits_ledger.json',
+        'notifications.json',
+        'consents_and_preferences.json',
+        'legal_agreements_history.json',
+        'interactions.json',
+        'chats/conversation_1.json',
+        'audit_logs.json',
+        'manifest.json',
+        'README.txt',
+      ]);
+
+      const consentsPayload = JSON.parse(
+        appendedByName.get('consents_and_preferences.json')!,
+      );
+      expect(consentsPayload).toEqual({
+        consentHistory: [
+          {
+            channel: 'Email',
+            granted: true,
+            method: 'Account signup',
+            ipAddress: '127.0.0.1',
+            userAgent: 'Mozilla/5.0',
+            recordedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        currentPreferences: {
+          push: true,
+          whatsapp: true,
+          sms: true,
+          email: true,
+          lastUpdatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      });
+
+      const chatPayload = JSON.parse(
+        appendedByName.get('chats/conversation_1.json')!,
+      );
+      expect(chatPayload).toEqual({
+        conversationNumber: 1,
+        startedAt: '2026-01-03T00:00:00.000Z',
+        messages: [
+          {
+            sender: 'You',
+            content: 'Hello there!',
+            sentAt: '2026-01-03T00:01:00.000Z',
+            readAt: null,
+          },
+        ],
+      });
+
+      const manifestPayload = JSON.parse(appendedByName.get('manifest.json')!);
+      expect(manifestPayload.exportReference).toBe(exportId);
+      expect(manifestPayload.userId).toBeUndefined();
+      expect(manifestPayload.files).toContain('chats/conversation_1.json');
+
+      // Ensure userId and internal chat/msg IDs never appear in any JSON archive file
+      for (const [name, raw] of appendedByName.entries()) {
+        if (!name.endsWith('.json')) continue;
+        expect(raw).not.toContain(userId);
+        expect(raw).not.toContain('room-internal-1');
+        expect(raw).not.toContain('msg-internal-1');
+        expect(raw).not.toContain('pubsub-msg-1');
+      }
+
+      // Assert GCS stream & encryption
       expect(storageService.createWriteStream).toHaveBeenCalledWith(
         'breathaway-dsar-exports',
         `exports/${userId}/${exportId}.zip`,
         'application/zip',
         { userId, exportId },
       );
-
-      // Check encrypted archive configuration enforces AES-256
       expect(archiver.create).toHaveBeenCalledWith(
         'zip-encrypted',
         expect.objectContaining({
@@ -356,7 +504,7 @@ describe('DsarExportWorkerService', () => {
         }),
       );
 
-      // Check database update to COMPLETED
+      // Assert database update to COMPLETED & domain event emission
       expect(prisma.dsarExport.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: exportId },
@@ -367,8 +515,6 @@ describe('DsarExportWorkerService', () => {
           }),
         }),
       );
-
-      // Check domain event emission
       expect(eventEmitter.emit).toHaveBeenCalledWith(
         DSAR_EXPORT_COMPLETED_EVENT,
         expect.objectContaining({

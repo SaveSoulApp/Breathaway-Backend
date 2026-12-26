@@ -54,7 +54,7 @@ pnpm run studio:dev
 1. **Subscription Plans (`seedSubscriptionPlans`)**: Canonical plans (`Gold Plan`, `Silver Plan`, `Basic Plan`).
 2. **Regional Pricing (`seedSubscriptionPlanPrices`)**: Localized currency/country prices linked to each plan.
 3. **Payment Gateway Routes (`seedPaymentGatewayRoutes`)**: Priority-ordered country/amount routing rules (`Razorpay`, `Cashfree`).
-4. **Legal Documents (`seedLegalDocuments`)**: Active baseline versions (e.g., `CANCELLATION_POLICY` and companion policy documents).
+4. **Legal Documents (`seedLegalDocuments`)**: Active baseline versions (`TERMS_OF_SERVICE`, `PRIVACY_POLICY`, `CANCELLATION_POLICY`). Replace the placeholder empty-string SHA-256 hashes in `seed.ts` with real snapshot hashes (generated via `scripts/utils/publish-legal-doc.mjs --upload --seed-snippet`) before running `pnpm run seed:prod`.
 
 ---
 

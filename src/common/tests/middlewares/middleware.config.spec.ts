@@ -1,4 +1,4 @@
-import { MiddlewareConsumer } from '@nestjs/common';
+import { MiddlewareConsumer, RequestMethod } from '@nestjs/common';
 
 import { configureMiddleware } from '../../middlewares/middleware.config';
 import { RequestIdMiddleware } from '../../middlewares/request-id.middleware';
@@ -28,6 +28,25 @@ describe('configureMiddleware', () => {
       TimezoneMiddleware,
     );
     expect(excludeMock).toHaveBeenCalled();
+
+    const excludedRoutes = excludeMock.mock.calls[0] as Array<{
+      path: string;
+      method: RequestMethod;
+    }>;
+
+    expect(excludedRoutes).toEqual(
+      expect.arrayContaining([
+        { path: 'webhooks/*path', method: RequestMethod.ALL },
+        { path: 'v1/webhooks/*path', method: RequestMethod.ALL },
+        { path: 'api/v1/webhooks/*path', method: RequestMethod.ALL },
+        { path: 'subscriptions/webhooks/*path', method: RequestMethod.ALL },
+        { path: 'v1/subscriptions/webhooks/*path', method: RequestMethod.ALL },
+        {
+          path: 'api/v1/subscriptions/webhooks/*path',
+          method: RequestMethod.ALL,
+        },
+      ]),
+    );
     expect(forRoutesMock).toHaveBeenCalledWith('*');
   });
 });

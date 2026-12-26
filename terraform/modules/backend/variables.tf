@@ -65,3 +65,15 @@ variable "cloud_run_max_instances" {
   type        = number
   default     = 20
 }
+
+variable "legal_archive_retention_seconds" {
+  description = "Retention period in seconds for immutable legal document snapshots (default 7 years; set to 0 to disable bucket retention policy)"
+  type        = number
+  default     = 220752000
+}
+
+variable "legal_archive_lock_retention" {
+  description = "Whether to permanently lock the legal archive bucket retention policy (irreversible once applied)"
+  type        = bool
+  default     = false
+}

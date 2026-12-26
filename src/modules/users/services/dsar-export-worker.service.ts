@@ -23,6 +23,11 @@ import {
   DSAR_EXPORT_COMPLETED_EVENT,
   DsarExportCompletedEvent,
 } from '../events';
+import {
+  DsarExportMapper,
+  RawDsarIdentityInput,
+  RawDsarUserProfileInput,
+} from '../mappers/dsar-export.mapper';
 
 /**
  * Background worker service reacting to Pub/Sub events to extract, decrypt,
@@ -152,7 +157,6 @@ export class DsarExportWorkerService extends BaseService {
           this.prisma.device.findMany({
             where: { userId },
             select: {
-              id: true,
               platform: true,
               deviceId: true,
               appVersion: true,
@@ -168,8 +172,7 @@ export class DsarExportWorkerService extends BaseService {
           this.prisma.userSubscription.findMany({
             where: { userId },
             select: {
-              id: true,
-              plan: { select: { name: true, slug: true } },
+              plan: { select: { name: true } },
               status: true,
               storePlatform: true,
               currentPeriodStart: true,
@@ -187,8 +190,7 @@ export class DsarExportWorkerService extends BaseService {
           this.prisma.paymentOrder.findMany({
             where: { userId },
             select: {
-              id: true,
-              plan: { select: { name: true, slug: true } },
+              plan: { select: { name: true } },
               amount: true,
               originalAmount: true,
               discountAmount: true,
@@ -203,7 +205,6 @@ export class DsarExportWorkerService extends BaseService {
           this.prisma.transaction.findMany({
             where: { userId },
             select: {
-              id: true,
               gateway: true,
               gatewayTransactionId: true,
               type: true,
@@ -221,11 +222,9 @@ export class DsarExportWorkerService extends BaseService {
           this.prisma.creditLedger.findMany({
             where: { userId },
             select: {
-              id: true,
               amount: true,
               transactionType: true,
               source: true,
-              referenceId: true,
               expiresAt: true,
               createdAt: true,
             },
@@ -246,13 +245,10 @@ export class DsarExportWorkerService extends BaseService {
         this.prisma.notification.findMany({
           where: { userId },
           select: {
-            id: true,
             type: true,
             category: true,
-            priority: true,
             title: true,
             body: true,
-            action: true,
             link: true,
             isRead: true,
             readAt: true,
@@ -263,7 +259,6 @@ export class DsarExportWorkerService extends BaseService {
         this.prisma.consentLedger.findMany({
           where: { userId },
           select: {
-            id: true,
             channel: true,
             consentGranted: true,
             source: true,
@@ -286,7 +281,6 @@ export class DsarExportWorkerService extends BaseService {
         this.prisma.like.findMany({
           where: { senderUserId: userId },
           select: {
-            id: true,
             intent: true,
             status: true,
             label: true,
@@ -298,7 +292,6 @@ export class DsarExportWorkerService extends BaseService {
         this.prisma.match.findMany({
           where: { OR: [{ userOneId: userId }, { userTwoId: userId }] },
           select: {
-            id: true,
             status: true,
             matchedAt: true,
             updatedAt: true,
@@ -308,7 +301,6 @@ export class DsarExportWorkerService extends BaseService {
         this.prisma.block.findMany({
           where: { blockerUserId: userId },
           select: {
-            id: true,
             createdAt: true,
           },
           orderBy: { createdAt: 'desc' },
@@ -316,7 +308,6 @@ export class DsarExportWorkerService extends BaseService {
         this.prisma.userLegalConsent.findMany({
           where: { userId },
           select: {
-            id: true,
             documentType: true,
             version: true,
             context: true,
@@ -390,77 +381,122 @@ export class DsarExportWorkerService extends BaseService {
 
       archive.pipe(passThrough);
 
-      // 4. Assemble Archive Files
-      archive.append(JSON.stringify(userWithProfile, null, 2), {
-        name: 'profile.json',
-      });
-
+      // 4. Assemble Archive Files (sanitized via DsarExportMapper)
       archive.append(
-        JSON.stringify({ identities, authCredentials: credentials }, null, 2),
-        { name: 'identities.json' },
+        JSON.stringify(
+          DsarExportMapper.toProfileExport(userWithProfile),
+          null,
+          2,
+        ),
+        { name: 'profile.json' },
       );
-
-      archive.append(JSON.stringify(devices, null, 2), {
-        name: 'devices.json',
-      });
-
-      archive.append(JSON.stringify(subscriptions, null, 2), {
-        name: 'subscriptions.json',
-      });
-
-      archive.append(JSON.stringify({ paymentOrders, transactions }, null, 2), {
-        name: 'orders_and_transactions.json',
-      });
-
-      archive.append(JSON.stringify(creditLedger, null, 2), {
-        name: 'credits_ledger.json',
-      });
-
-      archive.append(JSON.stringify(notifications, null, 2), {
-        name: 'notifications.json',
-      });
-
-      archive.append(JSON.stringify({ consents, preferences }, null, 2), {
-        name: 'consents_and_preferences.json',
-      });
-
-      archive.append(JSON.stringify(legalConsents, null, 2), {
-        name: 'legal_agreements_history.json',
-      });
 
       archive.append(
         JSON.stringify(
-          {
-            likesSent: likes,
-            matches: matches.map((m) => ({
-              id: m.id,
-              status: m.status,
-              matchedAt: m.matchedAt,
-              updatedAt: m.updatedAt,
-              counterpart: 'Counterpart User (identity redacted)',
-            })),
-            blocks: blocks.map((b) => ({
-              id: b.id,
-              createdAt: b.createdAt,
-              status: 'BLOCKED',
-            })),
-          },
+          DsarExportMapper.toIdentitiesExport(identities, credentials),
+          null,
+          2,
+        ),
+        { name: 'identities.json' },
+      );
+
+      archive.append(
+        JSON.stringify(DsarExportMapper.toDevicesExport(devices), null, 2),
+        { name: 'devices.json' },
+      );
+
+      archive.append(
+        JSON.stringify(
+          DsarExportMapper.toSubscriptionsExport(subscriptions),
+          null,
+          2,
+        ),
+        { name: 'subscriptions.json' },
+      );
+
+      archive.append(
+        JSON.stringify(
+          DsarExportMapper.toOrdersAndTransactionsExport(
+            paymentOrders,
+            transactions,
+          ),
+          null,
+          2,
+        ),
+        { name: 'orders_and_transactions.json' },
+      );
+
+      archive.append(
+        JSON.stringify(
+          DsarExportMapper.toCreditLedgerExport(creditLedger),
+          null,
+          2,
+        ),
+        { name: 'credits_ledger.json' },
+      );
+
+      archive.append(
+        JSON.stringify(
+          DsarExportMapper.toNotificationsExport(notifications),
+          null,
+          2,
+        ),
+        { name: 'notifications.json' },
+      );
+
+      archive.append(
+        JSON.stringify(
+          DsarExportMapper.toConsentsAndPreferencesExport(
+            consents,
+            preferences,
+          ),
+          null,
+          2,
+        ),
+        { name: 'consents_and_preferences.json' },
+      );
+
+      archive.append(
+        JSON.stringify(
+          DsarExportMapper.toLegalConsentsExport(legalConsents),
+          null,
+          2,
+        ),
+        { name: 'legal_agreements_history.json' },
+      );
+
+      archive.append(
+        JSON.stringify(
+          DsarExportMapper.toInteractionsExport(likes, matches, blocks),
           null,
           2,
         ),
         { name: 'interactions.json' },
       );
 
-      // Append individual chat room transcripts
-      for (const room of chatRooms) {
-        archive.append(JSON.stringify(room, null, 2), {
-          name: `chats/room_${room.roomId}.json`,
-        });
+      // Append individual chat room transcripts with sequential archive-local filenames
+      const chatFileNames: string[] = [];
+      for (let index = 0; index < chatRooms.length; index++) {
+        const conversationNumber = index + 1;
+        const fileName = `chats/conversation_${conversationNumber}.json`;
+        chatFileNames.push(fileName);
+        archive.append(
+          JSON.stringify(
+            DsarExportMapper.toChatRoomExport(
+              chatRooms[index],
+              conversationNumber,
+            ),
+            null,
+            2,
+          ),
+          { name: fileName },
+        );
       }
 
-      archive.append(JSON.stringify(auditLogs, null, 2), {
-        name: 'audit_logs.json',
-      });
+      archive.append(
+        JSON.stringify(DsarExportMapper.toAuditLogsExport(auditLogs), null, 2),
+        { name: 'audit_logs.json' },
+      );
 
       // Append manifest and README documentation
       const now = new Date();
@@ -468,17 +504,11 @@ export class DsarExportWorkerService extends BaseService {
         now.getTime() + this.retentionDays * 24 * 60 * 60 * 1000,
       );
 
-      const manifest = {
+      const manifest = DsarExportMapper.toManifestExport({
         exportId,
-        userId,
-        generatedAt: now.toISOString(),
-        expiresAt: expiresAt.toISOString(),
-        archiveFormat: passphrase
-          ? 'Password-Protected ZIP Archive (AES-256)'
-          : 'Standard ZIP Archive',
-        legalBasis:
-          'GDPR Article 15 (Right of Access), GDPR Article 20 (Data Portability), CCPA § 1798.110',
-        contact: 'privacy@breathaway.app',
+        generatedAt: now,
+        expiresAt,
+        isEncrypted: Boolean(passphrase),
         files: [
           'manifest.json',
           'profile.json',
@@ -493,9 +523,9 @@ export class DsarExportWorkerService extends BaseService {
           'interactions.json',
           'audit_logs.json',
           'README.txt',
-          ...chatRooms.map((r) => `chats/room_${r.roomId}.json`),
+          ...chatFileNames,
         ],
-      };
+      });
 
       archive.append(JSON.stringify(manifest, null, 2), {
         name: 'manifest.json',
@@ -503,10 +533,10 @@ export class DsarExportWorkerService extends BaseService {
 
       const readmeContent = `BreathAway Personal Data Archive
 =================================
-Export ID:    ${exportId}
-Generated At: ${now.toUTCString()}
-Expires At:   ${expiresAt.toUTCString()}
-Archive Type: ${passphrase ? 'Password-Protected ZIP (AES-256)' : 'Standard ZIP'}
+Export Reference: ${exportId}
+Generated At:     ${now.toUTCString()}
+Expires At:       ${expiresAt.toUTCString()}
+Archive Type:     ${passphrase ? 'Password-Protected ZIP (AES-256)' : 'Standard ZIP'}
 
 This archive contains a machine-readable export of all personal data
 associated with your BreathAway account in accordance with GDPR Article 15/20
@@ -525,17 +555,17 @@ passphrase you received upon initiating your export request.
 }
 File Descriptions:
 ------------------
-- profile.json: Account identifiers, display names, and demographic details.
+- profile.json: Account registration metadata, display names, and demographic details.
 - identities.json: Phone numbers, emails, and social identities linked to your account.
-- devices.json: Registered mobile and web devices, app versions, and activity logs.
+- devices.json: Registered mobile and web devices, app versions, and registration status.
 - subscriptions.json: Subscription plans, billing cycles, pricing, and status.
 - orders_and_transactions.json: Inbound payment orders and gateway transaction records.
 - credits_ledger.json: Historical ledger of all credit additions, uses, and expirations.
-- notifications.json: In-app notifications history, read receipts, and categories.
+- notifications.json: In-app notifications history and read receipts.
 - consents_and_preferences.json: Marketing/communication consents and notification settings.
 - legal_agreements_history.json: Terms of Service, Privacy Policy, and Cancellation Policy consent audit trail.
 - interactions.json: Sent likes, matches, and blocks (counterpart PII redacted).
-- chats/: Decrypted transcripts of chat conversations you participated in.
+- chats/conversation_*.json: Decrypted transcripts of chat conversations you participated in.
 - audit_logs.json: Security, authentication, and compliance audit trail.
 
 Security Notice:
@@ -611,11 +641,12 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
    * @param userId - ULID of the exporting user.
    * @returns Plaintext account/profile summary, or `null` if the user no longer exists.
    */
-  private async extractUserAndProfile(userId: string) {
+  private async extractUserAndProfile(
+    userId: string,
+  ): Promise<RawDsarUserProfileInput | null> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
-        id: true,
         countryCode: true,
         createdAt: true,
         profile: {
@@ -653,17 +684,16 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
     }
 
     return {
-      id: user.id,
       countryCode: user.countryCode,
-      accountCreatedAt: user.createdAt,
+      createdAt: user.createdAt,
       profile: user.profile
         ? {
             firstName,
             lastName,
             dateOfBirth: user.profile.dateOfBirth,
             gender: user.profile.gender,
-            profileCreatedAt: user.profile.createdAt,
-            profileUpdatedAt: user.profile.updatedAt,
+            createdAt: user.profile.createdAt,
+            updatedAt: user.profile.updatedAt,
           }
         : null,
     };
@@ -676,11 +706,12 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
    * @param userId - ULID of the exporting user.
    * @returns Array of decrypted user identity records.
    */
-  private async extractIdentities(userId: string) {
+  private async extractIdentities(
+    userId: string,
+  ): Promise<RawDsarIdentityInput[]> {
     const identities = await this.prisma.identity.findMany({
       where: { userId },
       select: {
-        id: true,
         type: true,
         isVerified: true,
         verifiedAt: true,
@@ -698,7 +729,7 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
       },
     });
 
-    const decrypted = [];
+    const decrypted: RawDsarIdentityInput[] = [];
 
     for (const identity of identities) {
       let identifier: string | null = null;
@@ -737,7 +768,6 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
       }
 
       decrypted.push({
-        id: identity.id,
         type: identity.type,
         identifier,
         platformId,

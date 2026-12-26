@@ -42,11 +42,15 @@ export function configureMiddleware(consumer: MiddlewareConsumer): void {
     { path: 'api/v1/internal/jobs/*path', method: RequestMethod.ALL },
   ];
 
-  // External webhook callbacks (Meta, etc.) do not carry internal tracing headers.
+  // External webhook callbacks (Meta, Razorpay, Cashfree, RevenueCat, Apple/Google subscriptions)
+  // do not carry internal tracing headers (`x-request-id`).
   const webhookExclusions = [
     { path: 'webhooks/*path', method: RequestMethod.ALL },
     { path: 'v1/webhooks/*path', method: RequestMethod.ALL },
     { path: 'api/v1/webhooks/*path', method: RequestMethod.ALL },
+    { path: 'subscriptions/webhooks/*path', method: RequestMethod.ALL },
+    { path: 'v1/subscriptions/webhooks/*path', method: RequestMethod.ALL },
+    { path: 'api/v1/subscriptions/webhooks/*path', method: RequestMethod.ALL },
   ];
 
   // Health and readiness probes (Cloud Run, load balancers, uptime monitors, browser diagnostics)

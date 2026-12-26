@@ -113,8 +113,12 @@ if [[ ! "${APP_URL}" =~ ^https?:// ]]; then
     print_error "APP_URL must be a valid HTTP/HTTPS URL: ${APP_URL}"
 fi
 
-if [[ "${GCP_ADMIN_OIDC_AUDIENCE:-}" == *"REPLACE_WITH_"* ]]; then
-    print_warning "GCP_ADMIN_OIDC_AUDIENCE still contains a placeholder value in common.${ENV}.sh; browser admin OAuth tokens will be rejected until replaced with your Web OAuth Client ID."
+if [[ -z "${GCP_ADMIN_OIDC_AUDIENCE:-}" || "${GCP_ADMIN_OIDC_AUDIENCE:-}" == *"REPLACE_WITH_"* ]]; then
+    if [[ "${ENV}" == "prod" ]]; then
+        print_error "GCP_ADMIN_OIDC_AUDIENCE must be configured with a valid Web OAuth Client ID in common.prod.sh before deploying to production."
+    else
+        print_warning "GCP_ADMIN_OIDC_AUDIENCE is unset or contains a placeholder value in common.${ENV}.sh; browser admin OAuth tokens will be rejected until configured."
+    fi
 fi
 
 # Bind image tag to Git Commit Hash

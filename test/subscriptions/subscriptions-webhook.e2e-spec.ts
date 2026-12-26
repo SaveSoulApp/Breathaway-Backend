@@ -6,6 +6,8 @@ import {
   OAuth2Client,
   VerifyIdTokenOptions,
 } from 'google-auth-library';
+import request from 'supertest';
+import { App } from 'supertest/types';
 
 import { AppleSubscriptionService } from '@modules/subscriptions/services/apple-subscription.service';
 import { GoogleSubscriptionService } from '@modules/subscriptions/services/google-subscription.service';
@@ -25,7 +27,9 @@ describe('SubscriptionsWebhookController (e2e)', () => {
   const validOidcToken = 'valid-gcp-oidc-test-token';
 
   beforeAll(async () => {
-    const context = await createAuthTestApp([SubscriptionsModule]);
+    const context = await createAuthTestApp([SubscriptionsModule], {
+      enableMiddleware: true,
+    });
     app = context.app;
     appleService = app.get(AppleSubscriptionService);
     googleService = app.get(GoogleSubscriptionService);
@@ -67,9 +71,18 @@ describe('SubscriptionsWebhookController (e2e)', () => {
     jest.clearAllMocks();
   });
 
+  describe('Middleware enforcement on non-webhook subscription routes', () => {
+    it('rejects requests without x-request-id on /api/v1/subscriptions/plans with 401', async () => {
+      const res = await authedRequest(app).get('/api/v1/subscriptions/plans');
+
+      expect(res.status).toBe(401);
+      expect(res.body.detail).toBe('x-request-id header is required');
+    });
+  });
+
   describe('POST /api/v1/subscriptions/webhooks/apple', () => {
-    it('rejects payload missing signedPayload with 400 Bad Request', async () => {
-      const res = await authedRequest(app)
+    it('rejects payload missing signedPayload with 400 Bad Request even without x-request-id', async () => {
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/apple')
         .send({});
 
@@ -108,7 +121,7 @@ describe('SubscriptionsWebhookController (e2e)', () => {
         .spyOn(subscriptionsService, 'handleRenewal')
         .mockResolvedValueOnce(undefined as never);
 
-      const res = await authedRequest(app)
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/apple')
         .send({ signedPayload: 'valid.mocked.jws.payload' });
 
@@ -128,7 +141,7 @@ describe('SubscriptionsWebhookController (e2e)', () => {
           throw new Error('Malformed Apple JWS token');
         });
 
-      const res = await authedRequest(app)
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/apple')
         .send({ signedPayload: 'corrupt.jws.payload' });
 
@@ -138,8 +151,8 @@ describe('SubscriptionsWebhookController (e2e)', () => {
   });
 
   describe('POST /api/v1/subscriptions/webhooks/google', () => {
-    it('rejects requests missing Bearer token with 401 Unauthorized', async () => {
-      const res = await authedRequest(app)
+    it('rejects requests missing Bearer token with 401 from OIDC guard (not RequestIdMiddleware)', async () => {
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/google')
         .send({});
 
@@ -148,7 +161,7 @@ describe('SubscriptionsWebhookController (e2e)', () => {
     });
 
     it('rejects requests with invalid Bearer token with 401 Unauthorized', async () => {
-      const res = await authedRequest(app)
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/google')
         .set('Authorization', 'Bearer invalid-token')
         .send({});
@@ -158,7 +171,7 @@ describe('SubscriptionsWebhookController (e2e)', () => {
     });
 
     it('rejects payload missing required message and subscription fields with 400', async () => {
-      const res = await authedRequest(app)
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/google')
         .set('Authorization', `Bearer ${validOidcToken}`)
         .send({});
@@ -173,7 +186,7 @@ describe('SubscriptionsWebhookController (e2e)', () => {
         subscriptionNotification: undefined as never,
       });
 
-      const res = await authedRequest(app)
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/google')
         .set('Authorization', `Bearer ${validOidcToken}`)
         .send({
@@ -208,7 +221,7 @@ describe('SubscriptionsWebhookController (e2e)', () => {
         .spyOn(googleService, 'verifyPurchase')
         .mockRejectedValueOnce(new Error('Google API 404 Token Not Found'));
 
-      const res = await authedRequest(app)
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/google')
         .set('Authorization', `Bearer ${validOidcToken}`)
         .send({
@@ -256,7 +269,7 @@ describe('SubscriptionsWebhookController (e2e)', () => {
         .spyOn(subscriptionsService, 'handleRenewal')
         .mockResolvedValueOnce(undefined as never);
 
-      const res = await authedRequest(app)
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/google')
         .set('Authorization', `Bearer ${validOidcToken}`)
         .send({
@@ -283,7 +296,7 @@ describe('SubscriptionsWebhookController (e2e)', () => {
           throw new Error('Unexpected JSON corrupt stream');
         });
 
-      const res = await authedRequest(app)
+      const res = await request(app.getHttpServer() as App)
         .post('/api/v1/subscriptions/webhooks/google')
         .set('Authorization', `Bearer ${validOidcToken}`)
         .send({

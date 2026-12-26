@@ -32,6 +32,11 @@ output "dsar_storage_bucket_name" {
   value       = google_storage_bucket.dsar_exports.name
 }
 
+output "legal_archive_bucket_name" {
+  description = "Name of the GCS bucket dedicated to immutable legal document snapshots"
+  value       = google_storage_bucket.legal_archive.name
+}
+
 output "audit_logs_dataset_id" {
   description = "BigQuery dataset ID for audit log events"
   value       = google_bigquery_dataset.audit_logs_dataset.dataset_id

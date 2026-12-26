@@ -573,10 +573,10 @@ CREATE UNIQUE INDEX "AuthCredential_identityId_key" ON "AuthCredential"("identit
 CREATE INDEX "AuthCredential_userId_deletedAt_idx" ON "AuthCredential"("userId", "deletedAt");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "AuthCredential_valueHash_deletedAt_key" ON "AuthCredential"("valueHash", "deletedAt");
+CREATE UNIQUE INDEX "AuthCredential_valueHash_key" ON "AuthCredential"("valueHash") WHERE ("deletedAt" IS NULL);
 
 -- CreateIndex
-CREATE UNIQUE INDEX "AuthCredential_userId_type_deletedAt_key" ON "AuthCredential"("userId", "type", "deletedAt");
+CREATE UNIQUE INDEX "AuthCredential_userId_type_key" ON "AuthCredential"("userId", "type") WHERE ("deletedAt" IS NULL);
 
 -- CreateIndex
 CREATE INDEX "Identity_userId_deletedAt_createdAt_idx" ON "Identity"("userId", "deletedAt", "createdAt");
@@ -612,10 +612,13 @@ CREATE UNIQUE INDEX "Match_likeOneId_key" ON "Match"("likeOneId");
 CREATE UNIQUE INDEX "Match_likeTwoId_key" ON "Match"("likeTwoId");
 
 -- CreateIndex
-CREATE INDEX "Match_userOneId_deletedAt_idx" ON "Match"("userOneId", "deletedAt");
+CREATE INDEX "Match_userOneId_deletedAt_status_idx" ON "Match"("userOneId", "deletedAt", "status");
 
 -- CreateIndex
-CREATE INDEX "Match_userTwoId_deletedAt_idx" ON "Match"("userTwoId", "deletedAt");
+CREATE INDEX "Match_userTwoId_deletedAt_status_idx" ON "Match"("userTwoId", "deletedAt", "status");
+
+-- CreateIndex
+CREATE INDEX "Match_status_idx" ON "Match"("status");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Match_userOneId_userTwoId_key" ON "Match"("userOneId", "userTwoId");
@@ -628,6 +631,9 @@ CREATE INDEX "Block_blockerUserId_blockedPhoneHash_deletedAt_idx" ON "Block"("bl
 
 -- CreateIndex
 CREATE INDEX "Block_blockedPhoneHash_deletedAt_idx" ON "Block"("blockedPhoneHash", "deletedAt");
+
+-- CreateIndex
+CREATE INDEX "Block_blockedUserId_deletedAt_idx" ON "Block"("blockedUserId", "deletedAt");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Block_blockerUserId_blockedUserId_key" ON "Block"("blockerUserId", "blockedUserId");
@@ -786,6 +792,9 @@ CREATE INDEX "UserSubscription_storeTransactionId_idx" ON "UserSubscription"("st
 CREATE INDEX "UserSubscription_expiresAt_idx" ON "UserSubscription"("expiresAt");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "UserSubscription_storePlatform_storeTransactionId_key" ON "UserSubscription"("storePlatform", "storeTransactionId");
+
+-- CreateIndex
 CREATE INDEX "SubscriptionEvent_subscriptionId_idx" ON "SubscriptionEvent"("subscriptionId");
 
 -- CreateIndex
@@ -793,6 +802,9 @@ CREATE INDEX "SubscriptionEvent_eventType_idx" ON "SubscriptionEvent"("eventType
 
 -- CreateIndex
 CREATE INDEX "SubscriptionEvent_storeEventId_idx" ON "SubscriptionEvent"("storeEventId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "SubscriptionEvent_storePlatform_storeEventId_key" ON "SubscriptionEvent"("storePlatform", "storeEventId");
 
 -- CreateIndex
 CREATE INDEX "ChatRoom_userOneId_idx" ON "ChatRoom"("userOneId");
