@@ -163,7 +163,7 @@ cls.set('traceContext', req.headers['x-cloud-trace-context']); // "abc123/456;o=
 
 ### requestId Enforcement
 
-`RequestIdMiddleware` requires the `x-request-id` header on all normal HTTP routes (returns `401` if missing). Excluded for: `/pubsub/*`, Swagger docs, browser paths, internal job routes.
+`RequestIdMiddleware` requires the `x-request-id` header on all normal HTTP routes (returns `401` if missing). Excluded for: `/pubsub/*`, `/webhooks/*`, `/subscriptions/webhooks/*`, `/internal/jobs/*`, `/health`, `/ready`, Swagger docs, and browser icon paths.
 
 ---
 

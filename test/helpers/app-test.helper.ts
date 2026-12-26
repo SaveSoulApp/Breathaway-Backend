@@ -1,6 +1,12 @@
 import { randomUUID } from 'crypto';
 
-import { INestApplication, VersioningType } from '@nestjs/common';
+import {
+  INestApplication,
+  MiddlewareConsumer,
+  Module,
+  NestModule,
+  VersioningType,
+} from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { EventEmitterModule } from '@nestjs/event-emitter';
@@ -11,6 +17,7 @@ import { ClsModule, ClsService } from 'nestjs-cls';
 
 import { ClientIdentityGuard } from '@common/guards/client-identity.guard';
 import { TimezoneResponseInterceptor } from '@common/interceptors';
+import { configureMiddleware, MiddlewareModule } from '@common/middlewares';
 import { GlobalExceptionFilter } from '@core/exception-filters/global-exception.filter';
 import { GcpSecretManagerModule } from '@core/gcp-secret-manager/gcp-secret-manager.module';
 import { GcpSecretManagerService } from '@core/gcp-secret-manager/gcp-secret-manager.service';
@@ -228,6 +235,23 @@ class InMemoryRedisClient {
   disconnect(): void {}
 }
 
+@Module({
+  imports: [MiddlewareModule],
+})
+class MiddlewareConfigTestModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    configureMiddleware(consumer);
+  }
+}
+
+export interface AuthTestAppOptions {
+  /**
+   * When true, mounts `MiddlewareModule` and applies `configureMiddleware()`
+   * so `RequestIdMiddleware` and `TimezoneMiddleware` run as in production.
+   */
+  enableMiddleware?: boolean;
+}
+
 export interface AppTestContext {
   app: INestApplication;
   prisma: PrismaService;
@@ -250,6 +274,7 @@ export interface AppTestContext {
  */
 export async function createAuthTestApp(
   extraModules: any[] = [],
+  options?: AuthTestAppOptions,
 ): Promise<AppTestContext> {
   // Ensure required test environment variables are populated
   process.env.GCP_OIDC_AUDIENCE =
@@ -428,6 +453,9 @@ export async function createAuthTestApp(
         },
       }),
       EventEmitterModule.forRoot(),
+      ...(options?.enableMiddleware
+        ? [MiddlewareModule, MiddlewareConfigTestModule]
+        : []),
       ...extraModules,
     ],
     providers: [
