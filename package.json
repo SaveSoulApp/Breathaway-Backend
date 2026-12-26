@@ -31,6 +31,10 @@
     "test:load:pipeline": "pnpm run test:load:setup && (k6 run test/load/scenarios/user-flow.js; EXIT_CODE=$?; pnpm run test:load:cleanup; exit $EXIT_CODE)",
     "deploy:dev": "bash scripts/deploy/deploy.sh --env=dev",
     "deploy:prod": "bash scripts/deploy/deploy.sh --env=prod",
+    "terraform:plan:dev": "terraform -chdir=terraform/environments/dev plan",
+    "terraform:apply:dev": "terraform -chdir=terraform/environments/dev apply",
+    "terraform:plan:prod": "terraform -chdir=terraform/environments/prod plan",
+    "terraform:apply:prod": "terraform -chdir=terraform/environments/prod apply",
     "syncenv:development": "ln -sf .env.development .env",
     "syncenv:production": "ln -sf .env.production .env",
     "prisma:dev": "ln -sf .env.development .env && npx prisma",
@@ -47,7 +51,8 @@
     "docs:start": "pnpm --filter docs run start",
     "docs:build": "pnpm --filter docs run build",
     "docs:serve": "pnpm --filter docs run serve",
-    "verify:skills": "node scripts/utils/verify-skills-lock.mjs"
+    "verify:skills": "node scripts/utils/verify-skills-lock.mjs",
+    "gcloud:auth": "gcloud auth application-default login"
   },
   "dependencies": {
     "@google-cloud/bigquery": "^9.3.0",
