@@ -129,6 +129,7 @@ scripts/
 │   ├── setup-secrets.sh        # Idempotent Secret Manager creation & label tagging (--env=dev|prod)
 │   └── setup-wif.sh            # Sets up GCP Workload Identity Federation for GitHub Actions
 ├── utils/                      # Helper utilities and operational tools
-│   └── export-supabase-public-key.ts # Exports Supabase private JWK for standby key import
+│   ├── export-supabase-public-key.ts # Exports Supabase private JWK for standby key import
+│   └── publish-legal-doc.mjs         # Hashes, uploads (GCS), and publishes versioned legal snapshots
 └── deploy.sh                   # Backward-compatible forwarding shim to deploy/deploy.sh
 ```

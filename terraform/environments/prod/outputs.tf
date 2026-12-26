@@ -32,6 +32,11 @@ output "dsar_storage_bucket_name" {
   value       = module.backend.dsar_storage_bucket_name
 }
 
+output "legal_archive_bucket_name" {
+  description = "Name of the GCS bucket dedicated to immutable legal document snapshots"
+  value       = module.backend.legal_archive_bucket_name
+}
+
 output "audit_logs_dataset_id" {
   description = "BigQuery dataset ID for audit log events"
   value       = module.backend.audit_logs_dataset_id

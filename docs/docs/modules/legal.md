@@ -155,6 +155,57 @@ Canonical document metadata is defined in `LEGAL_DOCUMENTS_METADATA` (`src/modul
 
 ---
 
+## 🗄 Archive Storage & Operational Runbook
+
+PostgreSQL stores only document metadata, the canonical web `documentUrl`, the SHA-256 `contentHash`, and the `snapshotStoragePath` URI—not raw HTML/PDF bodies. Canonical document snapshots live in a dedicated immutable GCS bucket so audit verification can reproduce `contentHash` byte-for-byte without depending on live frontend bundle hashes.
+
+### 1. Immutable GCS Archive Bucket (`terraform/modules/backend/storage.tf`)
+
+- **Bucket Name**: `${var.project_id}-legal-archive` (e.g., `breathaway-legal-archive` in production, `breathaway-development-legal-archive` in dev).
+- **Access Controls**: `uniform_bucket_level_access = true`, `public_access_prevention = "enforced"`, and no deletion lifecycle rule.
+- **Retention Policy**: Configured via `legal_archive_retention_seconds` (defaults to `220752000` seconds / 7 years) and `legal_archive_lock_retention` (defaults to `false`; locking is irreversible in GCP). When `legal_archive_retention_seconds` is `0`, the bucket falls back to object `versioning` because GCS disallows combining a bucket retention policy with object versioning.
+
+### 2. Pre-Production Baseline Setup (`v1.0.0`)
+
+`prisma/seed.ts` (`seedLegalDocuments`) ships with placeholder empty-string SHA-256 digests (`e3b0c44...`) and `upsert` `update: {}`. Before launching production:
+
+1. Apply Terraform (`terraform/environments/prod`) to provision `breathaway-legal-archive`.
+2. Export each finalized policy (`TERMS_OF_SERVICE`, `PRIVACY_POLICY`, `CANCELLATION_POLICY`) as a canonical static artifact (`.pdf` recommended, or standalone `.html`/`.md`).
+3. Upload each `v1.0.0` snapshot and print its `seed.ts` snippet using `scripts/utils/publish-legal-doc.mjs`:
+   ```bash
+   node scripts/utils/publish-legal-doc.mjs \
+     --type TERMS_OF_SERVICE \
+     --version 1.0.0 \
+     --file ./terms-v1.0.0.pdf \
+     --bucket breathaway-legal-archive \
+     --upload \
+     --seed-snippet
+   ```
+4. Update `prisma/seed.ts` with the real `contentHash`, `snapshotStoragePath`, and a fixed `effectiveAt` timestamp, then run `pnpm run seed:prod`.
+   - If the database already holds placeholder `1.0.0` rows and **no real users have consented**, replace those rows before launch. Once any user has consented (`UserLegalConsent`), **never** mutate `contentHash` in place—publish a new version instead.
+
+### 3. Post-Launch Version Publishing
+
+Whenever a legal document changes after launch:
+
+1. Deploy the updated web page at `documentUrl` and upload + publish the new snapshot:
+   ```bash
+   ADMIN_OIDC_TOKEN="<google-oidc-id-token>" node scripts/utils/publish-legal-doc.mjs \
+     --type PRIVACY_POLICY \
+     --version 1.1.0 \
+     --file ./privacy-v1.1.0.pdf \
+     --bucket breathaway-legal-archive \
+     --summary "Updated data retention and analytics disclosures." \
+     --requires-reacceptance \
+     --upload \
+     --publish \
+     --api-url https://api.breathaway.app
+   ```
+2. The script enforces write-once GCS uploads (`ifGenerationMatch: 0`) so existing versions cannot be overwritten, and calls `POST /api/v1/legal/admin/versions` with a Google OIDC ID token matching `GCP_ADMIN_OIDC_AUDIENCE` for an authorized GCP admin (`AdminOidcAuthGuard`).
+3. **Future-dated `effectiveAt`**: Publishing with `effectiveAt > now` keeps the prior version active until `effectiveAt` arrives (`getActiveDocuments()` and `getUserComplianceStatus()` filter `effectiveAt <= now` ordered by `effectiveAt DESC`), and surfaces the upcoming revision in `GET /api/v1/legal/status` (`upcomingDocuments`). Only immediately effective releases (`effectiveAt <= now`) flip prior rows to `isActive: false` at publish time.
+
+---
+
 ## 📡 API Endpoints
 
 Route Prefix: `/api/v1/legal`
@@ -176,3 +227,4 @@ Route Prefix: `/api/v1/legal`
 - **`LegalPolicyUpdatedEvent` (`src/modules/legal/events/legal-policy-updated.event.ts`)**: Emitted when a published document requires user re-acceptance.
 - **`src/modules/legal/constants/legal-documents.constants.ts`**: Defines `LEGAL_DOCUMENTS_METADATA` and `MANDATORY_SIGNUP_DOCUMENTS`.
 - **`src/modules/legal/constants/legal-throttle.constants.ts`**: Defines `LEGAL_CONSENT_THROTTLE` rate limits for consent submissions.
+- **`scripts/utils/publish-legal-doc.mjs`**: CLI helper that computes SHA-256 digests, uploads write-once snapshots to GCS, generates `prisma/seed.ts` snippets, and publishes versions to `POST /api/v1/legal/admin/versions`.
