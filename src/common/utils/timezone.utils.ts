@@ -1,18 +1,39 @@
-import moment from 'moment-timezone';
+import { DateUtil, dayjs } from './date.utils';
 
+/**
+ * Provides comprehensive utilities for handling, validating, and converting timezones.
+ *
+ * Ensures consistent date and time representations across the application, handling normalization
+ * (e.g., standardizing legacy/alias timezones like Asia/Calcutta to Asia/Kolkata) and safe conversions
+ * to UTC for database persistence.
+ */
 export class TimezoneUtil {
   /**
-   * Validate if a string is a valid IANA timezone
+   * Validates whether a given string is a recognized IANA timezone identifier.
+   *
+   * Relies on the native `Intl.DateTimeFormat` API to check for timezone support in the current environment.
+   *
+   * @param tz - The raw timezone string to validate.
+   * @returns `true` if the timezone is valid and supported; `false` otherwise.
    */
   static isValidTimezone(tz: string): boolean {
     if (!tz || typeof tz !== 'string') return false;
-    return moment.tz.zone(tz.trim()) !== null;
+    try {
+      Intl.DateTimeFormat(undefined, { timeZone: tz.trim() });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
-   * Normalize timezone string
-   * - If invalid, returns UTC
-   * - Handles common case-insensitive issues
+   * Normalizes a timezone string to its canonical IANA identifier.
+   *
+   * Automatically resolves common aliases (e.g., mapping `Asia/Calcutta` to `Asia/Kolkata`) and handles
+   * case-insensitive matching. Defaults to `UTC` if the input is empty or invalid to ensure a safe fallback.
+   *
+   * @param tz - The raw timezone string to normalize.
+   * @returns The canonical IANA timezone identifier, or `UTC` if validation fails.
    */
   static normalizeTimezone(tz?: string): string {
     if (!tz || tz.trim() === '') {
@@ -21,35 +42,67 @@ export class TimezoneUtil {
 
     const trimmed = tz.trim();
 
-    // Try case-insensitive matching
-    const allZones = moment.tz.names();
-    const normalizedInput = trimmed.toLowerCase();
+    try {
+      // Get the canonical name from Intl.DateTimeFormat (handles case-insensitive match automatically)
+      let resolved = Intl.DateTimeFormat(undefined, {
+        timeZone: trimmed,
+      }).resolvedOptions().timeZone;
+      if (resolved === 'Asia/Calcutta') {
+        resolved = 'Asia/Kolkata';
+      }
+      return resolved;
+    } catch {
+      // Look for exact match ignoring case or partial match as fallbacks
+      const normalizedInput = trimmed.toLowerCase();
+      if (typeof Intl !== 'undefined' && 'supportedValuesOf' in Intl) {
+        const intlWithSupportedValues = Intl as unknown as {
+          supportedValuesOf: (key: string) => string[];
+        };
+        const aliases = ['Asia/Kolkata'];
+        const allZones = [
+          ...intlWithSupportedValues.supportedValuesOf('timeZone'),
+          ...aliases,
+        ];
 
-    // Look for exact match ignoring case
-    const exactMatch = allZones.find(
-      (zone) => zone.toLowerCase() === normalizedInput,
-    );
-    if (exactMatch) {
-      return exactMatch;
+        // Exact match ignoring case
+        const exactMatch = allZones.find(
+          (zone) => zone.toLowerCase() === normalizedInput,
+        );
+        if (exactMatch) {
+          return exactMatch === 'Asia/Calcutta' ? 'Asia/Kolkata' : exactMatch;
+        }
+
+        // Partial match
+        const partialMatch = allZones.find(
+          (zone) =>
+            zone.toLowerCase().includes(normalizedInput) ||
+            normalizedInput.includes(
+              zone.split('/').pop()?.toLowerCase() || '',
+            ),
+        );
+
+        if (partialMatch) {
+          return partialMatch === 'Asia/Calcutta'
+            ? 'Asia/Kolkata'
+            : partialMatch;
+        }
+      }
+
+      // Default to UTC for invalid timezones
+      return 'UTC';
     }
-
-    // Look for partial match (e.g., "Asia/Kolkata" for "kolkata")
-    const partialMatch = allZones.find(
-      (zone) =>
-        zone.toLowerCase().includes(normalizedInput) ||
-        normalizedInput.includes(zone.split('/').pop()?.toLowerCase() || ''),
-    );
-
-    if (partialMatch) {
-      return partialMatch;
-    }
-
-    // Default to UTC for invalid timezones
-    return 'UTC';
   }
 
   /**
-   * Convert a date string from user's timezone to UTC Date object
+   * Converts a date string in a specific timezone to a UTC Date object representing either the start or end of the day.
+   *
+   * Useful for converting user-provided local dates (e.g., from a date picker) into absolute UTC timestamps
+   * for querying database ranges.
+   *
+   * @param dateString - The local date string in `YYYY-MM-DD` format.
+   * @param timezone - The user's local timezone (e.g., "America/New_York").
+   * @param timeOfDay - Indicates whether to calculate the `start` (00:00:00) or `end` (23:59:59) of the local day.
+   * @returns A native Date object normalized to UTC.
    */
   static convertToUTC(
     dateString: string,
@@ -61,25 +114,29 @@ export class TimezoneUtil {
     // Parse the date in YYYY-MM-DD format
     const [year, month, day] = dateString.split('-').map(Number);
 
-    // Create moment object in user's timezone
-    let momentDate = moment.tz(
+    let dayjsDate = dayjs.tz(
       `${year}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}`,
       'YYYY-MM-DD',
       normalizedTz,
     );
 
     if (timeOfDay === 'start') {
-      momentDate = momentDate.startOf('day');
+      dayjsDate = dayjsDate.startOf('day');
     } else {
-      momentDate = momentDate.endOf('day');
+      dayjsDate = dayjsDate.endOf('day');
     }
 
     // Convert to UTC
-    return momentDate.utc().toDate();
+    return dayjsDate.utc().toDate();
   }
 
   /**
-   * Format a Date object in the given timezone
+   * Formats a UTC Date object into a localized string for a specific timezone.
+   *
+   * @param date - The source Date object to format.
+   * @param timezone - The target timezone to display the date in.
+   * @param format - The desired Day.js format string.
+   * @returns The formatted date string localized to the requested timezone.
    */
   static formatInTimezone(
     date: Date,
@@ -87,11 +144,19 @@ export class TimezoneUtil {
     format: string = 'YYYY-MM-DD',
   ): string {
     const normalizedTz = this.normalizeTimezone(timezone);
-    return moment(date).tz(normalizedTz).format(format);
+    return dayjs(date).tz(normalizedTz).format(format);
   }
 
   /**
-   * Get date range boundaries in UTC for a given timezone
+   * Calculates the absolute UTC boundaries for a given date range in a specific timezone.
+   *
+   * Translates a start and end local date into a safe, timezone-aware UTC interval for querying data
+   * (e.g., generating end-of-day reports).
+   *
+   * @param startDate - The start date string in `YYYY-MM-DD` format.
+   * @param endDate - The end date string in `YYYY-MM-DD` format.
+   * @param timezone - The timezone context for the date range.
+   * @returns An object containing the precise UTC start and end Date boundaries.
    */
   static getUTCDateRange(
     startDate: string,
@@ -105,26 +170,54 @@ export class TimezoneUtil {
   }
 
   /**
-   * Get timezone offset in minutes for a specific date
+   * Calculates the offset in minutes from UTC for a specific date in a given timezone.
+   *
+   * Takes Daylight Saving Time (DST) into account based on the provided date.
+   *
+   * @param date - The reference date used to calculate the offset.
+   * @param timezone - The target timezone.
+   * @returns The timezone offset in minutes (e.g., -240 for EDT).
    */
   static getOffsetInMinutes(date: Date, timezone: string): number {
     const normalizedTz = this.normalizeTimezone(timezone);
-    return moment(date).tz(normalizedTz).utcOffset();
+    return dayjs(date).tz(normalizedTz).utcOffset();
   }
 
   /**
-   * Get timezone abbreviation (e.g., IST, EST, PST)
+   * Retrieves the standard abbreviation for a timezone at a specific date.
+   *
+   * Handles DST transitions (e.g., returns EDT vs EST appropriately) and normalizes certain
+   * aliases (e.g., returning IST for India Standard Time instead of a GMT offset).
+   *
+   * @param timezone - The target timezone identifier.
+   * @param date - The reference date used to determine the correct abbreviation.
+   * @returns The concise timezone abbreviation string.
    */
   static getTimezoneAbbreviation(
     timezone: string,
-    date: Date = new Date(),
+    // Note: this still defaults to DateUtil logic indirectly,
+    // but preserving original signature
+    date: Date = DateUtil.now(),
   ): string {
     const normalizedTz = this.normalizeTimezone(timezone);
-    return moment(date).tz(normalizedTz).format('z');
+    const abbr = dayjs(date).tz(normalizedTz).format('z');
+
+    // Fallback for known zones where Intl returns GMT offsets
+    if (normalizedTz === 'Asia/Kolkata' || normalizedTz === 'Asia/Calcutta') {
+      return 'IST';
+    }
+
+    return abbr;
   }
 
   /**
-   * Check if two timezones are the same (handles normalization)
+   * Determines if two timezone strings represent the same canonical timezone.
+   *
+   * Performs normalization on both inputs before comparison to handle aliases and case differences.
+   *
+   * @param tz1 - The first timezone string.
+   * @param tz2 - The second timezone string.
+   * @returns `true` if the normalized timezones are identical; `false` otherwise.
    */
   static areTimezonesSame(tz1: string, tz2: string): boolean {
     return this.normalizeTimezone(tz1) === this.normalizeTimezone(tz2);

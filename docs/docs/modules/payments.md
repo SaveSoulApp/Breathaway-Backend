@@ -1,0 +1,579 @@
+---
+sidebar_position: 21
+---
+
+# Payments Module
+
+The `PaymentsModule` orchestrates provider-agnostic payment processing for the web application, managing order creation, client checkout dispatch, server-side signature verification, idempotency tracking, and autonomous reconciliation.
+
+---
+
+## 📋 Purpose & Responsibilities
+
+- **Checkout Initialization**: Resolves localized pricing and dynamic provider routes, initiating payment orders at external gateways.
+- **Provider Action Dispatch**: Emits a discriminated `action` object (`sdk`, `redirect`, `form_post`) instructing dumb client applications how to render checkout UI without hardcoded gateway logic.
+- **Cryptographic Signature Verification**: Validates gateway callbacks using HMAC-SHA256 and constant-time string comparisons.
+- **Atomic Credit Fulfillment**: Coordinates with `TransactionsModule` and `CreditsModule` in a unified database transaction to grant credit balances on successful purchases.
+- **Autonomous Reconciliation**: Background cron sweeper that inspects stale `PENDING` orders, settling captured transactions and expiring abandoned ones.
+- **Decoupled Domain Communication**: Emits `PAYMENT_COMPLETED_EVENT` upon fulfillment to drive asynchronous receipt delivery and audit logging.
+
+---
+
+## 🏗 Directory & Component Structure
+
+```
+src/modules/payments/
+├── application/
+│   └── exceptions/
+│       ├── cannot-delete-only-gateway.exception.ts # 400: Cannot delete the only route for country
+│       ├── cannot-disable-only-gateway.exception.ts # 400: Cannot disable the only active route for country
+│       ├── duplicate-priority.exception.ts         # 409: Duplicate priority step in country
+│       ├── gateway-not-available.exception.ts      # 503: No active route for country
+│       ├── gateway-order-creation.exception.ts     # 502: Upstream provider rejected order
+│       ├── invalid-amount-range.exception.ts       # 400: minAmount >= maxAmount
+│       ├── invalid-priority-step.exception.ts      # 400: Priority step out of bounds (no 900/1000)
+│       ├── invalid-reorder-payload.exception.ts    # 400: Route IDs mismatch for country
+│       ├── order-already-paid.exception.ts         # 409: Duplicate fulfillment attempt
+│       ├── order-not-found.exception.ts            # 404: Order not found or user mismatch
+│       ├── route-already-exists.exception.ts       # 409: Route exists for [country, gateway]
+│       ├── route-not-found.exception.ts            # 404: Route ID not found
+│       └── index.ts                                # Barrel export
+├── dto/
+│   ├── request/
+│   │   ├── create-order.request.dto.ts            # Body: { planId }
+│   │   ├── create-payment-route.request.dto.ts    # Body: { countryCode, gateway, priority, ... }
+│   │   ├── list-payment-routes-query.request.dto.ts # Query: { countryCode, enabled, gateway }
+│   │   ├── reorder-payment-routes.request.dto.ts  # Body: { countryCode, routeIds: [...] }
+│   │   ├── update-payment-route.request.dto.ts    # Body: { priority, enabled, minAmount, ... }
+│   │   └── verify-order.request.dto.ts            # Body: { razorpay_order_id, ... }
+│   ├── response/
+│   │   ├── create-order.response.dto.ts           # Response: { orderId, provider, action }
+│   │   ├── order-status.response.dto.ts           # Response: { status, creditsGranted }
+│   │   └── payment-route.response.dto.ts          # Response: { id, countryCode, gateway, priority, ... }
+│   └── index.ts                                   # Barrel export
+├── events/
+│   ├── payment-completed.event.ts                 # Strongly typed domain event
+│   └── index.ts
+├── gateways/
+│   ├── cashfree/
+│   │   └── cashfree.gateway.ts                    # Cashfree Node PG SDK implementation
+│   ├── payment-gateway.interface.ts               # Core PaymentGatewayAdapter contract
+│   ├── razorpay/
+│   │   └── razorpay.gateway.ts                    # Razorpay Node SDK implementation
+│   └── index.ts
+├── tests/
+│   ├── cashfree.gateway.spec.ts                   # Cashfree adapter & session creation tests
+│   ├── payment-routes-admin.controller.spec.ts    # Route management controller tests
+│   ├── payment-routes.service.spec.ts             # Route CRUD, re-ranking & validation tests
+│   ├── payments.controller.spec.ts                # HTTP endpoint & controller unit tests
+│   ├── payments.service.spec.ts                   # Core business logic & transaction tests
+│   ├── payments.reconciliation.spec.ts            # Cron polling & stale order sweep tests
+│   └── razorpay.gateway.spec.ts                   # Gateway adapter & signature tests
+├── payment-routes-admin.controller.ts             # REST controller for route administration
+├── payment-routes.service.ts                      # Route management & atomic priority engine
+├── payments.controller.ts                         # REST controller exposing public endpoints
+├── payments.service.ts                            # Core fulfillment & order orchestration
+├── payments.reconciliation.ts                     # Background @Cron reconciliation engine
+└── payments.module.ts                             # NestJS feature module configuration
+```
+
+---
+
+## ⚙️ Managed Enums
+
+The payments engine uses standard Prisma schema enums to ensure strict type safety across database operations, DTOs, and controllers:
+
+### 1. PaymentOrderStatus
+
+Tracks the lifecycle state of a payment order:
+
+- **`PENDING`**: Initial order created at the gateway, waiting for customer payment.
+- **`PAID`**: Payment captured and verified; credits granted to user account.
+- **`FAILED`**: Payment failed, declined, or cancelled by the user.
+- **`EXPIRED`**: Order was not completed within the 30-minute validity window.
+- **`REFUNDED`**: Payment was refunded after capture.
+
+### 2. PaymentGateway
+
+Supported gateway providers:
+
+- **`RAZORPAY`**: Primary web checkout adapter for Indian and international cards/UPI.
+- **`CASHFREE`**: Alternative Indian checkout provider for cards/UPI/NetBanking (Cashfree PG v2).
+- **`DECENTRO`**: Direct bank UPI collection gateway (planned).
+- **`EASEBUZZ`**: Alternate Indian merchant aggregator (planned).
+- **`REVENUECAT`**: Mobile in-app purchase aggregator (iOS App Store / Google Play).
+
+---
+
+## 🔌 REST API Specification
+
+### 1. Create Payment Order
+
+Initializes a payment order for the requested subscription plan. The backend determines the country, pricing, and gateway provider.
+
+- **Endpoint**: `POST /api/v1/payments/orders`
+- **Authentication**: Bearer JWT (Authenticated User)
+- **Headers**:
+  - `X-Forwarded-For`: _(Optional)_ Client IP used for geographic fallback lookup if user country is missing.
+
+#### Request Body (`CreateOrderRequestDto`)
+
+```json
+{
+  "planId": "01J8VXYZ1234ABCDEFGHJKMNPQ"
+}
+```
+
+> **Security Note**: The request body deliberately excludes currency and amount. The backend queries `SubscriptionPlanPrice` by country code to calculate the payable amount server-side.
+
+#### Response Body (`CreateOrderResponseDto`)
+
+**Razorpay Example:**
+
+```json
+{
+  "orderId": "01J90ABC1234DEF5678GHI90JK",
+  "provider": "RAZORPAY",
+  "status": "PENDING",
+  "amount": 49900,
+  "currency": "INR",
+  "action": {
+    "type": "sdk",
+    "keyId": "rzp_test_1234567890",
+    "gatewayOrderId": "order_PZzFNjKiHwPLnZ",
+    "prefill": {
+      "name": "Jane",
+      "contact": "+919876543210"
+    }
+  }
+}
+```
+
+**Cashfree Example:**
+
+```json
+{
+  "orderId": "01J90ABC1234DEF5678GHI90JK",
+  "provider": "CASHFREE",
+  "status": "PENDING",
+  "amount": 49900,
+  "currency": "INR",
+  "action": {
+    "type": "sdk",
+    "gatewayOrderId": "order_1234567890",
+    "paymentSessionId": "session_G39G4qQ7w_Q8bWbA9w..."
+  }
+}
+```
+
+---
+
+### 2. Get Order Status (Polling)
+
+Returns the current status of an order. The web app polls this endpoint after the gateway modal closes (recommended: **every 3–5 seconds**) and proceeds only when `status === "PAID"`.
+
+- **Endpoint**: `GET /api/v1/payments/orders/:orderId`
+- **Authentication**: Bearer JWT (Owner verification: returns 404 if order does not belong to user)
+- **Self-Heal Fallback**: If the order is still `PENDING` and more than **15 seconds** have elapsed since creation or the last poll check (`SELF_HEAL_COOLDOWN_SECONDS = 15`), the service atomically claims the cooldown window via `updateMany` and polls the gateway's `fetchOrderStatus` API:
+  - **`CAPTURED`**: Resolves the captured gateway payment ID and atomically fulfills the order (`PAID`, `Transaction`, credits, and `PAYMENT_COMPLETED_EVENT`). (`AUTHORIZED` payments are not fulfilled until captured.)
+  - **`FAILED` / `CANCELLED`**: Marks the order `FAILED`.
+  - **Concurrent webhook race**: If the atomic claim fails (`count === 0`), re-reads the latest DB status so an already-settled order is returned immediately.
+  - **Gateway error**: Logs a warning and safely returns `PENDING` without failing the poll request.
+
+#### Response Body (`OrderStatusResponseDto`)
+
+```json
+{
+  "status": "PAID",
+  "creditsGranted": 10
+}
+```
+
+---
+
+### 3. Verify Payment (Client-Side Callback)
+
+Submits payment completion to trigger immediate verification and fulfillment:
+
+- **For Razorpay**: Submits the signature payload returned by Razorpay checkout SDK (`razorpay_payment_id`, `razorpay_order_id`, `razorpay_signature`). `PaymentsService.verifyPayment` rejects non-`PENDING` orders (`400 Bad Request`) and asserts `dto.razorpay_order_id === order.gatewayOrderId` (`401 Unauthorized` on mismatch) before verifying the HMAC-SHA256 signature against `order.gatewayOrderId`.
+- **For Cashfree**: Submits an empty JSON body `{}` (the backend queries Cashfree's server status directly and resolves the captured transaction ID).
+
+- **Endpoint**: `POST /api/v1/payments/orders/:orderId/verify`
+- **Authentication**: Bearer JWT
+
+#### Request Body (`VerifyOrderRequestDto`)
+
+**For Razorpay:**
+
+```json
+{
+  "razorpay_order_id": "order_PZzFNjKiHwPLnZ",
+  "razorpay_payment_id": "pay_PZzFNjKiHwPLnZ",
+  "razorpay_signature": "a1b2c3d4e5f67890abcdef1234567890abcdef12"
+}
+```
+
+**For Cashfree:**
+
+```json
+{}
+```
+
+#### Response Body (`VerifyOrderResponseDto`)
+
+```json
+{
+  "status": "PAID",
+  "creditsGranted": 10
+}
+```
+
+---
+
+## 🛡️ Administrative & Dynamic Routing API
+
+The administrative surface (`/api/v1/admin/payments/routes`) allows human administrators and autonomous health-monitoring systems to manage gateway configurations, amount limits, kill-switches, and step-based priorities in real time.
+
+All administrative endpoints are protected by **Google Cloud OIDC Authentication** (`AdminOidcAuthGuard`, `@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
+
+### 1. Priority Step Architecture (Strict Ordinal Ranking)
+
+Rather than assigning arbitrary numbers (such as `900` or `1000`), gateway preference within a country is defined strictly by **contiguous ordinal step numbers**: `1, 2, 3, ... N`.
+
+- **Step 1** is the primary preferred gateway tried first by `PaymentsService.selectGateway()`.
+- **Step 2** is the immediate fallback if Step 1 is disabled or outside transaction amount limits.
+- When creating or modifying a route, assigning it to Step `K` automatically shifts adjacent routes in an atomic database transaction.
+- Out-of-bounds priority numbers (e.g. passing `900` when only 3 routes exist) are rejected with `400 Bad Request` (`InvalidPriorityStepException`).
+
+### 2. Dual-Caller Operational Models
+
+1. **Human Administrators**:
+   - Create and configure new routes for expansion countries.
+   - Adjust `minAmount` / `maxAmount` bounds (e.g., reserving UPI gateways for microtransactions).
+   - Reorder priority ranks via admin drag-and-drop interfaces.
+2. **Autonomous Health & Success-Rate Balancers**:
+   - Internal background workers monitoring gateway error rates can invoke `PATCH /toggle` to immediately isolate failing gateways.
+   - Workers periodically compute country-level conversion rates and submit a ranked array to `PUT /reorder` to optimize traffic dynamically.
+
+### 3. Administrative Endpoints
+
+#### A. Create Route (`POST /api/v1/admin/payments/routes`)
+
+Provisions a new gateway for a country. If `priority` is omitted, it defaults to the next step (`N + 1`).
+
+```http
+POST /api/v1/admin/payments/routes
+Authorization: Bearer <google_oidc_identity_token>
+Content-Type: application/json
+
+{
+  "countryCode": "IN",
+  "gateway": "CASHFREE",
+  "priority": 2,
+  "enabled": true,
+  "minAmount": 100,
+  "maxAmount": 500000
+}
+```
+
+#### B. List Routes (`GET /api/v1/admin/payments/routes`)
+
+Lists all configured routes ordered by `countryCode ASC, priority ASC`. Supports query filters: `?countryCode=IN&enabled=true&gateway=RAZORPAY`.
+
+```json
+[
+  {
+    "id": "01J8VXYZ1234ABCDEFGHJKMNPQ",
+    "countryCode": "IN",
+    "gateway": "RAZORPAY",
+    "priority": 1,
+    "enabled": true,
+    "minAmount": null,
+    "maxAmount": null,
+    "createdAt": "2026-09-27T00:00:00.000Z",
+    "updatedAt": "2026-09-27T00:00:00.000Z"
+  },
+  {
+    "id": "01J8VXYZ5678ABCDEFGHJKMNPR",
+    "countryCode": "IN",
+    "gateway": "CASHFREE",
+    "priority": 2,
+    "enabled": true,
+    "minAmount": 100,
+    "maxAmount": 500000,
+    "createdAt": "2026-09-27T00:00:00.000Z",
+    "updatedAt": "2026-09-27T00:00:00.000Z"
+  }
+]
+```
+
+#### C. Batch Reorder Steps (`PUT /api/v1/admin/payments/routes/reorder`)
+
+Atomically re-ranks priority steps for all routes of a country. Index 0 becomes Step 1, Index 1 becomes Step 2, etc.
+
+```http
+PUT /api/v1/admin/payments/routes/reorder
+Authorization: Basic <admin_credentials>
+Content-Type: application/json
+
+{
+  "countryCode": "IN",
+  "routeIds": [
+    "01J8VXYZ5678ABCDEFGHJKMNPR",
+    "01J8VXYZ1234ABCDEFGHJKMNPQ"
+  ]
+}
+```
+
+#### D. Update Route (`PATCH /api/v1/admin/payments/routes/:id`)
+
+Updates amount limits, enabled status, or shifts priority step.
+
+```http
+PATCH /api/v1/admin/payments/routes/01J8VXYZ1234ABCDEFGHJKMNPQ
+Authorization: Basic <admin_credentials>
+Content-Type: application/json
+
+{
+  "priority": 1,
+  "minAmount": 500,
+  "maxAmount": 200000
+}
+```
+
+#### E. Toggle Enabled (Circuit Breaker) (`PATCH /api/v1/admin/payments/routes/:id/toggle`)
+
+Single-click or automated toggle of gateway availability.
+
+#### F. Delete Route (`DELETE /api/v1/admin/payments/routes/:id`)
+
+Removes a route and automatically compacts remaining priority steps for that country.
+
+---
+
+### 🛡️ Strict Route Invariants & Business Rules
+
+The Payment Gateway Route engine enforces 4 strict business rules across all administrative operations (`create`, `update`, `toggle`, `delete`, and `reorder`):
+
+1. **Cannot Delete the Only Gateway for a Country** (`CannotDeleteOnlyGatewayException` → `400 Bad Request`):
+   - Every supported country must retain at least one configured gateway route.
+   - Deletion is blocked whenever `totalCount <= 1` for that country.
+
+2. **Cannot Disable the Only Active Gateway for a Country** (`CannotDisableOnlyGatewayException` → `400 Bad Request`):
+   - A country must never be left in an un-payable state with 0 enabled routes.
+   - Creating the initial gateway for a country with `enabled: false` is blocked.
+   - Disabling the last active gateway via `PATCH /:id` (`enabled: false`) or `PATCH /:id/toggle` is blocked whenever `enabledCount <= 1`.
+   - Toggling an already disabled gateway back to `enabled: true` is always permitted.
+
+3. **Strict Amount Range Constraint (`minAmount < maxAmount`)** (`InvalidAmountRangeException` → `400 Bad Request`):
+   - When both boundaries are present, `minAmount` must be strictly less than `maxAmount`.
+   - Any payload where `minAmount >= maxAmount` is rejected.
+
+4. **Strict Priority Separation & Uniqueness** (`DuplicatePriorityException` → `409 Conflict`):
+   - No two gateways for the same country can share a priority step.
+   - Priority steps are strictly contiguous `1, 2, ... N`.
+   - Atomic shifting runs within Prisma database transactions and verifies post-shift uniqueness to eliminate any race condition or duplicate assignment.
+
+---
+
+## 🔄 Internal Module Flow
+
+The following sequence illustrates the internal method invocations within `PaymentsModule` during order creation:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client as Client Application
+    participant Ctrl as PaymentsController
+    participant Svc as PaymentsService
+    participant Geo as IpGeolocationService
+    participant Prisma as PrismaService
+    participant Gateway as RazorpayGateway
+
+    Client ->> Ctrl: POST /payments/orders { planId }
+    Ctrl ->> Svc: createOrder(userId, { planId }, clientIp)
+    activate Svc
+
+    Svc ->> Prisma: Query User for existing countryCode
+    alt User countryCode missing
+        Svc ->> Geo: getCountryCodeByIp(clientIp)
+        Geo -->> Svc: Resolved countryCode (e.g., "IN")
+    end
+
+    Svc ->> Prisma: loadActivePlan(planId) [where status: ACTIVE]
+    Svc ->> Prisma: loadPlanPrice(planId, countryCode)
+    Note over Svc,Prisma: Fallback: If country price missing, load defaultCountryCode price
+    Svc ->> Svc: Compute effectivePrice, originalAmount, discountAmount
+    Svc ->> Prisma: selectGateway(countryCode, amount) [PaymentGatewayRoute query]
+    Note over Svc,Prisma: Fallback: If country route missing, load defaultCountryCode route
+
+    Svc ->> Gateway: createOrder({ amount, currency, receipt, userName })
+    Gateway -->> Svc: GatewayOrderResult { gatewayOrderId, action }
+
+    Svc ->> Prisma: paymentOrder.create(data: { userId, planId, amount, originalAmount, discountAmount, gateway, status: PENDING })
+    Svc -->> Ctrl: CreateOrderResponseDto
+    deactivate Svc
+    Ctrl -->> Client: 201 Created { orderId, provider, status, action }
+```
+
+### 🛡️ The Graceful Checkout Fallback Matrix
+
+To guarantee maximum checkout conversion and prevent international customer drop-off:
+
+1. **Country Resolution Fallback**:
+   - Priority 1: User's profile `countryCode` (from verified phone registration).
+   - Priority 2: Public client IP geolocation via `IpGeolocationService` (IPinfo Lite).
+   - Priority 3: System-level fallback to `DEFAULT_COUNTRY_CODE` (`'IN'`).
+
+2. **Plan Price Regional Fallback (Single Round-Trip)**:
+   - If a customer visits from a region (e.g., `DE` or `CA`) that does not yet have an explicit `SubscriptionPlanPrice` row configured in the catalog, `PaymentsService.loadPlanPrice()` automatically falls back to the `defaultCountryCode` (`'IN'`) price row.
+   - To eliminate sequential DB round-trips, `loadPlanPrice()` queries both target country and default country in a single unified `findMany({ where: { planId, countryCode: { in: targetCodes } } })` query, prioritizing the user's specific regional price and falling back to default in-memory.
+   - The user is billed in the default currency rather than receiving a `404 SubscriptionPlanPriceNotFoundException`.
+
+3. **Payment Gateway Route Regional Fallback (Single Round-Trip)**:
+   - If no active, enabled `PaymentGatewayRoute` matches the resolved country and order amount, `PaymentsService.selectGateway()` automatically falls back to the active gateway routes configured for `defaultCountryCode` (`'IN'`).
+   - To eliminate sequential round-trips, `selectGateway()` queries matching enabled routes for both target and default countries in a single unified `findMany({ where: { countryCode: { in: targetCodes }, enabled: true, ... }, orderBy: { priority: 'asc' } })` query, selecting the highest-priority country route or default fallback in O(1).
+   - This prevents `GatewayNotAvailableException` and allows global users to complete checkout via international-capable default gateways (such as Razorpay).
+
+4. **Financial Snapshot & Non-Repudiation**:
+   - When creating `PaymentOrder`, the backend freezes three monetary figures in integer smallest currency units (paise/cents):
+     - `amount`: Final net payable amount submitted to the payment gateway.
+     - `originalAmount`: Regular retail anchor price.
+     - `discountAmount`: Promotional savings (`originalAmount - amount`).
+   - This permanent record guarantees ledger reconciliation and accounting transparency even if marketing changes the plan price later.
+   - `PaymentOrder` is optimized with composite index `@@index([status, createdAt])` alongside `@@unique([gateway, gatewayOrderId])`, ensuring `PaymentReconciliationService` sweeps stale `PENDING` orders with high efficiency without table scans.
+
+5. **Cryptographically Secure Receipt Identifiers (CSPRNG)**:
+   - Gateway order receipts are generated using Node's `crypto.randomBytes(8)` (`rcpt_<timestamp_ms>_<16_hex_chars>`).
+   - With 64 bits of entropy ($2^{64} \approx 1.84 \times 10^{19}$ combinations per millisecond), this eliminates predictable pseudo-random sequences (`Math.random()`) and guarantees collision-free tracking.
+   - Total length is 35 characters, strictly adhering to Razorpay's 40-character maximum and Cashfree's 50-character maximum receipt constraints.
+
+---
+
+## 🔌 The Gateway Adapter Pattern
+
+The `PaymentsModule` interacts with external payment gateways exclusively through the **`PaymentGatewayAdapter`** interface. This prevents vendor lock-in and makes adding new gateways straightforward.
+
+### Adapter Interface Contract
+
+```typescript
+export interface PaymentGatewayAdapter {
+  /** Gateway identifier corresponding to Prisma PaymentGateway enum. */
+  readonly gateway: PaymentGateway;
+
+  /** Initializes an order with the external provider. */
+  createOrder(params: GatewayCreateOrderParams): Promise<GatewayOrderResult>;
+
+  /** Polls current order status (used by reconciliation cron). */
+  fetchOrderStatus(gatewayOrderId: string): Promise<GatewayOrderStatus>;
+
+  /** Verifies checkout signature returned to browser. */
+  verifySignature(params: GatewayVerifyParams): boolean;
+
+  /** Fetches captured payment ID for reconciliation deduplication. */
+  fetchCapturedPaymentId?(gatewayOrderId: string): Promise<string | null>;
+}
+```
+
+### Checkout Action Shapes (`PaymentActionDto`)
+
+The frontend branches solely on `action.type`, keeping checkout UI decoupled:
+
+| Action Type     | Typical Gateways         | Frontend Handling                                         | Action Payload Fields                                    |
+| :-------------- | :----------------------- | :-------------------------------------------------------- | :------------------------------------------------------- |
+| **`sdk`**       | Razorpay, Cashfree       | Opens client SDK modal with publishable key or session ID | `keyId`, `gatewayOrderId`, `prefill`, `paymentSessionId` |
+| **`redirect`**  | Decentro, UPI Intent     | Redirects browser window to hosted checkout               | `url`                                                    |
+| **`form_post`** | NetBanking / Legacy Bank | Injects and submits a hidden HTML form                    | `url`, `fields: Record<string, string>`                  |
+
+---
+
+## 📡 Decoupled Domain Events
+
+In accordance with system-wide architectural rules, `PaymentsService` **never** imports `NotificationsModule` directly.
+
+Upon committing fulfillment in the database, `PaymentsService` emits a `PAYMENT_COMPLETED_EVENT`:
+
+```typescript
+this.eventEmitter.emit(
+  PAYMENT_COMPLETED_EVENT,
+  new PaymentCompletedEvent(
+    order.userId,
+    order.id,
+    creditsGranted,
+    order.amount,
+    order.currency,
+  ),
+);
+```
+
+The centralized `NotificationEventsListener` (`src/modules/notifications/listeners/notification-events.listener.ts`) listens asynchronously:
+
+```typescript
+@OnEvent(PAYMENT_COMPLETED_EVENT, { async: true })
+async handlePaymentCompleted(event: PaymentCompletedEvent): Promise<void> {
+  // Dispatches payment confirmation email and in-app notification
+}
+```
+
+---
+
+## ⚠️ Exception Hierarchy & HTTP Mapping
+
+Domain exceptions in `application/exceptions/` are automatically mapped to standard HTTP response codes via the project's exception filters:
+
+| Domain Exception                             | HTTP Status Code          | Description / Cause                                                        |
+| :------------------------------------------- | :------------------------ | :------------------------------------------------------------------------- |
+| **`SubscriptionPlanNotFoundException`**      | `404 Not Found`           | The specified `planId` does not exist or has `status: INACTIVE`.           |
+| **`SubscriptionPlanPriceNotFoundException`** | `404 Not Found`           | No localized price is defined for the resolved `countryCode`.              |
+| **`OrderNotFoundException`**                 | `404 Not Found`           | The `orderId` was not found or does not belong to the authenticated user.  |
+| **`OrderAlreadyPaidException`**              | `409 Conflict`            | Attempted manual verification on an order that has already been fulfilled. |
+| **`GatewayNotAvailableException`**           | `503 Service Unavailable` | No active `PaymentGatewayRoute` is configured for the country and amount.  |
+| **`GatewayOrderCreationException`**          | `502 Bad Gateway`         | The upstream gateway (e.g. Razorpay, Cashfree) rejected order creation.    |
+| **`UnauthorizedException`**                  | `401 Unauthorized`        | Invalid HMAC-SHA256 signature in `POST /verify`.                           |
+| **`RouteNotFoundException`**                 | `404 Not Found`           | The requested payment route ID does not exist.                             |
+| **`RouteAlreadyExistsException`**            | `409 Conflict`            | A route already exists for the given [countryCode, gateway] pair.          |
+| **`InvalidPriorityStepException`**           | `400 Bad Request`         | Priority step is out of bounds (arbitrary values like 900 or 1000).        |
+| **`InvalidAmountRangeException`**            | `400 Bad Request`         | minAmount exceeds maxAmount.                                               |
+| **`InvalidReorderPayloadException`**         | `400 Bad Request`         | routeIds does not match the exact set of routes for the country.           |
+
+---
+
+## 🛡️ Multi-Tier Rate Limiting
+
+To safeguard upstream payment gateway quotas (Razorpay and Cashfree API limits), prevent database bloat with phantom pending orders, and protect against signature brute-force attacks, the `PaymentsController` enforces strict multi-tier rate limiting:
+
+| Profile                        | Endpoint                                       | Short Tier (1s) | Medium Tier (10s) | Long Tier (60s) | Protection                                                                                |
+| :----------------------------- | :--------------------------------------------- | :-------------: | :---------------: | :-------------: | :---------------------------------------------------------------------------------------- |
+| **`PAYMENTS_ORDER_THROTTLE`**  | `POST /api/v1/payments/orders`                 |      2 req      |       5 req       |     10 req      | Prevents rapid button clicking, automated order generation, and gateway quota depletion.  |
+| **`PAYMENTS_VERIFY_THROTTLE`** | `POST /api/v1/payments/orders/:orderId/verify` |      2 req      |       5 req       |     15 req      | Protects server-side HMAC signature verification against brute-forcing and replay floods. |
+| **Global Default**             | `GET /api/v1/payments/orders/:orderId`         |      5 req      |      20 req       |     50 req      | Accommodates client polling while checkout UI is active without dropping status requests. |
+
+---
+
+## 🔑 Environment Configuration
+
+All runtime secrets and parameters are retrieved via NestJS `ConfigService` and validated against `envValidationSchema` (`src/config/env.validation.ts`). When running in `NODE_ENV === 'production'`, all primary payment gateway credentials are strictly **required at startup**, failing fast during container boot if any secret is missing from Secret Manager:
+
+| Variable Name             | Environment    | Description                                                        | Production Requirement   |
+| :------------------------ | :------------- | :----------------------------------------------------------------- | :----------------------- |
+| `RAZORPAY_KEY_ID`         | Sandbox / Prod | Publishable key surfaced to client SDK.                            | **Required**             |
+| `RAZORPAY_KEY_SECRET`     | Sandbox / Prod | Secret key for order creation & signature verification.            | **Required**             |
+| `RAZORPAY_WEBHOOK_SECRET` | Sandbox / Prod | Shared secret for validating inbound webhook HMAC.                 | **Required**             |
+| `CASHFREE_APP_ID`         | Sandbox / Prod | Cashfree App ID / Client ID for PG orders API.                     | **Required**             |
+| `CASHFREE_SECRET_KEY`     | Sandbox / Prod | Cashfree Secret Key for PG API and webhook HMAC verification.      | **Required**             |
+| `DEFAULT_COUNTRY_CODE`    | All            | Fallback ISO-3166-1 alpha-2 code when geolocation fails.           | Optional (default: `IN`) |
+| `CREDIT_EXPIRY_DAYS`      | All            | Default validity duration for granted credits if plan specifies 0. | Optional (default: `90`) |
+
+---
+
+## 🧪 Testing & Quality Assurance
+
+The module ships with comprehensive unit tests for all components:
+
+- **`payments.controller.spec.ts`**: Tests controller delegation, parameter mapping, `@ClientIp()` extraction, and response DTO formatting.
+- **`payments.service.spec.ts`**: Tests server-side price derivation, IP geolocation resolution, atomic Prisma `$transaction` execution, duplicate event idempotency (P2002/P2025), and domain event emissions.
+- **`payments.reconciliation.spec.ts`**: Tests stale order polling (>15 min), auto-expiration of orders (>60 min), gateway status synchronization, and concurrent race-condition absorption.
+- **`razorpay.gateway.spec.ts`**: Tests Razorpay SDK parameter construction, order translation, HMAC-SHA256 signature verification, and gateway status normalization.
+- **`cashfree.gateway.spec.ts`**: Tests Cashfree SDK initialization, `order_meta.return_url` derivation from `APP_URL`, decimal currency translation (`params.amount / 100`), payment session ID generation, order status mapping (`PAID` -> `CAPTURED`), and captured payment ID resolution.
+- **Cashfree Return Redirect (`order_meta.return_url`)**: `CashfreeGateway.createOrder()` attaches `order_meta.return_url = ${APP_URL}/pay/return?order_id={order_id}` (derived from `APP_URL`, defaulting to `https://breathaway.app/app` with trailing slashes stripped) so hosted/redirect checkouts land on the web return handler.
+- **Reconciliation Gateway Polling & 60-Minute Expiry**: `PaymentsReconciliationService` always polls the gateway (`fetchOrderStatus`) before expiring stale `PENDING` orders (even if a cron tick was delayed), preventing a paid order from being prematurely marked `EXPIRED`, with a 60-minute soft expiry and hard-expiry fallback if gateway polling fails.

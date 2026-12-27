@@ -1,19 +1,1065 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
-  provider  = "postgresql"
+  provider = "postgresql"
+}
+
+enum IdentityType {
+  PHONE
+  EMAIL
+  INSTAGRAM
+  LINKEDIN
+  TWITTER
+  OTHER
+}
+
+enum AuthCredentialType {
+  PHONE
+  EMAIL
+}
+
+enum IntentType {
+  RELATIONSHIP
+  CASUAL
+  OPEN
+}
+
+enum LikeStatus {
+  PENDING
+  MATCHED
+  VOIDED
+  WITHDRAWN
+  DELETED
+}
+
+enum MatchStatus {
+  ACTIVE
+  UNMATCHED
+  BLOCKED
+}
+
+enum CreditTransactionType {
+  CREDIT
+  DEBIT
+}
+
+enum CreditSource {
+  PURCHASE
+  BONUS
+  REFERRAL
+  LIKE_USAGE
+  ADMIN
+  EXPIRED
+  SUBSCRIPTION
+}
+
+enum DevicePlatform {
+  ANDROID
+  IOS
+  WEB
+}
+
+enum GenderType {
+  MALE
+  FEMALE
+  NONBINARY
+  OTHER
 }
 
 model User {
-  user_id        Int      @id @default(autoincrement())
-  uid            String?  @unique
-  email          String?  @unique
-  email_verified Boolean  @default(false)
-  phone          String?  @unique
-  phone_verified Boolean  @default(false)
+  id String @id @default(ulid())
 
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  profile                UserProfile?
+  notificationPreference NotificationPreference?
+
+  identities      Identity[]
+  authCredentials AuthCredential[]
+
+  sentLikes Like[] @relation("SentLikes")
+
+  matchesAsUserOne Match[] @relation("MatchUserOne")
+  matchesAsUserTwo Match[] @relation("MatchUserTwo")
+
+  blocking  Block[] @relation("Blocker")
+  blockedBy Block[] @relation("Blocked")
+
+  devices                  Device[]
+  creditLedger             CreditLedger[]
+  subscriptions            UserSubscription[]
+  transactions             Transaction[]
+  paymentOrders            PaymentOrder[]
+  notifications            Notification[]
+  sessions                 UserSession[]
+  consentLedger            ConsentLedger[]
+  legalConsents            UserLegalConsent[]
+  dsarExports              DsarExport[]
+  whatsappDeliveryTrackers WhatsAppDeliveryTracker[]
+
+  /// ISO 3166-1 alpha-2 country code derived from the user's phone number at account creation.
+  /// Null for email-only users or social accounts that have no phone credential.
+  countryCode String? @db.Char(2)
+
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  deletedAt DateTime? @db.Timestamptz
+
+  @@index([createdAt])
+  @@index([deletedAt])
+  @@index([countryCode])
+}
+
+model UserProfile {
+  id String @id @default(ulid())
+
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  firstName String
+  lastName  String?
+
+  dateOfBirth DateTime?   @db.Timestamptz
+  gender      GenderType?
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+}
+
+model AuthCredential {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type AuthCredentialType
+
+  // 32-byte raw HMAC-SHA256 digest
+  valueHash   Bytes   @db.ByteA
+  valueMasked String?
+
+  isPrimary Boolean @default(false)
+
+  identityId String   @unique
+  identity   Identity @relation(fields: [identityId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  deletedAt DateTime? @db.Timestamptz
+
+  // Partial unique: prevents two active credentials with the same valueHash
+  // while permitting historical soft-deleted records.
+  @@unique([valueHash], where: { deletedAt: null })
+  // Partial unique: prevents two active credentials of the same type per user.
+  @@unique([userId, type], where: { deletedAt: null })
+  @@index([userId, deletedAt])
+}
+
+model Identity {
+  id String @id @default(ulid())
+
+  type IdentityType
+
+  // 32-byte deterministic HMAC-SHA256 digest
+  publicValueHash       Bytes   @db.ByteA
+  publicValueCiphertext Bytes   @db.ByteA
+  publicValueIv         Bytes   @db.ByteA
+  publicValueTag        Bytes   @db.ByteA
+  publicValueWrappedKey Bytes   @db.ByteA
+  publicValueKeyId      String
+  publicValueMasked     String?
+
+  // Social platform ID envelope
+  platformIdHash       Bytes?  @db.ByteA
+  platformIdCiphertext Bytes?  @db.ByteA
+  platformIdIv         Bytes?  @db.ByteA
+  platformIdTag        Bytes?  @db.ByteA
+  platformIdWrappedKey Bytes?  @db.ByteA
+  platformIdKeyId      String?
+
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  isVerified Boolean   @default(false)
+  verifiedAt DateTime? @db.Timestamptz
+
+  authCredential AuthCredential?
+
+  likes Like[]
+
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  deletedAt DateTime? @db.Timestamptz
+
+  @@unique([type, publicValueHash])
+  @@unique([type, platformIdHash])
+  // Composite index: the hot-path query is userId + deletedAt IS NULL, ordered by createdAt
+  @@index([userId, deletedAt, createdAt])
+  @@index([platformIdHash])
+}
+
+model Like {
+  id String @id @default(ulid())
+
+  senderUserId String
+  senderUser   User   @relation("SentLikes", fields: [senderUserId], references: [id], onDelete: Cascade)
+
+  targetIdentityId String
+  targetIdentity   Identity @relation(fields: [targetIdentityId], references: [id], onDelete: Cascade)
+
+  intent IntentType
+  status LikeStatus @default(PENDING)
+  label  String?
+
+  notifyRecipientAnonymously Boolean @default(true)
+  senderHintIdentityId       String?
+  senderMaskedHint           String?
+
+  matchAsLikeOne Match? @relation("MatchLikeOne")
+  matchAsLikeTwo Match? @relation("MatchLikeTwo")
+
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  expiresAt DateTime? @db.Timestamptz
+  deletedAt DateTime? @db.Timestamptz
+
+  @@unique([senderUserId, targetIdentityId])
+  // Composite index: list-likes queries filter on senderUserId + deletedAt + status
+  @@index([senderUserId, deletedAt, status])
+  @@index([targetIdentityId])
+  @@index([status])
+  @@index([expiresAt])
+}
+
+model Match {
+  id String @id @default(ulid())
+
+  userOneId String
+  userOne   User   @relation("MatchUserOne", fields: [userOneId], references: [id], onDelete: Cascade)
+
+  userTwoId String
+  userTwo   User   @relation("MatchUserTwo", fields: [userTwoId], references: [id], onDelete: Cascade)
+
+  likeOneId String @unique
+  likeOne   Like   @relation("MatchLikeOne", fields: [likeOneId], references: [id])
+
+  likeTwoId String @unique
+  likeTwo   Like   @relation("MatchLikeTwo", fields: [likeTwoId], references: [id])
+
+  intentOne IntentType
+  intentTwo IntentType
+
+  userOneAcknowledgedAt DateTime? @db.Timestamptz
+  userTwoAcknowledgedAt DateTime? @db.Timestamptz
+
+  status MatchStatus @default(ACTIVE)
+
+  matchedAt DateTime  @default(now()) @db.Timestamptz
+  updatedAt DateTime  @updatedAt @db.Timestamptz
+  deletedAt DateTime? @db.Timestamptz
+
+  @@unique([userOneId, userTwoId])
+  // Composite indexes: match-list queries filter on OR[userOneId|userTwoId] + deletedAt + status
+  @@index([userOneId, deletedAt, status])
+  @@index([userTwoId, deletedAt, status])
+  @@index([status])
+}
+
+model Block {
+  id String @id @default(ulid())
+
+  blockerUserId String
+  blocker       User   @relation("Blocker", fields: [blockerUserId], references: [id], onDelete: Cascade)
+
+  blockedUserId String?
+  blocked       User?   @relation("Blocked", fields: [blockedUserId], references: [id], onDelete: SetNull)
+
+  blockedPhoneHash Bytes? @db.ByteA
+
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  deletedAt DateTime? @db.Timestamptz
+
+  @@unique([blockerUserId, blockedUserId])
+  // Composite index: findAllForUser queries blockerUserId + deletedAt IS NULL, orders by createdAt
+  @@index([blockerUserId, deletedAt, createdAt])
+  @@index([blockerUserId, blockedPhoneHash, deletedAt])
+  @@index([blockedPhoneHash, deletedAt])
+  @@index([blockedUserId, deletedAt])
+}
+
+model Device {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  token      String         @unique
+  platform   DevicePlatform
+  deviceId   String?
+  appVersion String?
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@index([userId])
+}
+
+model UserSession {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Unique JWT ID of the active refresh token
+  jti String @unique
+
+  /// 32-byte raw SHA-256 hash of the issued refresh token string
+  tokenHash Bytes @unique @db.ByteA
+
+  /// Shared family identifier for rotation lineages (triggers reuse detection upon breach)
+  familyId String
+
+  deviceId  String?
+  userAgent String?
+  ipAddress String?
+
+  expiresAt DateTime  @db.Timestamptz
+  revokedAt DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  updatedAt DateTime  @updatedAt @db.Timestamptz
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@index([userId, revokedAt, expiresAt])
+  @@index([userId, familyId, revokedAt])
+}
+
+model CreditLedger {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  transactionType CreditTransactionType
+
+  amount      Int
+  source      CreditSource
+  referenceId String?
+
+  expiresAt DateTime? @db.Timestamptz
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  @@index([userId])
+  @@index([userId, createdAt])
+  @@index([userId, transactionType, expiresAt])
+  @@index([transactionType, expiresAt, userId])
+  @@index([expiresAt])
+}
+
+model NotificationPreference {
+  id String @id @default(ulid())
+
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  pushEnabled     Boolean @default(true)
+  whatsappEnabled Boolean @default(true)
+  smsEnabled      Boolean @default(true)
+  emailEnabled    Boolean @default(true)
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+}
+
+// ──────────────────────────────────────────────
+// Consent Ledger (Audit Trail for Marketing / Privacy Consent)
+// ──────────────────────────────────────────────
+
+enum ConsentChannel {
+  PUSH
+  EMAIL
+  SMS
+  WHATSAPP
+}
+
+enum ConsentSource {
+  SIGNUP
+  USER_TOGGLE
+  UNSUBSCRIBE_LINK
+  ADMIN_OVERRIDE
+}
+
+model ConsentLedger {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  channel        ConsentChannel
+  consentGranted Boolean
+  source         ConsentSource  @default(USER_TOGGLE)
+
+  ipAddress String?
+  userAgent String?
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  @@index([userId, createdAt])
+  @@index([userId, channel, createdAt(sort: Desc)])
+}
+
+// ──────────────────────────────────────────────
+// Legal Documents & Consent Ledger (Contractual Audit Trail)
+// ──────────────────────────────────────────────
+
+enum LegalDocumentType {
+  TERMS_OF_SERVICE
+  PRIVACY_POLICY
+  CANCELLATION_POLICY
+}
+
+enum LegalConsentContext {
+  SIGNUP
+  SIGNIN_REACCEPTANCE
+  IN_APP_REACCEPTANCE
+}
+
+model LegalDocumentVersion {
+  id String @id @default(ulid())
+
+  type        LegalDocumentType
+  version     String            @db.VarChar(32)
+  title       String            @db.VarChar(128)
+  documentUrl String            @db.VarChar(512)
+
+  /// SHA-256 hexadecimal digest of the canonical document content at time of release
+  contentHash String @db.VarChar(64)
+
+  /// Optional storage path (e.g. GCS archive) to the immutable snapshot
+  snapshotStoragePath String? @db.VarChar(512)
+
+  requiresReacceptance Boolean @default(false)
+  changeSummary        String? @db.Text
+
+  publishedAt  DateTime  @default(now()) @db.Timestamptz
+  effectiveAt  DateTime  @db.Timestamptz
+  supersededAt DateTime? @db.Timestamptz
+
+  isActive Boolean @default(true)
+
+  userConsents UserLegalConsent[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@unique([type, version])
+  @@index([type, isActive, effectiveAt])
+}
+
+model UserLegalConsent {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  documentVersionId String
+  documentVersion   LegalDocumentVersion @relation(fields: [documentVersionId], references: [id], onDelete: Restrict)
+
+  documentType LegalDocumentType
+  version      String            @db.VarChar(32)
+
+  context  LegalConsentContext @default(SIGNUP)
+  platform DevicePlatform      @default(WEB)
+
+  ipAddress String? @db.VarChar(45)
+  userAgent String? @db.Text
+
+  acceptedAt DateTime @default(now()) @db.Timestamptz
+
+  @@index([userId, acceptedAt(sort: Desc)])
+  @@index([userId, documentType, acceptedAt(sort: Desc)])
+  @@index([documentVersionId])
+}
+
+// ──────────────────────────────────────────────
+// Transactions (payment gateways)
+//
+// Gateway-agnostic record of every inbound money event
+// (RevenueCat, Razorpay, ...). A Transaction row is the
+// canonical reference for a purchase: its ULID is written
+// to CreditLedger.referenceId, while the gateway's own
+// identifiers stay here.
+// ──────────────────────────────────────────────
+
+enum PaymentGateway {
+  REVENUECAT
+  RAZORPAY
+  CASHFREE
+  EASEBUZZ
+  DECENTRO
+}
+
+enum TransactionChannel {
+  IOS
+  ANDROID
+  WEB
+}
+
+enum TransactionType {
+  PURCHASE
+  REFUND
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum TransactionEnvironment {
+  SANDBOX
+  PRODUCTION
+}
+
+model Transaction {
+  id String @id @default(ulid())
+
+  /// Nullable by design: a purchase whose gateway user ID cannot be resolved to
+  /// a local account is still recorded, so it can be reconciled later rather
+  /// than silently dropped.
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  /// Deterministic HMAC-SHA-256 hash of the purchasing user's phone number.
+  /// Populated at purchase time and preserved when userId becomes null on account deletion.
+  userPhoneHash Bytes? @db.ByteA
+
+  gateway              PaymentGateway
+  /// The gateway's own transaction identifier (RevenueCat `transaction_id`).
+  /// Unique per gateway — this pair is the idempotency guard for redelivered webhooks.
+  gatewayTransactionId String
+  /// The gateway's event identifier (RevenueCat `id`). Diagnostics only; a retry
+  /// reuses it, so it is deliberately not the dedupe key.
+  gatewayEventId       String?
+  /// The user handle exactly as the gateway sent it, before resolution.
+  /// Retained so unresolved rows can be matched up by hand.
+  gatewayUserId        String?
+
+  type        TransactionType        @default(PURCHASE)
+  status      TransactionStatus      @default(COMPLETED)
+  environment TransactionEnvironment
+  /// Originating client channel (IOS, ANDROID, WEB) so revenue reporting can split
+  /// by channel directly without inferring it from the gateway.
+  channel     TransactionChannel?
+
+  /// Store product identifier (e.g. "likes_10"), mapped to a SubscriptionPlan.
+  productId      String
+  /// Credits actually granted, frozen at grant time so a later change to the
+  /// plan mapping never rewrites history.
+  creditsGranted Int?
+
+  /// Plain ISO-4217 code rather than the CurrencyCode enum: stores auto-generate
+  /// prices in ~150 currencies, and a transaction must record whatever the
+  /// gateway reported rather than a curated subset.
+  amount      Decimal? @db.Decimal(12, 2)
+  currency    String?  @db.Char(3)
+  countryCode String?  @db.Char(2)
+
+  /// When the purchase happened at the gateway, not when we recorded it.
+  occurredAt DateTime @db.Timestamptz
+  /// Gateway payload with PII stripped (see TransactionsService.sanitizePayload).
+  rawPayload Json?
+
+  /// Back-reference to the PaymentOrder that triggered this transaction (web only).
+  paymentOrder PaymentOrder?
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@unique([gateway, gatewayTransactionId])
+  @@index([userId])
+  @@index([userPhoneHash])
+  @@index([gateway, gatewayEventId])
+  @@index([status])
+  @@index([occurredAt])
+  @@index([channel])
+  @@index([channel, occurredAt])
+}
+
+// ──────────────────────────────────────────────
+// Web Payment Orders
+//
+// Tracks the lifecycle of a payment order from creation
+// (before the user opens checkout) through fulfillment.
+// Separate from Transaction so the order state machine
+// is explicit and idempotent regardless of webhook delivery.
+// ──────────────────────────────────────────────
+
+enum PaymentOrderStatus {
+  /// Order created at gateway, awaiting payment
+  PENDING
+  /// Payment captured — confirmed by webhook or verify
+  PAID
+  /// Payment failed or declined
+  FAILED
+  /// Reconciliation timeout — no payment after 30 min
+  EXPIRED
+  /// Post-capture refund
+  REFUNDED
+}
+
+/// Provider-agnostic payment order created by the backend before the user
+/// opens the checkout. Ties together the gateway-side order with the plan
+/// being purchased and the credits granted on success.
+model PaymentOrder {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  planId String
+  plan   SubscriptionPlan @relation(fields: [planId], references: [id])
+
+  /// Amount in smallest currency unit (paise for INR)
+  amount         Int
+  /// Original base amount before discount (e.g. 39900 paise)
+  originalAmount Int?
+  /// Discount amount applied (e.g. 10000 paise)
+  discountAmount Int?               @default(0)
+  currency       String             @db.Char(3)
+  countryCode    String             @db.Char(2)
+  gateway        PaymentGateway
+  status         PaymentOrderStatus @default(PENDING)
+
+  /// Razorpay order_Nx..., Cashfree cf_order_...
+  gatewayOrderId String
+
+  /// The Transaction row created on successful payment (set after fulfillment).
+  /// Unique ensures at most one Transaction per PaymentOrder — no double-grant.
+  transactionId String?      @unique
+  transaction   Transaction? @relation(fields: [transactionId], references: [id])
+
+  /// When the gateway-side order was created (echoed back from the gateway response)
+  gatewayCreatedAt DateTime? @db.Timestamptz
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@unique([gateway, gatewayOrderId])
+  @@index([userId])
+  @@index([status])
+  @@index([status, createdAt])
+}
+
+/// Editable routing table that maps (country, gateway) → priority.
+/// Changing this row swaps or disables gateways without a code deploy.
+model PaymentGatewayRoute {
+  id String @id @default(ulid())
+
+  countryCode String         @db.Char(2)
+  gateway     PaymentGateway
+  /// Lower number = higher preference (1 is tried first)
+  priority    Int            @default(1)
+  enabled     Boolean        @default(true)
+
+  /// Optional amount range guard in smallest currency unit (e.g. paise).
+  /// Null means no limit.
+  minAmount Int?
+  maxAmount Int?
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@unique([countryCode, gateway])
+  @@index([countryCode, enabled, priority])
+}
+
+// ──────────────────────────────────────────────
+// Subscription Management
+// ──────────────────────────────────────────────
+
+enum SubscriptionPlanStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  EXPIRED
+  CANCELLED
+  GRACE_PERIOD
+  REVOKED
+  PAUSED
+}
+
+enum StorePlatform {
+  APPLE
+  GOOGLE
+}
+
+enum CurrencyCode {
+  INR
+  USD
+  SGD
+  AED
+  GBP
+  EUR
+  AUD
+}
+
+enum SubscriptionEventType {
+  INITIAL_PURCHASE
+  RENEWAL
+  CANCELLATION
+  GRACE_PERIOD_ENTERED
+  BILLING_RECOVERY
+  REVOCATION
+  REFUND
+  PRICE_CHANGE_CONFIRMED
+  EXPIRY
+}
+
+enum SubscriptionPriceChangeType {
+  INITIAL_PRICE
+  BASE_PRICE_INCREASE
+  BASE_PRICE_DECREASE
+  PROMO_SCHEDULED
+  PROMO_ENDED
+  PROMO_UPDATED
+  PRICE_UPDATED
+  PRICE_DELETED
+}
+
+model SubscriptionPlan {
+  id String @id @default(ulid())
+
+  name        String
+  description String?
+  slug        String  @unique
+
+  appleProductId  String? @unique
+  googleProductId String? @unique
+
+  creditsGranted    Int
+  validityDays      Int
+  trialDurationDays Int @default(0)
+
+  sortOrder Int                    @default(0)
+  status    SubscriptionPlanStatus @default(ACTIVE)
+
+  prices        SubscriptionPlanPrice[]
+  priceHistory  SubscriptionPlanPriceHistory[]
+  subscriptions UserSubscription[]
+  paymentOrders PaymentOrder[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@index([status])
+}
+
+model SubscriptionPlanPrice {
+  id String @id @default(ulid())
+
+  planId String
+  plan   SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  currencyCode CurrencyCode
+  countryCode  String       @db.Char(2)
+
+  /// The regular base / anchor price (e.g. 399.00 for INR, 4.99 for USD).
+  /// Shown crossed-out on the UI when a promotional discount is active.
+  originalPrice Decimal @db.Decimal(10, 2)
+
+  /// Optional promotional price (e.g. 299.00 for INR, 2.99 for USD).
+  discountedPrice Decimal? @db.Decimal(10, 2)
+
+  /// UTC timestamps defining the active promotion window.
+  discountStartsAt DateTime? @db.Timestamptz
+  discountEndsAt   DateTime? @db.Timestamptz
+
+  history SubscriptionPlanPriceHistory[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@unique([planId, currencyCode, countryCode])
+  @@index([countryCode])
+  @@index([discountStartsAt, discountEndsAt])
+}
+
+/// Immutable audit record tracking every price creation, modification, promotion, and base price hike.
+model SubscriptionPlanPriceHistory {
+  id String @id @default(ulid())
+
+  priceId String?
+  price   SubscriptionPlanPrice? @relation(fields: [priceId], references: [id], onDelete: SetNull)
+
+  planId String
+  plan   SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  countryCode  String       @db.Char(2)
+  currencyCode CurrencyCode
+
+  originalPrice    Decimal   @db.Decimal(10, 2)
+  discountedPrice  Decimal?  @db.Decimal(10, 2)
+  discountStartsAt DateTime? @db.Timestamptz
+  discountEndsAt   DateTime? @db.Timestamptz
+
+  /// Start of the interval where this configuration was the active reality
+  effectiveFrom DateTime  @db.Timestamptz
+  /// End of the interval (null means currently active)
+  effectiveTo   DateTime? @db.Timestamptz
+
+  /// Audit metadata: INITIAL_PRICE, BASE_PRICE_INCREASE, BASE_PRICE_DECREASE, PROMO_SCHEDULED, PROMO_ENDED, PROMO_UPDATED, PRICE_DELETED
+  changeType      SubscriptionPriceChangeType
+  changedByUserId String
+  changeReason    String?
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  @@index([planId, countryCode, effectiveFrom, effectiveTo])
+  @@index([planId, effectiveFrom, effectiveTo])
+  @@index([priceId, effectiveFrom])
+}
+
+model UserSubscription {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  planId String
+  plan   SubscriptionPlan @relation(fields: [planId], references: [id])
+
+  status        SubscriptionStatus @default(ACTIVE)
+  storePlatform StorePlatform
+
+  storeTransactionId String?
+  storeProductId     String?
+
+  currentPeriodStart DateTime  @db.Timestamptz
+  currentPeriodEnd   DateTime  @db.Timestamptz
+  trialEnd           DateTime? @db.Timestamptz
+
+  autoRenewing Boolean   @default(false)
+  cancelledAt  DateTime? @db.Timestamptz
+  expiresAt    DateTime  @db.Timestamptz
+
+  currencyCode CurrencyCode?
+  pricePaid    Decimal?      @db.Decimal(10, 2)
+  countryCode  String?       @db.Char(2)
+
+  events SubscriptionEvent[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@unique([storePlatform, storeTransactionId])
+  @@index([userId])
+  @@index([status])
+  @@index([storeTransactionId])
+  @@index([expiresAt])
+}
+
+model SubscriptionEvent {
+  id String @id @default(ulid())
+
+  subscriptionId String
+  subscription   UserSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  eventType     SubscriptionEventType
+  storePlatform StorePlatform
+
+  storeEventId String?
+  rawPayload   Json?
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  @@unique([storePlatform, storeEventId])
+  @@index([subscriptionId])
+  @@index([eventType])
+  @@index([storeEventId])
+}
+
+// ──────────────────────────────────────────────────────────────────
+// Chat (Supabase Realtime)
+//
+// Prisma owns all DDL for these tables. Supabase-specific concerns
+// (supabase_realtime publication membership and client RLS policies)
+// are applied separately via supabase/migrations/ and must never
+// appear here.
+//
+// Deployment order: prisma migrate deploy → supabase db push
+// ──────────────────────────────────────────────────────────────────
+
+model ChatRoom {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  /// Canonical ordering: userOneId < userTwoId (sorted deterministically at write time).
+  userOneId String
+  userTwoId String
+
+  /// Base64-encoded AES-256 room data key, wrapped by GCP Secret Manager chat master key
+  wrappedRoomKey String @db.Text
+  /// Identifies which master key wrapped this DEK (e.g. "chat-v1")
+  roomKeyId      String @db.VarChar(64)
+
+  messages Message[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz
+
+  @@unique([userOneId, userTwoId])
+  @@index([userOneId])
+  @@index([userTwoId])
+}
+
+model Message {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  roomId String   @db.Uuid
+  room   ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  /// Stores the sender's ULID from the primary database as plain text.
+  /// No FK — cross-database reference enforced at the application layer.
+  senderId String
+  content  String
+
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  readAt    DateTime? @db.Timestamptz
+
+  @@index([roomId])
+  @@index([roomId, createdAt(sort: Desc)])
+}
+
+// ──────────────────────────────────────────────
+// In-App Notifications
+// ──────────────────────────────────────────────
+
+model Notification {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Actionable event identifier (e.g. WELCOME, NEW_MATCH, LIKE_SENT, CREDIT_UPDATE).
+  /// Stored as a string to allow adding new notification types without running database DDL migrations.
+  type String @db.VarChar(64)
+
+  /// High-level grouping for preferences and inbox tabs (e.g. SOCIAL, SECURITY, BILLING, REMINDER, MARKETING, SYSTEM, SUPPORT).
+  /// Stored as a string to allow adding new categories without running database DDL migrations.
+  category String @db.VarChar(32)
+
+  /// Delivery urgency (e.g. LOW, NORMAL, HIGH, CRITICAL).
+  /// Stored as a string to allow adding new priority levels without running database DDL migrations.
+  priority String @default("NORMAL") @db.VarChar(16)
+
+  title String
+  body  String
+
+  action String?
+  link   String?
+  data   Json?   @db.JsonB
+
+  isRead      Boolean   @default(false)
+  readAt      DateTime? @db.Timestamptz
+  isDismissed Boolean   @default(false)
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, isRead])
+  @@index([userId, category])
+}
+
+// ──────────────────────────────────────────────
+// DSAR Data Portability Exports (GDPR Art. 15/20 & CCPA § 1798.110)
+// ──────────────────────────────────────────────
+
+enum DsarExportStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model DsarExport {
+  id String @id @default(ulid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  status DsarExportStatus @default(PENDING)
+
+  storagePath    String?
+  fileSizeBytes  BigInt?
+  checksumSha256 String?
+
+  errorMessage String?
+
+  requestedAt DateTime  @default(now()) @db.Timestamptz
+  completedAt DateTime? @db.Timestamptz
+  expiresAt   DateTime? @db.Timestamptz
+
+  @@index([userId, requestedAt(sort: Desc)])
+  @@index([status])
+}
+
+// ──────────────────────────────────────────────
+// WhatsApp Delivery Tracking & Exponential Backoff Retries
+// ──────────────────────────────────────────────
+
+enum WhatsAppDeliveryStatus {
+  AWAITING_STATUS
+  PENDING_RETRY
+  PROCESSING
+  EXHAUSTED
+}
+
+model WhatsAppDeliveryTracker {
+  id String @id @default(ulid())
+
+  /// Nullable: LIKE_RECEIVED can target an unregistered phone number with no User row.
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Envelope-encrypted E.164 digits-only phone number via IdentityCryptoService.encryptText (`enc:v1:...`).
+  recipientPhoneEncrypted String @db.Text
+  /// Deterministic HMAC-SHA256 hash of normalized phone for deduplication and unregistered-user checks.
+  recipientPhoneHash      Bytes  @db.ByteA
+
+  notificationType String  @db.VarChar(64)
+  template         String  @db.VarChar(128)
+  language         String  @default("en") @db.VarChar(16)
+  /// Envelope-encrypted JSON string of WhatsAppSendPayload.params (`enc:v1:...`).
+  paramsEncrypted  String? @db.Text
+
+  dedupKey      String? @db.VarChar(255)
+  referenceType String? @db.VarChar(32)
+  referenceId   String? @db.VarChar(64)
+
+  status             WhatsAppDeliveryStatus @default(AWAITING_STATUS)
+  providerMessageId  String?                @db.VarChar(255)
+  lastSentAt         DateTime?              @db.Timestamptz
+  statusCheckCount   Int                    @default(0)
+  retryCount         Int                    @default(0)
+  transientRetryUsed Boolean                @default(false)
+  nextActionAt       DateTime               @db.Timestamptz
+  lockedAt           DateTime?              @db.Timestamptz
+
+  lastErrorCode    String? @db.VarChar(64)
+  lastErrorMessage String? @db.VarChar(512)
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@index([status, nextActionAt])
+  @@index([status, lockedAt])
+  @@index([recipientPhoneHash, notificationType, status])
+  @@index([recipientPhoneHash, createdAt])
+  @@index([userId])
 }

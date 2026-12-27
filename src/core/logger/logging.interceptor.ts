@@ -4,77 +4,90 @@ import {
   Injectable,
   NestInterceptor,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { randomUUID } from 'crypto';
-import { Observable, tap } from 'rxjs';
+import { ClsService } from 'nestjs-cls';
+import { Observable } from 'rxjs';
+import { tap } from 'rxjs/operators';
+
+import { scrubPii } from '@common/utils/error.utils';
+import { UserAgentUtils } from '@common/utils/user-agent.utils';
+
 import { LoggerService } from './logger.service';
 
+/**
+ * Intercepts incoming HTTP requests to log their entry and successful completion at DEBUG level.
+ *
+ * Emits two structured logs at DEBUG level for local and non-production diagnostics:
+ * - `Incoming request` — on every incoming request (method, route, user agent, IP).
+ * - `Request completed` — on successful response (status code and duration).
+ *
+ * In production (`LOG_LEVEL=info`), routine requests produce zero log volume, allowing
+ * Cloud Run's native access logs to serve as the sole HTTP request log without duplicate
+ * ingestion costs.
+ *
+ * Error paths are intentionally NOT handled here — they flow directly to the
+ * `GlobalExceptionFilter` (and `PrismaExceptionFilter`), which serves as the single source
+ * of truth for HTTP error outcomes and prevents duplicate error log entries.
+ *
+ * Correlation context (`requestId`, `logging.googleapis.com/trace`) is
+ * injected automatically from CLS — call-sites never pass them manually.
+ */
 @Injectable()
 export class LoggingInterceptor implements NestInterceptor {
-  private readonly isProduction: boolean;
-  private readonly shouldLogResponse: boolean;
-
   constructor(
     private readonly loggerService: LoggerService,
-    private readonly configService: ConfigService,
-  ) {
-    this.isProduction = this.configService.get('NODE_ENV') === 'production';
-    this.shouldLogResponse =
-      this.configService.get('SHOULD_LOG_RESPONSE') === 'true';
-  }
+    private readonly cls: ClsService,
+  ) {}
 
-  intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
-    const req = context.switchToHttp().getRequest();
-    const res = context.switchToHttp().getResponse();
+  /**
+   * Wraps the route handler to capture request timing and success outcome.
+   *
+   * Logs incoming request details immediately at DEBUG. On successful completion,
+   * logs status code and duration at DEBUG. Any exception is left to
+   * `GlobalExceptionFilter` to prevent duplicate error log entries.
+   */
+  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+    const req = context.switchToHttp().getRequest<{
+      method: string;
+      url: string;
+      headers: Record<string, string | undefined>;
+      ip: string;
+    }>();
+    const res = context.switchToHttp().getResponse<{ statusCode: number }>();
 
     const { method, url, headers, ip } = req;
     const controller = context.getClass().name;
     const handler = context.getHandler().name;
     const contextName = `${controller}.${handler}`;
 
-    const requestId = headers['x-request-id'] || randomUUID();
+    const requestId = this.cls?.isActive()
+      ? this.cls.get<string>('requestId')
+      : undefined;
     const start = Date.now();
 
-    // Create a child logger for this interceptor context
     const logger = this.loggerService.forContext(contextName);
 
-    logger.debug(`Incoming request: ${method} ${url}`, {
+    const scrubbedUrl = scrubPii(url);
+
+    logger.debug('Incoming request', {
       requestId,
       httpRequest: {
         method,
-        url,
-        userAgent: headers['user-agent'],
+        url: scrubbedUrl,
+        userAgent: UserAgentUtils.resolveCanonicalUserAgent(headers),
         remoteIp: ip,
       },
     });
 
     return next.handle().pipe(
-      tap({
-        next: (responseBody) => {
-          const delay = Date.now() - start;
-          const baseMeta = {
-            requestId,
-            statusCode: res.statusCode,
-            latencyMs: delay,
-          };
+      tap(() => {
+        const durationMs = Date.now() - start;
 
-          const shouldIncludeResponseBody =
-            !this.isProduction && this.shouldLogResponse;
-          const logMeta = shouldIncludeResponseBody
-            ? { ...baseMeta, responseBody }
-            : baseMeta;
-
-          logger.debug(`Completed request: ${method} ${url}`, logMeta);
-        },
-        // error: (err) => {
-        //   const delay = Date.now() - start;
-        //   logger.error(`Failed request: ${method} ${url}`, {
-        //     requestId,
-        //     statusCode: res.statusCode,
-        //     latencyMs: delay,
-        //     error: { message: err.message, stack: err.stack },
-        //   });
-        // },
+        logger.debug('Request completed', {
+          requestId,
+          statusCode: res.statusCode,
+          durationMs,
+          httpRequest: { method, url: scrubbedUrl },
+        });
       }),
     );
   }

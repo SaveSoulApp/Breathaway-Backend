@@ -1,0 +1,91 @@
+name: Cleanup Old Cloud Run Revisions
+
+on:
+  schedule:
+    # Run at 02:00 AM UTC every Sunday
+    - cron: '0 2 * * 0'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment to clean up'
+        type: choice
+        options:
+          - all
+          - Development
+          - Production
+        default: all
+      dry_run:
+        description: 'Preview deletions without deleting revisions or images'
+        type: boolean
+        default: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Build target environment matrix
+        id: set-matrix
+        env:
+          TARGET_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'all' }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          target = os.environ["TARGET_ENV"]
+          environments = [
+              {"environment": "Development", "project_id": "breathaway-development"},
+              {"environment": "Production", "project_id": "breathaway"},
+          ]
+          selected = (
+              environments
+              if target == "all"
+              else [entry for entry in environments if entry["environment"] == target]
+          )
+          print("matrix=" + json.dumps({"include": selected}))
+          EOF
+
+  cleanup:
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment: ${{ matrix.environment }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7b53cdc2a387814ed14eec026287aac689ae8c9b # v2.1.9
+        with:
+          workload_identity_provider: '${{ secrets.WIF_PROVIDER }}'
+          service_account: '${{ secrets.WIF_SERVICE_ACCOUNT }}'
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
+
+      - name: Run Cleanup Script
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+        run: |
+          ARGS=(
+            --project="${{ matrix.project_id }}"
+            --region="asia-south1"
+            --repository="breathaway-backend"
+            --image-name="backend-service"
+            --services="backend-service,maintenance-service"
+          )
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            ARGS+=(--dry-run)
+          fi
+          python3 ./scripts/maintenance/cleanup-cloud-run.py "${ARGS[@]}"

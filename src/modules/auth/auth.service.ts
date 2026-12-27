@@ -1,323 +1,1257 @@
+import { Injectable, Optional } from '@nestjs/common';
 import {
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { JwtService } from '@nestjs/jwt';
-import { User } from '@prisma/client';
-import { nanoid } from 'nanoid';
-import { BaseService } from 'src/base/services/base.service';
-import { LoggerService } from 'src/core/logger/logger.service';
-import { PrismaService } from 'src/core/prisma/prisma.service';
-import { FirebaseService } from 'src/modules/firebase/firebase.service';
-import { AuthVerificationService } from './auth-verification.service';
-import {
-  AddSecondaryAuthDto,
-  AuthSigninDto,
-  AuthSignupDto,
-  DevLoginDto,
-} from './dto';
-import { AuthMethod, AuthMethodInfo } from './utils/auth-method.utils';
+  AuthCredentialType,
+  IdentityType,
+  LikeStatus,
+  Prisma,
+  User,
+} from '@prisma/client';
 
+import { DateUtil } from '@common/utils/date.utils';
+import { serializeError } from '@common/utils/error.utils';
+import { extractCountryCodeFromPhone } from '@common/utils/phone.utils';
+import { BaseService } from '@core/base';
+import { CryptoUtils } from '@core/crypto/crypto.utils';
+import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
+import { LOG_EVENT, LoggerService } from '@core/logger';
+import { PrismaService } from '@infrastructure/database/prisma.service';
+import { AuditActionType } from '@modules/audit/dto';
+import { FirebaseService } from '@modules/firebase/firebase.service';
+import {
+  IDENTITY_ADDED_EVENT,
+  IdentityAddedEvent,
+} from '@modules/identities/events';
+import { USER_DELETED_EVENT, UserDeletedEvent } from '@modules/profiles/events';
+import { PubSubEvent, PubSubTopic } from '@modules/pubsub/enums';
+import { PubSubPublisherService } from '@modules/pubsub/pubsub-publisher.service';
+import { DomainException } from '@shared/domain/exceptions/domain.exception';
+
+import {
+  AccountAlreadyExistsException,
+  AccountNotFoundException,
+  AuthTypeMismatchException,
+  CredentialAlreadyLinkedException,
+  RegistrationPendingException,
+  SocialAccountAlreadyLinkedException,
+  UnsupportedAuthMethodException,
+  UnverifiedAccountException,
+  UserNotFoundException,
+} from './application/exceptions';
+import {
+  AddSecondaryAuthRequestDto,
+  AuthSigninRequestDto,
+  AuthSignupRequestDto,
+  DeleteAccountRequestDto,
+  DevLoginRequestDto,
+  RefreshTokenRequestDto,
+} from './dto';
+import { USER_WELCOME_EVENT, UserWelcomeEvent } from './events';
+import { AuthCredentialService } from './services/auth-credential.service';
+import { AuthTokenService } from './services/auth-token.service';
+import { JwtAuthCacheService } from './services/jwt-auth-cache.service';
+import {
+  AuthMethod,
+  isEmailAuthMethod,
+  isPhoneAuthMethod,
+  sanitizeEmail,
+} from './utils/auth-method.utils';
+
+/**
+ * Orchestrates the full authentication lifecycle — sign-up, sign-in, social auth,
+ * and secondary credential linking — by coordinating Firebase token validation,
+ * identity hashing via IdentityCryptoService, and JWT issuance via AuthTokenService.
+ *
+ * All credential values (phone numbers, emails) are normalized and hashed before
+ * any persistence or lookup to ensure consistent canonical representations across
+ * the Auth and Likes flows.
+ */
 @Injectable()
 export class AuthService extends BaseService {
   constructor(
-    loggerService: LoggerService,
-    private readonly configService: ConfigService,
-    private readonly prismaService: PrismaService,
+    logger: LoggerService,
+    private readonly prisma: PrismaService,
     private readonly firebaseAdmin: FirebaseService,
-    private readonly jwtService: JwtService,
-    private readonly authVerificationService: AuthVerificationService,
+    private readonly encryptionService: IdentityCryptoService,
+    private readonly authCredentialService: AuthCredentialService,
+    private readonly authTokenService: AuthTokenService,
+    private readonly pubSubPublisher: PubSubPublisherService,
+    @Optional()
+    private readonly jwtAuthCacheService?: JwtAuthCacheService,
   ) {
-    super(loggerService);
+    super(logger);
   }
 
-  async signup(dto: AuthSignupDto) {
-    const { authMethod, firebaseUser } = await this.fetchUserDetails(dto);
-    this.logger.log('Auth method:', authMethod);
+  /**
+   * Registers a new user account pending OTP verification.
+   *
+   * Validates the Firebase token, hashes the identifier for deduplication, and rejects
+   * if a verified or pending-verification account already exists. Emits a USER_REGISTERED
+   * audit event on success. The created account is unverified until OTP confirmation.
+   *
+   * @param dto - Firebase UID and ID token representing the sign-up credential.
+   * @returns An object containing the new user's ID and a `pending_verification` status.
+   * @throws {ConflictException} When a verified account already exists for this credential.
+   * @throws {ConflictException} When the credential represents an unsupported auth method
+   *   (only PHONE and EMAIL are accepted).
+   * @throws {ConflictException} When registration is pending verification for the same credential.
+   */
+  async signup(dto: AuthSignupRequestDto, metadata?: Record<string, unknown>) {
+    const ctx: Record<string, unknown> = { uid: dto.uid };
+    this.logger.log('Signup started', { ...ctx, step: 'init' });
 
-    const userData = this.buildUserDataFromAuthMethod(authMethod);
-    const user = await this.prismaService.user.create({ data: userData });
-
-    return this.generateAuthResponse(user);
-  }
-
-  async signin(dto: AuthSigninDto) {
-    const { authMethod } = await this.firebaseAdmin.validateFirebaseToken(
+    const { authMethod } = await this.validateFirebaseToken(
       dto.uid,
       dto.uidToken,
     );
+    this.ensurePhoneOrEmail(authMethod.method);
 
-    this.logger.log('Auth method on signin:', authMethod);
+    const value = authMethod.identifier; // raw phone or email
+    const identityType = isPhoneAuthMethod(authMethod.method)
+      ? IdentityType.PHONE
+      : IdentityType.EMAIL;
 
-    const user = await this.findUserByAuthMethod(dto.uid, authMethod);
+    Object.assign(ctx, { method: authMethod.method, identityType });
+    this.logger.debug('Firebase token validated', {
+      ...ctx,
+      step: 'firebase_validation',
+    });
 
-    if (!user) {
-      throw this.buildUserNotFoundException(authMethod, dto.uid);
-    }
-
-    await this.updateUserVerificationStatus(user, authMethod);
-
-    return this.generateAuthResponse(user);
-  }
-
-  async signInOrSignUp(dto: AuthSigninDto) {
-    const { authMethod } = await this.firebaseAdmin.validateFirebaseToken(
-      dto.uid,
-      dto.uidToken,
+    // Normalize before hashing so Auth and Likes flows produce the same hash
+    const { publicValueHash } = await this.encryptionService.processPublicValue(
+      value,
+      identityType,
     );
+    this.logger.debug('Credential hashed', { ...ctx, step: 'hash_credential' });
 
-    this.logger.log('Auth method on signin:', authMethod);
+    // Check global uniqueness via AuthCredential — query active records only.
+    // valueHash is part of @@unique([valueHash, deletedAt]), so we use findFirst
+    // with deletedAt: null to find the live (non-soft-deleted) credential.
+    const existingCred = await this.prisma.authCredential.findFirst({
+      where: { valueHash: publicValueHash, deletedAt: null },
+      select: {
+        userId: true,
+        identityId: true,
+      },
+    });
 
-    let user = await this.findUserByAuthMethod(dto.uid, authMethod);
-
-    if (!user) {
-      const userData = this.buildUserDataFromAuthMethod(authMethod);
-      user = await this.prismaService.user.create({ data: userData });
-    } else {
-      await this.updateUserVerificationStatus(user, authMethod);
-    }
-
-    return this.generateAuthResponse(user);
-  }
-
-  async addSecondaryAuth(
-    currentUser: number,
-    dto: AddSecondaryAuthDto,
-    authType: 'phone' | 'email',
-  ) {
-    const { authMethod } = await this.firebaseAdmin.validateFirebaseToken(
-      dto.uid,
-      dto.uidToken,
-    );
-
-    this.authVerificationService.validateAuthMethodType(authMethod, authType);
-
-    const user = await this.getUserById(currentUser);
-
-    this.authVerificationService.validateUserHasNoExistingAuthMethod(
-      user,
-      authType,
-    );
-
-    await this.authVerificationService.validateAuthIdentifierNotUsedByOthers(
-      authMethod.identifier,
-      authType,
-      user.user_id,
-    );
-
-    const updatedUser = await this.updateUserWithAuthMethod(
-      user.user_id,
-      authMethod,
-      authType,
-    );
-
-    return this.generateAuthResponse(updatedUser);
-  }
-
-  async devLogin(dto: DevLoginDto) {
-    const isEmail = dto.identifier.includes('@');
-    let user: User | null = null;
-
-    if (isEmail) {
-      user = await this.prismaService.user.findUnique({
-        where: { email: dto.identifier },
+    if (existingCred) {
+      // Check the linked Identity for verification status
+      const existingIdentity = await this.prisma.identity.findUnique({
+        where: { id: existingCred.identityId },
+        select: { isVerified: true },
       });
-    } else {
-      user = await this.prismaService.user.findUnique({
-        where: { phone: dto.identifier },
-      });
-    }
-
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
-
-    return this.generateAuthResponse(user);
-  }
-
-  private async findUserByAuthMethod(
-    uid: string,
-    authMethod: AuthMethodInfo,
-  ): Promise<User | null> {
-    const whereClause = this.buildUserWhereClause(uid, authMethod);
-    return this.prismaService.user.findFirst({ where: whereClause });
-  }
-
-  private buildUserWhereClause(uid: string, authMethod: AuthMethodInfo): any {
-    if (authMethod.method === AuthMethod.GOOGLE) {
-      return { email: authMethod.identifier };
-    } else if (authMethod.method === AuthMethod.PHONE) {
-      return { phone: authMethod.identifier };
-    }
-    return { uid };
-  }
-
-  private buildUserDataFromAuthMethod(authMethod: AuthMethodInfo): any {
-    const userData: any = {};
-
-    if (authMethod.method === AuthMethod.GOOGLE) {
-      userData.email = authMethod.identifier;
-      userData.email_verified = authMethod.isVerified;
-      userData.phone = null;
-      userData.phone_verified = false;
-    } else if (authMethod.method === AuthMethod.PHONE) {
-      userData.phone = authMethod.identifier;
-      userData.phone_verified = authMethod.isVerified;
-      userData.email = null;
-      userData.email_verified = false;
-    } else {
-      // For other methods, prefer email if available
-      if (authMethod.identifier.includes('@')) {
-        userData.email = authMethod.identifier;
-        userData.email_verified = authMethod.isVerified;
-        userData.phone = null;
-        userData.phone_verified = false;
-      } else {
-        // Fallback to phone if it looks like a phone number
-        userData.phone = authMethod.identifier;
-        userData.phone_verified = authMethod.isVerified;
-        userData.email = null;
-        userData.email_verified = false;
+      if (existingIdentity?.isVerified) {
+        this.logger.warn('Signup failed: account already exists', {
+          ...ctx,
+          step: 'duplicate_check',
+        });
+        throw new AccountAlreadyExistsException();
       }
-    }
-
-    return userData;
-  }
-
-  private async updateUserVerificationStatus(
-    user: User,
-    authMethod: AuthMethodInfo,
-  ): Promise<void> {
-    if (
-      authMethod.method === AuthMethod.GOOGLE &&
-      user.email &&
-      !user.email_verified
-    ) {
-      await this.prismaService.user.update({
-        where: { user_id: user.user_id },
-        data: { email_verified: authMethod.isVerified },
+      // Unverified – resend OTP (handled by the controller / frontend)
+      this.logger.warn('Signup failed: account pending verification', {
+        ...ctx,
+        step: 'duplicate_check',
       });
-    } else if (
-      authMethod.method === AuthMethod.PHONE &&
-      user.phone &&
-      !user.phone_verified
-    ) {
-      await this.prismaService.user.update({
-        where: { user_id: user.user_id },
-        data: { phone_verified: authMethod.isVerified },
-      });
+      throw new RegistrationPendingException();
     }
-  }
-
-  private buildUserNotFoundException(
-    authMethod: AuthMethodInfo,
-    uid: string,
-  ): NotFoundException {
-    if (authMethod.method === AuthMethod.GOOGLE) {
-      return new NotFoundException(
-        `User with email ${authMethod.identifier} not found. Please sign up first.`,
-      );
-    } else if (authMethod.method === AuthMethod.PHONE) {
-      return new NotFoundException(
-        `User with phone ${authMethod.identifier} not found. Please sign up first.`,
-      );
-    } else {
-      return new NotFoundException(
-        `User with UID ${uid} not found. Please sign up first.`,
-      );
-    }
-  }
-
-  private async getUserById(currentUser: number): Promise<User> {
-    const user = await this.prismaService.user.findUnique({
-      where: { user_id: currentUser },
+    this.logger.debug('Duplicate check passed', {
+      ...ctx,
+      step: 'duplicate_check',
     });
 
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
-
-    return user;
-  }
-
-  private async updateUserWithAuthMethod(
-    userId: number,
-    authMethod: AuthMethodInfo,
-    authType: 'phone' | 'email',
-  ): Promise<User> {
-    const updateData: any = {};
-
-    if (authType === 'phone') {
-      updateData.phone = authMethod.identifier;
-      updateData.phone_verified = authMethod.isVerified;
-    } else {
-      updateData.email = authMethod.identifier;
-      updateData.email_verified = authMethod.isVerified;
-    }
-
-    return this.prismaService.user.update({
-      where: { user_id: userId },
-      data: updateData,
+    const { user } = await this.authCredentialService.createUserWithCredential(
+      value,
+      authMethod.method,
+      authMethod.isVerified,
+      isPhoneAuthMethod(authMethod.method)
+        ? extractCountryCodeFromPhone(value)
+        : null,
+      {
+        acceptedTermsAndPolicies: dto.acceptedTermsAndPolicies,
+        acceptedLegalDocs: dto.acceptedLegalDocs,
+      },
+    );
+    this.logger.debug('User provisioned', {
+      ...ctx,
+      step: 'create_user',
+      userId: user.id,
+      isVerified: authMethod.isVerified,
     });
-  }
 
-  private generateAuthResponse(user: User) {
+    // Record registration audit trail (verification OTP/challenge is handled externally via Firebase when pending)
+    this.emitAuditLog({
+      actionType: AuditActionType.USER_REGISTERED,
+      userId: user.id,
+      ...(typeof metadata?.ipAddress === 'string' && {
+        ipAddress: metadata.ipAddress,
+      }),
+      metadata: { method: authMethod.method, ...(metadata && metadata) },
+    });
+
+    this.logger.event(LOG_EVENT.USER_REGISTERED, {
+      ...ctx,
+      userId: user.id,
+    });
+
+    if (authMethod.isVerified) {
+      this.eventEmitter.emit(USER_WELCOME_EVENT, new UserWelcomeEvent(user.id));
+    }
+
     return {
-      access_token: this.jwtService.sign(this.generateJwtPayload(user)),
-      ...user,
+      userId: user.id,
+      status: authMethod.isVerified ? 'verified' : 'pending_verification',
     };
   }
 
-  async signout() {
-    //To be Implemented
-    return { message: 'Hello World' };
+  /**
+   * Authenticates an existing user and issues JWT access and refresh tokens.
+   *
+   * Looks up the credential by hashed identifier. If the stored identity is unverified
+   * and the Firebase token is verified, auto-verifies the identity and publishes
+   * `IDENTITY_CLAIMED` to Pub/Sub; otherwise rejects with `UnverifiedAccountException`.
+   *
+   * @param dto - Firebase UID and ID token representing the sign-in credential.
+   * @returns The user's ID, signed JWT access token, refresh token, and refresh expiration.
+   * @throws {AccountNotFoundException} When no account is registered for the provided credential.
+   * @throws {UnverifiedAccountException} When neither the stored identity nor the Firebase token is verified.
+   * @throws {UnsupportedAuthMethodException} When the credential represents an unsupported auth method.
+   */
+  async signin(dto: AuthSigninRequestDto, metadata?: Record<string, unknown>) {
+    const ctx: Record<string, unknown> = { uid: dto.uid };
+    this.logger.log('Signin started', { ...ctx, step: 'init' });
+
+    const { authMethod } = await this.validateFirebaseToken(
+      dto.uid,
+      dto.uidToken,
+    );
+    this.ensurePhoneOrEmail(authMethod.method);
+
+    const value = authMethod.identifier;
+    const identityType = isPhoneAuthMethod(authMethod.method)
+      ? IdentityType.PHONE
+      : IdentityType.EMAIL;
+    const { publicValueHash: valueHash } =
+      await this.encryptionService.processPublicValue(value, identityType);
+
+    Object.assign(ctx, { method: authMethod.method, identityType });
+    this.logger.debug('Firebase token validated and credential hashed', {
+      ...ctx,
+      step: 'firebase_validation',
+    });
+
+    const credential = await this.prisma.authCredential.findFirst({
+      where: { valueHash, deletedAt: null },
+      select: {
+        userId: true,
+        identityId: true,
+      },
+    });
+
+    if (!credential) {
+      this.logger.warn('Signin failed: account not found', {
+        ...ctx,
+        step: 'credential_lookup',
+      });
+      throw new AccountNotFoundException();
+    }
+
+    const credIdentity = await this.prisma.identity.findUnique({
+      where: { id: credential.identityId },
+      select: { isVerified: true },
+    });
+
+    if (!credIdentity?.isVerified) {
+      if (authMethod.isVerified) {
+        // Auto-reconcile verification status when authenticated via a verified provider token
+        await this.prisma.identity.update({
+          where: { id: credential.identityId },
+          data: {
+            isVerified: true,
+            verifiedAt: DateUtil.now(),
+          },
+        });
+        this.logger.log('Auto-verified identity from verified provider token', {
+          ...ctx,
+          step: 'auto_verify_identity',
+          identityId: credential.identityId,
+          userId: credential.userId,
+        });
+
+        // Trigger match resolution for any pending likes targeting this newly verified identity
+        this.pubSubPublisher
+          .publish(
+            PubSubTopic.IDENTITY_WORKFLOWS,
+            PubSubEvent.IDENTITY_CLAIMED,
+            {
+              userId: credential.userId,
+            },
+          )
+          .catch((err: unknown) => {
+            this.logger.error(
+              'Failed to publish IDENTITY_CLAIMED event on signin auto-verification',
+              {
+                ...ctx,
+                step: 'pubsub_publish',
+                userId: credential.userId,
+                err: serializeError(err),
+              },
+            );
+          });
+      } else {
+        // Resend OTP / magic link – frontend should show verification screen
+        this.logger.warn('Signin failed: account unverified', {
+          ...ctx,
+          step: 'credential_lookup',
+          userId: credential.userId,
+        });
+        throw new UnverifiedAccountException();
+      }
+    }
+    this.logger.debug('Credential verified', {
+      ...ctx,
+      step: 'credential_lookup',
+      userId: credential.userId,
+    });
+
+    // At this point the user exists and is verified.
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: credential.userId },
+    });
+    this.logger.debug('User record fetched', {
+      ...ctx,
+      step: 'fetch_user',
+      userId: user.id,
+    });
+
+    this.logger.event(LOG_EVENT.USER_AUTHENTICATED, {
+      ...ctx,
+      userId: user.id,
+    });
+    return this.authTokenService.generateAuthResponse(user, {
+      authMethod: authMethod.method,
+      publicValueHash: CryptoUtils.toHex(valueHash),
+      ...(metadata && metadata),
+    });
   }
 
-  private async fetchUserDetails(
-    dto: AuthSignupDto,
-  ): Promise<{ authMethod: AuthMethodInfo; firebaseUser: any }> {
-    // Verify the Firebase ID token
-    const { authMethod, decodedToken } =
-      await this.firebaseAdmin.validateFirebaseToken(dto.uid, dto.uidToken);
+  /**
+   * Performs a combined sign-in or sign-up flow for phone/email credentials.
+   *
+   * If the credential is new, creates an account (requiring mandatory legal consent),
+   * emits `USER_REGISTERED`, and emits `USER_WELCOME_EVENT` when verified. If the
+   * credential belongs to an existing unverified identity and the Firebase token is
+   * verified, auto-verifies the identity and publishes `IDENTITY_CLAIMED`; otherwise
+   * rejects with `UnverifiedAccountException`.
+   *
+   * @param dto - Firebase UID and ID token for the authenticating credential.
+   * @returns Auth payload containing userId, access token, refresh token, refresh expiry, and `isNewUser`.
+   * @throws {UnverifiedAccountException} When the existing account and Firebase token are both unverified.
+   * @throws {UnsupportedAuthMethodException} When the credential represents an unsupported auth method.
+   */
+  async signInOrSignUp(
+    dto: AuthSigninRequestDto,
+    metadata?: Record<string, unknown>,
+  ) {
+    const ctx: Record<string, unknown> = { uid: dto.uid };
+    this.logger.log('Sign-in or sign-up started', { ...ctx, step: 'init' });
 
-    // Get additional user info from Firebase
-    const firebaseUser = await this.firebaseAdmin.getUser(dto.uid);
+    const { authMethod } = await this.validateFirebaseToken(
+      dto.uid,
+      dto.uidToken,
+    );
+    this.ensurePhoneOrEmail(authMethod.method);
 
-    // Check if user already exists with the same identifier
-    let existingUserByIdentifier: User | null = null;
-    if (authMethod.method === AuthMethod.GOOGLE) {
-      existingUserByIdentifier = await this.prismaService.user.findUnique({
-        where: { email: authMethod.identifier },
+    const value = authMethod.identifier;
+    const identityType = isPhoneAuthMethod(authMethod.method)
+      ? IdentityType.PHONE
+      : IdentityType.EMAIL;
+    const { publicValueHash: valueHash } =
+      await this.encryptionService.processPublicValue(value, identityType);
+
+    Object.assign(ctx, { method: authMethod.method, identityType });
+    this.logger.debug('Firebase token validated and credential hashed', {
+      ...ctx,
+      step: 'firebase_validation',
+    });
+
+    const credential = await this.prisma.authCredential.findFirst({
+      where: { valueHash, deletedAt: null },
+      select: {
+        userId: true,
+        identityId: true,
+      },
+    });
+
+    if (!credential) {
+      if (!authMethod.isVerified) {
+        this.logger.warn(
+          'Sign-in-or-sign-up failed: unverified Firebase credential for new user',
+          {
+            ...ctx,
+            step: 'create_user',
+          },
+        );
+        throw new UnverifiedAccountException();
+      }
+
+      const { user, normalizedHash } =
+        await this.authCredentialService.createUserWithCredential(
+          value,
+          authMethod.method,
+          authMethod.isVerified,
+          isPhoneAuthMethod(authMethod.method)
+            ? extractCountryCodeFromPhone(value)
+            : null,
+          {
+            acceptedTermsAndPolicies: dto.acceptedTermsAndPolicies,
+            acceptedLegalDocs: dto.acceptedLegalDocs,
+          },
+        );
+
+      this.logger.debug('New user provisioned', {
+        ...ctx,
+        step: 'create_user',
+        userId: user.id,
+        isNewUser: true,
       });
-    } else if (authMethod.method === AuthMethod.PHONE) {
-      existingUserByIdentifier = await this.prismaService.user.findUnique({
-        where: { phone: authMethod.identifier },
+
+      this.emitAuditLog({
+        actionType: AuditActionType.USER_REGISTERED,
+        userId: user.id,
+        ...(typeof metadata?.ipAddress === 'string' && {
+          ipAddress: metadata.ipAddress,
+        }),
+        metadata: {
+          method: authMethod.method,
+          isNewUser: true,
+          ...(metadata && metadata),
+        },
+      });
+
+      this.logger.event(LOG_EVENT.USER_REGISTERED, {
+        ...ctx,
+        userId: user.id,
+        isNewUser: true,
+      });
+
+      this.eventEmitter.emit(USER_WELCOME_EVENT, new UserWelcomeEvent(user.id));
+
+      return this.authTokenService.generateAuthResponse(user, {
+        authMethod: authMethod.method,
+        publicValueHash: CryptoUtils.toHex(normalizedHash),
+        isNewUser: true,
+        ...(metadata && metadata),
       });
     }
 
-    if (existingUserByIdentifier) {
-      if (authMethod.method === AuthMethod.GOOGLE) {
-        throw new ConflictException('User already exists with this email');
-      } else if (authMethod.method === AuthMethod.PHONE) {
-        throw new ConflictException(
-          'User already exists with this phone number',
+    // Existing credential — check verification status via linked Identity
+    const credIdentity = await this.prisma.identity.findUnique({
+      where: { id: credential.identityId },
+      select: { isVerified: true },
+    });
+
+    if (!credIdentity?.isVerified) {
+      if (authMethod.isVerified) {
+        // Provider has cryptographically verified this credential (e.g. Google Sign-In, Firebase Email Link)
+        await this.prisma.identity.update({
+          where: { id: credential.identityId },
+          data: {
+            isVerified: true,
+            verifiedAt: DateUtil.now(),
+          },
+        });
+        this.logger.log('Auto-verified identity from verified provider token', {
+          ...ctx,
+          step: 'auto_verify_identity',
+          identityId: credential.identityId,
+          userId: credential.userId,
+        });
+
+        // Trigger match resolution for any pending likes targeting this newly verified identity
+        this.pubSubPublisher
+          .publish(
+            PubSubTopic.IDENTITY_WORKFLOWS,
+            PubSubEvent.IDENTITY_CLAIMED,
+            {
+              userId: credential.userId,
+            },
+          )
+          .catch((err: unknown) => {
+            this.logger.error(
+              'Failed to publish IDENTITY_CLAIMED event on signInOrSignUp auto-verification',
+              {
+                ...ctx,
+                step: 'pubsub_publish',
+                userId: credential.userId,
+                err: serializeError(err),
+              },
+            );
+          });
+      } else {
+        this.logger.warn('Sign-in-or-sign-up failed: account unverified', {
+          ...ctx,
+          step: 'credential_lookup',
+          userId: credential.userId,
+        });
+        throw new UnverifiedAccountException();
+      }
+    }
+    this.logger.debug('Existing credential verified', {
+      ...ctx,
+      step: 'credential_lookup',
+      userId: credential.userId,
+    });
+
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: credential.userId },
+    });
+
+    this.logger.event(LOG_EVENT.USER_AUTHENTICATED, {
+      ...ctx,
+      userId: user.id,
+      isNewUser: false,
+    });
+    return this.authTokenService.generateAuthResponse(user, {
+      authMethod: authMethod.method,
+      publicValueHash: CryptoUtils.toHex(valueHash),
+      isNewUser: false,
+      ...(metadata && metadata),
+    });
+  }
+
+  /**
+   * Links a verified secondary phone or email credential to an existing user account.
+   *
+   * Validates that the Firebase token matches `authType` and is already verified, enforces
+   * global uniqueness of the credential, and persists a verified Identity (`isVerified: true`)
+   * plus AuthCredential within a transaction (claiming any matching ghost identity).
+   *
+   * @param userId   - ULID of the currently authenticated user.
+   * @param dto      - Firebase UID and ID token representing the new secondary credential.
+   * @param authType - Expected authentication method: must be PHONE or EMAIL.
+   * @returns Auth payload with `userId`, access token, refresh token, and refresh expiration.
+   * @throws {AuthTypeMismatchException} When the Firebase token's method does not match `authType`.
+   * @throws {UnverifiedAccountException} When the Firebase token is not yet verified.
+   * @throws {CredentialAlreadyLinkedException} When the user already has a verified credential of `authType`.
+   * @throws {SocialAccountAlreadyLinkedException} When the credential is already linked to another user.
+   * @throws {UserNotFoundException} When the authenticated user record cannot be found.
+   */
+  async addSecondaryAuth(
+    userId: string,
+    dto: AddSecondaryAuthRequestDto,
+    authType: AuthMethod.PHONE | AuthMethod.EMAIL,
+    metadata?: Record<string, unknown>,
+  ) {
+    const ctx: Record<string, unknown> = { userId, authType };
+    this.logger.log('Add secondary auth started', { ...ctx, step: 'init' });
+
+    // 1. Validate Firebase token and get identifier
+    const { authMethod } = await this.validateFirebaseToken(
+      dto.uid,
+      dto.uidToken,
+    );
+    this.ensurePhoneOrEmail(authMethod.method);
+    this.logger.debug('Firebase token validated', {
+      ...ctx,
+      step: 'firebase_validation',
+      method: authMethod.method,
+    });
+
+    if (
+      (authType === AuthMethod.PHONE &&
+        !isPhoneAuthMethod(authMethod.method)) ||
+      (authType === AuthMethod.EMAIL && !isEmailAuthMethod(authMethod.method))
+    ) {
+      this.logger.warn('Add secondary auth failed: auth type mismatch', {
+        ...ctx,
+        step: 'type_check',
+        method: authMethod.method,
+      });
+      throw new AuthTypeMismatchException();
+    }
+    this.logger.debug('Auth type check passed', { ...ctx, step: 'type_check' });
+
+    if (!authMethod.isVerified) {
+      this.logger.warn('Add secondary auth failed: credential unverified', {
+        ...ctx,
+        step: 'verification_check',
+        method: authMethod.method,
+      });
+      throw new UnverifiedAccountException(
+        'Credential must be verified with the authentication provider before linking',
+      );
+    }
+    this.logger.debug('Verification check passed', {
+      ...ctx,
+      step: 'verification_check',
+    });
+
+    const value = authMethod.identifier;
+    const identityType = isPhoneAuthMethod(authMethod.method)
+      ? IdentityType.PHONE
+      : IdentityType.EMAIL;
+    const credentialType = this.authCredentialService.toCredentialType(
+      authMethod.method,
+    );
+
+    // Normalize before hashing – must match what processPublicValue produces
+    const publicValueData = await this.encryptionService.processPublicValue(
+      value,
+      identityType,
+    );
+    this.logger.debug('Credential hashed', {
+      ...ctx,
+      step: 'hash_credential',
+      identityType,
+    });
+
+    // 2. Verify user exists, acquire per-user row lock, check active uniqueness,
+    //    and create Identity + AuthCredential atomically inside a single transaction.
+    let claimedGhostIdentity = false;
+    let user: User;
+    try {
+      user = await this.prisma.$transaction(async (tx) => {
+        if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+        }
+
+        // Check if current user already has an active credential of this type
+        const existingUserCred = await tx.authCredential.findFirst({
+          where: {
+            userId,
+            type: credentialType,
+            deletedAt: null,
+          },
+        });
+        if (existingUserCred) {
+          this.logger.warn(
+            'Add secondary auth failed: user already has an active credential of this type',
+            {
+              ...ctx,
+              step: 'user_credential_check',
+              credentialType,
+            },
+          );
+          throw new CredentialAlreadyLinkedException(
+            CryptoUtils.equals(
+              existingUserCred.valueHash,
+              publicValueData.publicValueHash,
+            )
+              ? 'This credential is already linked to your account'
+              : 'A credential of this type is already linked to this account',
+          );
+        }
+        this.logger.debug('User credential check passed', {
+          ...ctx,
+          step: 'user_credential_check',
+        });
+
+        // Check global uniqueness — active credentials only
+        const existingCred = await tx.authCredential.findFirst({
+          where: {
+            valueHash: publicValueData.publicValueHash,
+            deletedAt: null,
+          },
+        });
+        if (existingCred) {
+          this.logger.warn(
+            'Add secondary auth failed: credential already in use',
+            {
+              ...ctx,
+              step: 'uniqueness_check',
+            },
+          );
+          throw new AccountAlreadyExistsException();
+        }
+        this.logger.debug('Uniqueness check passed', {
+          ...ctx,
+          step: 'uniqueness_check',
+        });
+
+        // Verify user exists and is not soft-deleted
+        const txUser = await tx.user.findUnique({
+          where: { id: userId },
+        });
+        if (!txUser || txUser.deletedAt) {
+          this.logger.warn('Add secondary auth failed: user not found', {
+            ...ctx,
+            step: 'user_lookup',
+          });
+          throw new UserNotFoundException();
+        }
+        this.logger.debug('User found', { ...ctx, step: 'user_lookup' });
+
+        const existingIdentity = await tx.identity.findUnique({
+          where: {
+            type_publicValueHash: {
+              type: identityType,
+              publicValueHash: publicValueData.publicValueHash,
+            },
+          },
+        });
+
+        let identityId: string;
+
+        if (existingIdentity) {
+          if (existingIdentity.userId !== null) {
+            this.logger.warn(
+              'Add secondary auth failed: identity already linked to another user',
+              {
+                ...ctx,
+                step: 'link_credential',
+                existingUserId: existingIdentity.userId,
+              },
+            );
+            throw new SocialAccountAlreadyLinkedException();
+          }
+
+          const updatedIdentity = await tx.identity.update({
+            where: { id: existingIdentity.id },
+            data: {
+              userId: txUser.id,
+              isVerified: true,
+              verifiedAt: DateUtil.now(),
+              deletedAt: null,
+              ...publicValueData,
+            },
+          });
+          identityId = updatedIdentity.id;
+          claimedGhostIdentity = true;
+          this.logger.debug('Ghost identity claimed for secondary auth', {
+            ...ctx,
+            step: 'link_credential',
+            identityId,
+          });
+        } else {
+          const newIdentity = await tx.identity.create({
+            data: {
+              type: identityType,
+              ...publicValueData,
+              userId: txUser.id,
+              isVerified: true,
+              verifiedAt: DateUtil.now(),
+            },
+          });
+          identityId = newIdentity.id;
+          this.logger.debug('New identity created for secondary auth', {
+            ...ctx,
+            step: 'link_credential',
+            identityId,
+          });
+        }
+
+        // Determine if this should be primary (if user has no primary credential yet, set true)
+        const primaryCount = await tx.authCredential.count({
+          where: { userId: txUser.id, isPrimary: true, deletedAt: null },
+        });
+        const isPrimary = primaryCount === 0;
+
+        await tx.authCredential.create({
+          data: {
+            userId: txUser.id,
+            type: credentialType,
+            valueHash: publicValueData.publicValueHash,
+            valueMasked: publicValueData.publicValueMasked ?? null,
+            isPrimary,
+            identityId: identityId,
+          },
+        });
+        this.logger.debug('Auth credential linked', {
+          ...ctx,
+          step: 'link_credential',
+          identityId,
+          isPrimary,
+        });
+
+        return txUser;
+      });
+    } catch (err) {
+      // Domain exceptions (e.g. SocialAccountAlreadyLinkedException) already have a
+      // warn log at the throw site — only log at error for unexpected infra failures.
+      if (err instanceof DomainException) throw err;
+
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002'
+      ) {
+        const rawTarget = JSON.stringify(err.meta ?? {});
+        if (
+          rawTarget.includes('valueHash') ||
+          rawTarget.includes('publicValueHash')
+        ) {
+          this.logger.warn(
+            'Add secondary auth raced on valueHash unique index',
+            { ...ctx, step: 'uniqueness_check' },
+          );
+          throw new AccountAlreadyExistsException();
+        }
+        this.logger.warn(
+          'Add secondary auth raced on active credential type unique index',
+          { ...ctx, step: 'user_credential_check', credentialType },
+        );
+        throw new CredentialAlreadyLinkedException(
+          'A credential of this type is already linked to this account',
+        );
+      }
+
+      this.logger.error('Add secondary auth transaction failed', {
+        ...ctx,
+        step: 'link_credential',
+        err: serializeError(err),
+      });
+      throw err;
+    }
+
+    if (claimedGhostIdentity) {
+      this.pubSubPublisher
+        .publish(PubSubTopic.IDENTITY_WORKFLOWS, PubSubEvent.IDENTITY_CLAIMED, {
+          userId: user.id,
+        })
+        .catch((err: unknown) => {
+          this.logger.error(
+            'Failed to publish IDENTITY_CLAIMED event for secondary auth',
+            {
+              ...ctx,
+              step: 'pubsub_publish',
+              userId: user.id,
+              err: serializeError(err),
+            },
+          );
+        });
+      this.logger.debug(
+        'IDENTITY_CLAIMED event dispatched for secondary auth',
+        {
+          ...ctx,
+          step: 'pubsub_publish',
+          userId: user.id,
+        },
+      );
+    }
+
+    this.logger.event(LOG_EVENT.SECONDARY_AUTH_ADDED, {
+      ...ctx,
+    });
+
+    this.eventEmitter.emit(
+      IDENTITY_ADDED_EVENT,
+      new IdentityAddedEvent(
+        user.id,
+        authType === AuthMethod.EMAIL ? 'Email' : 'Phone',
+        publicValueData.publicValueMasked ?? '',
+        true,
+      ),
+    );
+
+    if (authType === AuthMethod.EMAIL) {
+      const emailCount = await this.prisma.authCredential.count({
+        where: {
+          userId: user.id,
+          type: AuthCredentialType.EMAIL,
+          deletedAt: null,
+        },
+      });
+      if (emailCount <= 1) {
+        this.eventEmitter.emit(
+          USER_WELCOME_EVENT,
+          new UserWelcomeEvent(user.id),
         );
       }
     }
 
-    return { authMethod, firebaseUser };
+    return this.authTokenService.generateAuthResponse(user, {
+      authMethod: authType,
+      publicValueHash: CryptoUtils.toHex(publicValueData.publicValueHash),
+      isSecondaryAuth: true,
+      ...(metadata && metadata),
+    });
   }
 
-  private generateJwtPayload(user: User) {
-    const payload: any = {
-      sub: user.user_id,
-      iss: this.configService.get('APP_NAME'),
-      aud: this.configService.get('JWT_AUDIENCE'),
-      jti: nanoid(24),
-    };
+  /**
+   * Authenticates a developer or test user without Firebase token validation.
+   *
+   * Normalizes the identifier (lowercases emails, strips non-digits from phone numbers)
+   * before hashing for lookup. Only intended for use in non-production environments
+   * protected by AdminOidcAuthGuard at the controller layer.
+   *
+   * @param dto - A pre-seeded email or phone number from the test database.
+   * @returns Auth payload with `userId`, JWT access token, refresh token, and refresh expiration.
+   * @throws {UserNotFoundException} When no credential matches the provided identifier.
+   */
+  async devLogin(dto: DevLoginRequestDto, metadata?: Record<string, unknown>) {
+    const rawValue = dto.identifier.trim();
+    const isEmail = rawValue.includes('@');
+    const value = isEmail ? sanitizeEmail(rawValue) : rawValue;
+    const identityType = isEmail ? IdentityType.EMAIL : IdentityType.PHONE;
 
-    return payload;
+    const ctx = { identityType };
+    this.logger.debug('Dev login started', { ...ctx, step: 'init' });
+
+    const { publicValueHash: valueHash } =
+      await this.encryptionService.processPublicValue(value, identityType);
+    this.logger.debug('Credential hashed', { ...ctx, step: 'hash_credential' });
+
+    const credential = await this.prisma.authCredential.findFirst({
+      where: { valueHash },
+      include: { user: true },
+    });
+
+    if (!credential) {
+      this.logger.warn('Dev login failed: credential not found', {
+        ...ctx,
+        step: 'credential_lookup',
+      });
+      throw new UserNotFoundException();
+    }
+
+    this.logger.debug('Dev login complete', {
+      ...ctx,
+      step: 'complete',
+      userId: credential.user.id,
+    });
+    return this.authTokenService.generateAuthResponse(credential.user, {
+      authMethod: 'DEV_LOGIN',
+      publicValueHash: CryptoUtils.toHex(valueHash),
+      ...(metadata && metadata),
+    });
+  }
+
+  // ---------- Common Helpers ----------
+  private async validateFirebaseToken(uid: string, uidToken: string) {
+    const { authMethod, decodedToken } =
+      await this.firebaseAdmin.validateFirebaseToken(uid, uidToken);
+    return { authMethod, decodedToken };
+  }
+
+  private ensurePhoneOrEmail(method: AuthMethod) {
+    if (!isPhoneAuthMethod(method) && !isEmailAuthMethod(method)) {
+      this.logger.warn('Auth method unsupported', {
+        method,
+        step: 'method_validation',
+      });
+      throw new UnsupportedAuthMethodException();
+    }
+  }
+
+  /**
+   * Refreshes access and refresh tokens using Refresh Token Rotation (RTR).
+   *
+   * @param dto - Container for the refresh token string.
+   * @param metadata - Optional request context metadata.
+   * @returns Rotated token pair with updated expiration timestamps.
+   */
+  async refresh(
+    dto: RefreshTokenRequestDto,
+    metadata?: Record<string, unknown>,
+  ) {
+    return this.authTokenService.refreshToken(dto, metadata);
+  }
+
+  /**
+   * Records a user logout event, terminates active refresh token sessions, revokes active cache status, and emits a USER_LOGOUT audit log.
+   *
+   * @param userId - ULID of the user signing out, extracted from the JWT by the controller.
+   * @param refreshToken - Optional refresh token string to target specific session revocation.
+   * @param accessJti - Optional JWT ID of the active access token making the signout request for targeted single-device revocation.
+   * @returns A confirmation message object.
+   */
+  async signout(userId: string, refreshToken?: string, accessJti?: string) {
+    this.logger.event(LOG_EVENT.USER_SIGNED_OUT, { userId });
+    await this.authTokenService.revokeSession(userId, refreshToken);
+    if (refreshToken && accessJti) {
+      await this.jwtAuthCacheService?.revokeUser(userId, accessJti);
+    } else {
+      await this.jwtAuthCacheService?.revokeAllBefore?.(userId);
+      await this.jwtAuthCacheService?.revokeUser(userId);
+    }
+    this.emitAuditLog({
+      actionType: AuditActionType.USER_LOGOUT,
+      userId: userId,
+    });
+    return { message: 'Signout successful' };
+  }
+
+  /**
+   * Permanently deletes a user's account and associated data ("Right to be Forgotten").
+   *
+   * Orchestrates the complete teardown pipeline:
+   * 1. Validates user existence and retrieves linked identities and credentials.
+   * 2. Decrypts primary phone/email and deletes the user record from Firebase Authentication.
+   * 3. Executes an atomic Prisma transaction to:
+   *    - Terminate active matches and mark counterpart likes as VOIDED.
+   *    - Delete Match records to avoid FK restrict violations on Like.
+   *    - Mark all outbound sent likes as DELETED.
+   *    - Mark all inbound pending likes targeting this user's identities as VOIDED.
+   *    - Backfill userPhoneHash on Transaction records and detach userId to null.
+   *    - Backfill blockedPhoneHash on Block records where blockedUserId = userId and detach blockedUserId to null.
+   *    - Detach user identities (userId = null, isVerified = false, deletedAt = now) so phone/email can be reclaimed cleanly on future re-registration.
+   *    - Hard-delete the User record, cascading UserProfile, Device, AuthCredential, Notification, CreditLedger, UserSubscription, etc.
+   * 4. Dispatches the USER_DELETED_EVENT to purge Supabase chat rooms and message history.
+   * 5. Emits an ACCOUNT_DELETED audit log event and records a structured audit metric.
+   *
+   * @param userId - ULID of the authenticated user to delete.
+   * @param dto - Container for confirmation phrase and optional deletion reason.
+   * @throws {UserNotFoundException} When the user record cannot be found.
+   */
+  async deleteAccount(
+    userId: string,
+    dto: DeleteAccountRequestDto,
+  ): Promise<void> {
+    const sanitizedReason =
+      dto.reason?.replace(/[\r\n\t]+/g, ' ').trim() || undefined;
+    const ctx = { userId, ...(sanitizedReason && { reason: sanitizedReason }) };
+    this.logger.log('Account deletion pipeline started', {
+      ...ctx,
+      step: 'init',
+    });
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        identities: true,
+        authCredentials: true,
+      },
+    });
+
+    if (!user || user.deletedAt) {
+      this.logger.warn(
+        'Account deletion failed: user not found or already deleted',
+        {
+          ...ctx,
+          step: 'user_lookup',
+        },
+      );
+      throw new UserNotFoundException();
+    }
+
+    // Identify primary phone credential and identity
+    const phoneCred = user.authCredentials.find(
+      (c) => c.type === AuthCredentialType.PHONE && c.deletedAt === null,
+    );
+    const phoneIdentity = user.identities.find(
+      (i) => i.type === IdentityType.PHONE && i.deletedAt === null,
+    );
+
+    // Identify primary email credential and identity if no phone
+    const emailIdentity = user.identities.find(
+      (i) => i.type === IdentityType.EMAIL && i.deletedAt === null,
+    );
+
+    // Step 1: Firebase Account Teardown
+    try {
+      const deletedFirebaseUids = new Set<string>();
+
+      if (phoneIdentity) {
+        const decryptedPhone =
+          await this.encryptionService.decryptPublicValue(phoneIdentity);
+        const firebaseUser =
+          await this.firebaseAdmin.getUserByPhoneNumber(decryptedPhone);
+        if (firebaseUser) {
+          await this.firebaseAdmin.deleteUser(firebaseUser.uid);
+          deletedFirebaseUids.add(firebaseUser.uid);
+          this.logger.debug('Firebase user deleted by phone', {
+            ...ctx,
+            step: 'firebase_teardown',
+            uid: firebaseUser.uid,
+          });
+        }
+      }
+
+      if (emailIdentity) {
+        const decryptedEmail =
+          await this.encryptionService.decryptPublicValue(emailIdentity);
+        const firebaseUser =
+          await this.firebaseAdmin.getUserByEmail(decryptedEmail);
+        if (firebaseUser && !deletedFirebaseUids.has(firebaseUser.uid)) {
+          await this.firebaseAdmin.deleteUser(firebaseUser.uid);
+          deletedFirebaseUids.add(firebaseUser.uid);
+          this.logger.debug('Firebase user deleted by email', {
+            ...ctx,
+            step: 'firebase_teardown',
+            uid: firebaseUser.uid,
+          });
+        }
+      }
+    } catch (firebaseErr) {
+      // Do not block database account deletion if Firebase deletion encounters an issue
+      this.logger.warn(
+        'Failed to delete user in Firebase Admin, continuing DB deletion',
+        {
+          ...ctx,
+          step: 'firebase_teardown',
+          err: serializeError(firebaseErr),
+        },
+      );
+    }
+
+    // Step 2: Atomic Database Deletion
+    const now = DateUtil.now();
+    const primaryPhoneHash = phoneCred?.valueHash ?? null;
+
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        // 1. Dissolve active matches and void counterpart likes
+        const matches = await tx.match.findMany({
+          where: {
+            OR: [{ userOneId: userId }, { userTwoId: userId }],
+          },
+          select: {
+            id: true,
+            likeOneId: true,
+            likeTwoId: true,
+            userOneId: true,
+            userTwoId: true,
+          },
+        });
+
+        if (matches.length > 0) {
+          const counterpartLikeIds = matches.map((m) =>
+            m.userOneId === userId ? m.likeTwoId : m.likeOneId,
+          );
+
+          await tx.like.updateMany({
+            where: { id: { in: counterpartLikeIds } },
+            data: { status: LikeStatus.VOIDED },
+          });
+
+          // Delete Match rows first so foreign keys on Like are freed
+          await tx.match.deleteMany({
+            where: {
+              id: { in: matches.map((m) => m.id) },
+            },
+          });
+          this.logger.debug('Dissolved and deleted active matches', {
+            ...ctx,
+            step: 'delete_matches',
+            count: matches.length,
+          });
+        }
+
+        // 2. Void all outbound likes sent by this user
+        await tx.like.updateMany({
+          where: { senderUserId: userId },
+          data: {
+            status: LikeStatus.DELETED,
+            deletedAt: now,
+          },
+        });
+        this.logger.debug('Marked outbound likes as deleted', {
+          ...ctx,
+          step: 'delete_outbound_likes',
+        });
+
+        // 3. Void all inbound pending likes targeting this user's identities
+        const userIdentityIds = user.identities.map((i) => i.id);
+        if (userIdentityIds.length > 0) {
+          await tx.like.updateMany({
+            where: {
+              targetIdentityId: { in: userIdentityIds },
+              status: LikeStatus.PENDING,
+            },
+            data: {
+              status: LikeStatus.VOIDED,
+            },
+          });
+          this.logger.debug('Voided inbound pending likes', {
+            ...ctx,
+            step: 'void_inbound_likes',
+          });
+        }
+
+        // 4. Update transactions: stamp userPhoneHash and detach userId
+        if (primaryPhoneHash) {
+          await tx.transaction.updateMany({
+            where: { userId },
+            data: {
+              userPhoneHash: primaryPhoneHash,
+              userId: null,
+            },
+          });
+        } else {
+          await tx.transaction.updateMany({
+            where: { userId },
+            data: { userId: null },
+          });
+        }
+        this.logger.debug(
+          'Detached user from transactions with phone hash preserved',
+          {
+            ...ctx,
+            step: 'detach_transactions',
+          },
+        );
+
+        // 5. Update blocks: stamp blockedPhoneHash and detach blockedUserId
+        if (primaryPhoneHash) {
+          await tx.block.updateMany({
+            where: { blockedUserId: userId },
+            data: {
+              blockedPhoneHash: primaryPhoneHash,
+              blockedUserId: null,
+            },
+          });
+        } else {
+          await tx.block.updateMany({
+            where: { blockedUserId: userId },
+            data: { blockedUserId: null },
+          });
+        }
+        this.logger.debug(
+          'Detached user from blocks with phone hash preserved',
+          {
+            ...ctx,
+            step: 'detach_blocks',
+          },
+        );
+
+        // 6. Detach identities (revert to ghost identities so phone/email can be reclaimed cleanly)
+        if (userIdentityIds.length > 0) {
+          await tx.identity.updateMany({
+            where: { id: { in: userIdentityIds } },
+            data: {
+              userId: null,
+              isVerified: false,
+              deletedAt: now,
+            },
+          });
+          this.logger.debug('Detached identities to reclaimable ghost state', {
+            ...ctx,
+            step: 'detach_identities',
+            count: userIdentityIds.length,
+          });
+        }
+
+        // 7. Hard-delete the User record (cascading UserProfile, Devices, AuthCredentials, Notifications)
+        await tx.user.delete({
+          where: { id: userId },
+        });
+        this.logger.debug('User record and cascaded entities hard-deleted', {
+          ...ctx,
+          step: 'delete_user',
+        });
+      });
+    } catch (dbError) {
+      this.logger.error('Database account deletion transaction failed', {
+        ...ctx,
+        step: 'db_transaction',
+        err: serializeError(dbError),
+      });
+      throw dbError;
+    }
+
+    // Step 3: Supabase Realtime & External Teardown
+    await this.jwtAuthCacheService?.revokeAllBefore?.(userId);
+    await this.jwtAuthCacheService?.revokeUser(userId);
+    this.eventEmitter.emit(USER_DELETED_EVENT, new UserDeletedEvent(userId));
+
+    // Step 4: Audit & Telemetry
+    this.emitAuditLog({
+      actionType: AuditActionType.ACCOUNT_DELETED,
+      userId: userId,
+      ...(sanitizedReason && { metadata: { reason: sanitizedReason } }),
+    });
+
+    this.logger.event(LOG_EVENT.ACCOUNT_DELETED, {
+      ...ctx,
+    });
   }
 }

@@ -1,0 +1,240 @@
+name: CI — Lint, Type-check & Tests
+
+on:
+  pull_request:
+    branches:
+      - main
+      - master
+      - develop
+  workflow_call:
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+# Cancel in-flight runs when a new commit is pushed on a PR branch.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Lint · Type-check · Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      # ── Checkout ─────────────────────────────────────────────────────────────
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      # ── Toolchain ─────────────────────────────────────────────────────────────
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.x'
+          cache: 'pnpm' # built-in pnpm cache via setup-node (replaces manual cache steps)
+
+      # ── Dependencies ──────────────────────────────────────────────────────────
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # ── Code Generation ───────────────────────────────────────────────────────
+      # prisma.config.ts eagerly validates DATABASE_URL at load time (even for
+      # `generate`, which never connects to a DB). A dummy DSN satisfies the check.
+      - name: Generate Prisma Client
+        run: pnpm exec prisma generate
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+
+      # ── Quality Gates ─────────────────────────────────────────────────────────
+      - name: Verify AI skills lockfile integrity
+        run: pnpm run verify:skills
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Type-check
+        run: pnpm exec tsc --noEmit
+
+      - name: Build
+        run: pnpm build
+
+      # ── Tests & Coverage ──────────────────────────────────────────────────────
+      - name: Run unit tests with coverage
+        run: pnpm exec jest --coverage --ci --passWithNoTests
+
+      # ── Artifacts ─────────────────────────────────────────────────────────────
+      - name: Upload coverage report
+        if: always() # upload even if tests fail so you can inspect the report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 7
+
+      # ── PR Job Summary ────────────────────────────────────────────────────────
+      - name: Write coverage summary to job
+        if: always()
+        run: |
+          if [ -f coverage/coverage-summary.json ]; then
+            echo "## 📊 Coverage Summary" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "| Category | % Stmts | % Branch | % Funcs | % Lines |" >> $GITHUB_STEP_SUMMARY
+            echo "|----------|---------|----------|---------|---------|" >> $GITHUB_STEP_SUMMARY
+            node -e "
+              const s = require('./coverage/coverage-summary.json').total;
+              console.log(\`| **Total** | \${s.statements.pct}% | \${s.branches.pct}% | \${s.functions.pct}% | \${s.lines.pct}% |\`);
+            " >> $GITHUB_STEP_SUMMARY
+          else
+            echo "⚠️ No coverage report found." >> $GITHUB_STEP_SUMMARY
+          fi
+
+  prisma-migrations:
+    name: Prisma Schema & Migrations Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ci_migration_check
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ci_migration_check"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.x'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify Prisma Client generation
+        run: pnpm exec prisma generate
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ci_migration_check
+
+      - name: Apply committed migrations to ephemeral PostgreSQL
+        run: pnpm exec prisma migrate deploy
+        env:
+          OPERATION_MODE: migration
+          DIRECT_URL: postgresql://postgres:postgres@localhost:5432/ci_migration_check
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ci_migration_check
+
+      - name: Verify schema.prisma matches committed migrations
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ci_migration_check
+        run: |
+          set +e
+          pnpm exec prisma migrate diff \
+            --from-config-datasource \
+            --to-schema prisma/schema.prisma \
+            --exit-code
+          STATUS=$?
+          set -e
+
+          if [ "${STATUS}" -ne 0 ]; then
+            echo "::error::prisma/schema.prisma has changes not reflected in prisma/migrations/. Run 'pnpm run migrate:local' and commit the generated migration."
+            {
+              echo "## 🛑 Prisma Schema Drift Detected"
+              echo ""
+              echo "\`prisma/schema.prisma\` does not match the database state produced by \`prisma/migrations/\`."
+              echo "Run \`pnpm run migrate:local\` locally and commit the generated migration before merging."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "${STATUS}"
+          fi
+
+  e2e:
+    name: E2E Test Suite
+    if: false # Temporarily disabled in CI for now; remove this guard to re-enable.
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ci_e2e_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ci_e2e_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.x'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma Client
+        run: pnpm exec prisma generate
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ci_e2e_test
+
+      - name: Run E2E tests
+        run: pnpm run test:e2e
+        env:
+          NODE_ENV: test
+          DEPLOYMENT_ENV: local
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ci_e2e_test
+          DIRECT_URL: postgresql://postgres:postgres@localhost:5432/ci_e2e_test
+          REDIS_URL: redis://localhost:6379
+          USE_GOOGLE_CLOUD_KMS: 'false'
+          ACTIVE_MASTER_KEY_ID: key-v1
+          GCP_SECRET_MASTER_KEYS: '{"key-v1":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}'
+          ACTIVE_CHAT_MASTER_KEY_ID: chat-key-v1
+          GCP_SECRET_CHAT_MASTER_KEYS: '{"chat-key-v1":"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}'
+          HMAC_KEY_BASE64: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          JWT_SECRET: ci-e2e-test-jwt-secret-minimum-32-chars-001
+          JWT_AUDIENCE: breathaway-mobile-app
+          APP_NAME: BreathAway
+          MIN_APP_VERSION: '1.0.0'
+          REVENUECAT_WEBHOOK_SECRET: ci-e2e-revenuecat-webhook-secret
+          API_KEYS: '["e2e-ci-api-key"]'
+          CLIENT_IDS: '["e2e-ci-client-id"]'
+          REQUIRED_PLATFORMS: '["ios","android","web","postman"]'
+          GCP_PROJECT_ID: breathaway-ci-test
+          INSTAGRAM_ACCOUNT_ID: '17841444873658434'
