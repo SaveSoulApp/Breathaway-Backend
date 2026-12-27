@@ -30,7 +30,7 @@ Push to develop / main ─────────► tests.yaml (Quality Gates)
                                   verify-prisma-migrations (prisma migrate status)
                                       │
                                       ▼ (all migrations applied)
-                                  google-github-actions/auth@v2 (WIF OIDC)
+                                  google-github-actions/auth@v3 (WIF OIDC)
                                       │
                                       ▼
                                   scripts/deploy/deploy.sh --env=<dev|prod>
