@@ -234,7 +234,7 @@ Submits payment completion to trigger immediate verification and fulfillment:
 
 The administrative surface (`/api/v1/admin/payments/routes`) allows human administrators and autonomous health-monitoring systems to manage gateway configurations, amount limits, kill-switches, and step-based priorities in real time.
 
-All administrative endpoints are protected by **Google Cloud OIDC Authentication** (`AdminOidcAuthGuard`, `@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
+All administrative endpoints are protected by **Google Cloud OIDC Authentication** (`AdminOidcAuthGuard`, `@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`). Human route mutations (`POST`, `PATCH`, `PATCH /toggle`, `PUT /reorder`, `DELETE`) additionally enforce `@RequireAdminTotp('action')` (`x-admin-totp` header); read endpoints remain Tier 1 OIDC-only. *(When autonomous health balancers are introduced later, they should use dedicated service-account endpoints guarded by `GcpOidcAuthGuard`.)*
 
 ### 1. Priority Step Architecture (Strict Ordinal Ranking)
 

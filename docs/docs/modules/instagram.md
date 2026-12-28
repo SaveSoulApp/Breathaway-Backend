@@ -39,7 +39,7 @@ The service provides programmatic messaging capabilities using Meta's Direct Mes
 
 ### Controller
 
-- **`InstagramController` (`src/modules/instagram/instagram.controller.ts`)**: Exposes internal administrative endpoints for token refresh operations (`/api/v1/instagram/refresh-token` and `/api/v1/instagram/refresh-env-token`), protected by `AdminOidcAuthGuard` (`@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`).
+- **`InstagramController` (`src/modules/instagram/instagram.controller.ts`)**: Exposes internal administrative endpoints for token refresh operations (`/api/v1/instagram/refresh-token` and `/api/v1/instagram/refresh-env-token`), protected by `AdminOidcAuthGuard` (`@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`), with `@RequireAdminTotp('action')` (`x-admin-totp`) enforced on `GET /api/v1/instagram/refresh-env-token` because it updates GCP Secret Manager.
   - Route Prefix: `/api/v1/instagram`
 
 ### Service

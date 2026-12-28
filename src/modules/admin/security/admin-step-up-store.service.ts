@@ -193,9 +193,9 @@ export class AdminStepUpStoreService {
       }
     }
     while (store.size >= MAX_FALLBACK_ENTRIES) {
-      const oldestKey = store.keys().next().value;
-      if (!oldestKey) break;
-      store.delete(oldestKey);
+      const oldest = store.keys().next();
+      if (oldest.done) break;
+      store.delete(oldest.value);
     }
   }
 

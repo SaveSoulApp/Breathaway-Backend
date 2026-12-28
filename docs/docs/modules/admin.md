@@ -2,21 +2,22 @@
 sidebar_position: 21
 ---
 
-# Admin Module
+# Admin & Admin Security Modules
 
-The `AdminModule` handles privileged administrative operations across the platform, including user moderation, manual credit ledger adjustments, subscription plan catalog management, payment gateway routing switches, and multi-channel notifications.
+The `AdminModule` and global `AdminSecurityModule` handle privileged administrative operations across the platform, including user moderation, decrypted user directory search, manual credit ledger adjustments, subscription plan catalog management, payment gateway routing switches, multi-channel notifications, and per-admin TOTP step-up governance.
 
-All administrative routes are protected by **Google OpenID Connect (OIDC)** and **dynamic Google Cloud IAM authorization**, completely eliminating shared static passwords.
+All administrative routes are protected by **Google OpenID Connect (OIDC)** and **dynamic Google Cloud IAM authorization**, layered with **per-admin RFC 6238 TOTP & short-lived step-up session verification (`@RequireAdminTotp`)** on sensitive PII reads and high-blast-radius mutations.
 
 ---
 
 ## 📋 Purpose & Responsibilities
 
-- **Zero-Trust Administrative Security**: Authenticates individual engineers using Google accounts and verifies authorization against the live GCP project IAM policy.
+- **Tiered Step-Up Security (`@RequireAdminTotp`)**: Separates low-risk executive reads (Tier 1 OIDC-only) from sensitive PII/transaction queries (Tier 2 15-minute step-up session) and destructive, financial, or client-reaching mutations (Tier 3 single-use per-action TOTP).
+- **Zero-Trust Administrative Security**: Authenticates individual engineers using Google accounts (`adminEmail`, `adminSub`) and verifies authorization against the live GCP project IAM policy plus `AdminUser.isActive`.
 - **Auditable User Moderation**: Cascading soft-deletion of user accounts, auth credentials, and active device push tokens with full audit attribution.
 - **Manual Credit Adjustments**: Grants or debits user credit balances with cryptographically signed and auditable ledger entries.
-- **Subscription & Payment Governance**: Controls localized plan pricing and gateway routing kill-switches.
-- **Immutable Audit Logging**: Enriches all administrative events with the administrator's Google email (`adminEmail`) for streaming into Google Cloud Logging and BigQuery.
+- **Subscription & Payment Governance**: Controls localized plan pricing and gateway routing kill-switches behind explicit TOTP confirmation.
+- **Immutable Audit Logging**: Enriches all administrative and security management events with `adminEmail`, `adminSub`, and `adminEmailHash` for streaming into Google Cloud Logging and BigQuery.
 
 ---
 
@@ -79,7 +80,43 @@ sequenceDiagram
    - **Singleflight Promise Deduplication**: If multiple concurrent requests hit the same instance on a cache miss, only one request fetches the IAM policy while all others await the same promise.
    - **Degraded In-Memory Fallback**: If Redis is unconfigured or experiences a transient outage, the guard falls back seamlessly to process-local in-memory caching.
    - On cache miss, queries the GCP Cloud Resource Manager API (`POST https://cloudresourcemanager.googleapis.com/v1/projects/{projectId}:getIamPolicy`).
-   - Verifies the `user:<email>` principal has `roles/owner`, `roles/resourcemanager.organizationAdmin`, or roles defined in `GCP_ADMIN_IAM_ROLES` (`roles/editor` is excluded by default, and `serviceAccount:` principals are not authorized).
+3. **Tier 3 (Optional Per-Route Step-Up via `@RequireAdminTotp`)**:
+   - After OIDC and GCP IAM succeed (and `payload.sub` is validated), `AdminOidcAuthGuard` resolves `@RequireAdminTotp(mode)` metadata via `Reflector` and delegates to `AdminTotpService`:
+   - **No `@RequireAdminTotp` (Tier 1)**: Verifies `AdminUser.isActive !== false` (if provisioned) and allows read-only analytics/catalog requests without TOTP.
+   - **`@RequireAdminTotp('session')` (Tier 2)**: Accepts either a 15-minute `x-admin-stepup-token` stored in Redis (bound to `adminSub` and `totpEnrolledAt`) or a fresh `x-admin-totp` code. Used for PII directory search (`AdminUsersController`), `TransactionsController`, and `GET /admin/security/admins`.
+   - **`@RequireAdminTotp('action')` (Tier 3)**: Requires a fresh single-use 6-digit TOTP (or 8-character backup code) in `x-admin-totp` on that request. Enforced atomically via `totpLastUsedTimeStep` replay protection and 5-attempt / 15-minute lockout (`totpLockedUntil`).
+
+---
+
+## 🔐 Admin Security & TOTP Module (`AdminSecurityModule`)
+
+Registered as a `@Global()` NestJS module (`src/modules/admin/security/admin-security.module.ts`) so every controller decorated with `@UseGuards(AdminOidcAuthGuard)` enforces `@RequireAdminTotp` deterministically without circular module dependencies.
+
+### Database Models (`AdminUser` & `AdminTotpBackupCode`)
+
+- **`AdminUser`**: Tracks provisioned `@breathaway.app` administrators (`email`, immutable `adminSub` bound on first OIDC login, `displayName`, `isActive` immediate kill-switch), TOTP enrollment state (`totpEnabled`, `totpSecretEncrypted` using `IdentityCryptoService.encryptText` with `CRYPTO_AAD.ADMIN_TOTP_SECRET`, `totpEnrolledAt`), replay protection (`totpLastUsedTimeStep`, `totpLastUsedAt`), and lockout state (`totpFailedAttempts`, `totpLockedUntil`).
+- **`AdminTotpBackupCode`**: Stores 8 single-use recovery codes per enrolled admin as HMAC-SHA256 `Bytes` digests (`IKeyManager.computeHash`), with `usedAt` marked atomically on consumption.
+
+### `/api/v1/admin/security` Endpoints
+
+| Endpoint | Method | Protection | Purpose |
+| :--- | :---: | :--- | :--- |
+| `/api/v1/admin/security/me` | `GET` | Base OIDC | Current admin's `AdminUser`, TOTP, backup code count, and step-up status. |
+| `/api/v1/admin/security/totp/enroll/start` | `POST` | Base OIDC | Generates a 160-bit Base32 secret (stored encrypted in Redis, 10m TTL) and `otpauth://` URI. |
+| `/api/v1/admin/security/totp/enroll/confirm` | `POST` | Base OIDC | Verifies initial 6-digit code atomically (`totpEnabled: false` CAS) and returns 8 one-time backup codes. |
+| `/api/v1/admin/security/step-up` | `POST` | Base OIDC | Verifies TOTP/backup code and mints a 15-minute Redis-backed `stepUpToken`. |
+| `/api/v1/admin/security/step-up` | `DELETE` | Base OIDC | Revokes an active step-up session token immediately. |
+| `/api/v1/admin/security/totp/backup-codes/regenerate` | `POST` | `@RequireAdminTotp('action')` | Rotates and returns 8 fresh recovery codes (invalidates prior codes). |
+| `/api/v1/admin/security/admins` | `GET` | `@RequireAdminTotp('session')` | Lists all `AdminUser` records and TOTP enrollment/last-used metadata. |
+| `/api/v1/admin/security/admins` | `POST` | `@RequireAdminTotp('action')` | Pre-provisions an administrator email (`adminSub` bound on first login). |
+| `/api/v1/admin/security/admins/:id/status` | `PATCH` | `@RequireAdminTotp('action')` | Enables or disables an administrator (blocks self-deactivation). |
+| `/api/v1/admin/security/admins/:id/totp/reset` | `POST` | `@RequireAdminTotp('action')` | Clears encrypted TOTP secret, disables TOTP, and deletes backup codes. |
+
+### Endpoint Security Tiers
+
+- **Tier 1 (OIDC only):** `ReportsController` (`/api/v1/reports/*`), `GET /api/v1/admin/subscriptions/plans`, `GET .../prices/history`, `GET /api/v1/admin/payments/routes*`, `GET /api/v1/admin/status/*/templates*`, `GET /api/v1/admin/security/me`, enrollment & step-up creation.
+- **Tier 2 (`@RequireAdminTotp('session')`):** `AdminUsersController` (`POST /api/v1/admin/users/search`), `TransactionsController` (`GET /api/v1/admin/transactions*`), `GET /api/v1/admin/security/admins`.
+- **Tier 3 (`@RequireAdminTotp('action')`):** `SubscriptionsAdminController` mutations, `PaymentRoutesAdminController` human mutations (`create`, `update`, `toggle`, `reorder`, `delete`), `NotificationsAdminController` (`POST /notifications/send`), `StatusController` live verification sends (`whatsapp/verify`, `email/verify`), `AdminController` (`DELETE /users/:userId`, `POST /credits/grant`, `POST /credits/consume`), `LegalController` (`POST /legal/admin/versions`), `InstagramController` (`GET /instagram/refresh-env-token`), and `AdminSecurityController` mutations.
 
 ---
 
@@ -237,23 +274,31 @@ For resetting staging and development environments cleanly between integration o
 
 ## 🛠 File & Class Definitions
 
-### Guards
+### Guards & Decorators
 
-- **`AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`)**: Primary guard enforcing Google OIDC verification and dynamic GCP IAM authorization.
+- **`AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`)**: Primary guard enforcing Google OIDC verification, `payload.sub` validation, dynamic GCP IAM authorization, `AdminUser.isActive` checks, and `@RequireAdminTotp` step-up delegation (fails closed if `Reflector` or `AdminTotpService` is unavailable).
 - **`AdminBasicAuthGuard` (`src/modules/admin/guards/admin-basic-auth.guard.ts`)**: Deprecated backward-compatible adapter extending `AdminOidcAuthGuard`.
+- **`@RequireAdminTotp(mode)` (`src/common/decorators/require-admin-totp.decorator.ts`)**: Method/class metadata + Swagger header decorator enforcing `'action'` (fresh single-use TOTP) or `'session'` (15-minute step-up session or TOTP).
+- **`@CurrentAdminEmail()` / `@CurrentAdminSub()`**: Extract the authenticated admin's email and immutable Google OIDC `sub` from `request.adminUser`.
 
-### Controllers Protected by Admin OIDC
+### Controllers Protected by Admin OIDC (+ `@RequireAdminTotp` Tiers)
 
-- **`AdminController` (`src/modules/admin/admin.controller.ts`)**: User account deletion, manual credit adjustments, non-production developer authentication (`/api/v1/admin/dev-login`), and non-production database reset (`/api/v1/admin/database/truncate`).
-- **`SubscriptionsAdminController` (`src/modules/admin/subscriptions/subscriptions-admin.controller.ts`)**: Subscription plan catalog, localized geo-pricing, promotional windows, and bi-temporal audit history catalog (`/api/v1/admin/subscriptions/*`). Enforces the `@CurrentAdminEmail()` decorator with CLS fallback for immutable audit attribution. See the comprehensive [Subscription Plans & Pricing Admin Guide](./subscription-plans-admin.md).
-- **`PaymentRoutesAdminController` (`src/modules/payments/payment-routes-admin.controller.ts`)**: Dynamic payment routing and circuit breaker switches (`/api/v1/admin/payments/routes/*`).
+- **`AdminSecurityController` (`src/modules/admin/security/admin-security.controller.ts`)**: Self-service TOTP enrollment, step-up session creation/revocation, backup code rotation, and `AdminUser` management (`/api/v1/admin/security/*`).
+- **`AdminUsersController` (`src/modules/admin/users/admin-users.controller.ts`)**: Tier 2 (`'session'`) decrypted user directory search (`POST /api/v1/admin/users/search`).
+- **`AdminController` (`src/modules/admin/admin.controller.ts`)**: Tier 3 (`'action'`) user account deletion and manual credit grants/debits, plus non-production developer utilities (`/api/v1/admin/dev-login`, `/api/v1/admin/database/truncate`).
+- **`SubscriptionsAdminController` (`src/modules/admin/subscriptions/subscriptions-admin.controller.ts`)**: Tier 1 catalog/history reads and Tier 3 (`'action'`) plan/geo-pricing/promotion mutations (`/api/v1/admin/subscriptions/*`). Enforces `@CurrentAdminEmail()` with CLS fallback for immutable audit attribution. See the [Subscription Plans & Pricing Admin Guide](./subscription-plans-admin.md).
+- **`PaymentRoutesAdminController` (`src/modules/payments/payment-routes-admin.controller.ts`)**: Tier 1 route reads and Tier 3 (`'action'`) human gateway routing/circuit-breaker mutations (`/api/v1/admin/payments/routes/*`).
 - **`SocialIdentitiesController` (`src/modules/social-identities/social-identities.controller.ts`)**: Social identity verification (`/api/v1/social-identities/*`).
-- **`TransactionsController` (`src/modules/transactions/transactions.controller.ts`)**: Platform-wide ledger read surface (`/api/v1/admin/transactions/*`).
-- **`InstagramController` (`src/modules/instagram/instagram.controller.ts`)**: User/system Instagram token refresh (`/api/v1/instagram/*`).
-- **`NotificationsAdminController` (`src/modules/notifications/notifications-admin.controller.ts`)**: Multi-channel administrative dispatch (`/api/v1/notifications/send`).
-- **`ReportsController` (`src/modules/reports/reports.controller.ts`)**: Executive dashboard KPIs, demographics, financial metrics, and trends (`/api/v1/reports/*`).
-- **`LegalController` (`src/modules/legal/legal.controller.ts`)** (`POST /api/v1/legal/admin/versions`): Publishing new versioned legal documents.
+- **`StatusController` (`src/modules/admin/status/status.controller.ts`)**: Tier 1 template discovery and Tier 3 (`'action'`) live Email/WhatsApp verification dispatches (`/api/v1/admin/status/*`).
+- **`TransactionsController` (`src/modules/transactions/transactions.controller.ts`)**: Tier 2 (`'session'`) platform-wide ledger read surface (`/api/v1/admin/transactions/*`).
+- **`InstagramController` (`src/modules/instagram/instagram.controller.ts`)**: User token refresh and Tier 3 (`'action'`) system Secret Manager token refresh (`/api/v1/instagram/*`).
+- **`NotificationsAdminController` (`src/modules/notifications/notifications-admin.controller.ts`)**: Tier 3 (`'action'`) multi-channel administrative dispatch (`/api/v1/notifications/send`).
+- **`ReportsController` (`src/modules/reports/reports.controller.ts`)**: Tier 1 executive dashboard KPIs, demographics, financial metrics, and trends (`/api/v1/reports/*`).
+- **`LegalController` (`src/modules/legal/legal.controller.ts`)** (`POST /api/v1/legal/admin/versions`): Tier 3 (`'action'`) publishing of new versioned legal documents.
 
 ### Services
 
 - **`AdminService` (`src/modules/admin/admin.service.ts`)**: Core administrative business logic (cascading soft-deletions, device deactivations).
+- **`AdminTotpService` (`src/modules/admin/security/admin-totp.service.ts`)**: RFC 6238 TOTP enrollment, atomic single-use verification (`totpLastUsedTimeStep`), 5-strike lockout, backup codes, and step-up enforcement.
+- **`AdminStepUpStoreService` (`src/modules/admin/security/admin-step-up-store.service.ts`)**: Redis-backed ephemeral storage (fail-closed in production) for pending enrollments and 15-minute step-up sessions.
+- **`AdminSecurityService` (`src/modules/admin/security/admin-security.service.ts`)**: `AdminUser` directory management, provisioning, status toggles, and TOTP resets with `emitAuditLog` emission (`ADMIN_USER_PROVISIONED`, `ADMIN_USER_STATUS_UPDATED`, `ADMIN_TOTP_RESET`, `ADMIN_TOTP_ENROLLED`, `ADMIN_TOTP_BACKUP_CODES_REGENERATED`).
