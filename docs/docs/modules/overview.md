@@ -54,6 +54,7 @@ graph TB
         Transactions[TransactionsModule]
         Webhooks[WebhooksModule]
         Admin[AdminModule]
+        AdminSecurity[AdminSecurityModule]
     end
 
     Auth --> Identities
@@ -131,7 +132,7 @@ In-app economy, double-entry financial ledger, subscription tiers, and payment w
 - **[Payments Module](./payments.md)**: Dynamic gateway orchestration (Razorpay, Cashfree), regional routing steps, and autonomous reconciliation.
 - **[Transactions Module](./transactions.md)**: Canonical, PII-sanitized purchase ledger with `(gateway, gatewayTransactionId)` webhook idempotency and GDPR anonymized retention.
 - **[Webhooks Module](./webhooks.md)**: Cryptographically verified webhook receivers for Cashfree, Razorpay, RevenueCat, Meta (WhatsApp/Instagram), and Google Play RTDN.
-- **[Admin Module](./admin.md)**: Google OIDC + GCP IAM administrative operations, account teardown, credit adjustments, and non-production database utilities.
+- **[Admin & Admin Security Modules](./admin.md)**: Google OIDC + GCP IAM administrative operations, `@RequireAdminTotp` step-up verification (`AdminSecurityModule`), account teardown, credit adjustments, and non-production database utilities.
 
 ---
 

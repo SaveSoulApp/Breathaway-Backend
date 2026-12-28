@@ -74,7 +74,7 @@ sequenceDiagram
 
 ## 📡 Administrative API Endpoints
 
-All endpoints in `TransactionsController` (`src/modules/transactions/transactions.controller.ts`) sit under `/api/v1/admin/transactions`, bypass mobile client headers via `@SkipClientIdentity()`, and require Google Cloud OIDC Bearer authentication via `AdminOidcAuthGuard`.
+All endpoints in `TransactionsController` (`src/modules/transactions/transactions.controller.ts`) sit under `/api/v1/admin/transactions`, bypass mobile client headers via `@SkipClientIdentity()`, and require Google Cloud OIDC Bearer authentication via `AdminOidcAuthGuard` plus Tier 2 step-up verification via `@RequireAdminTotp('session')` (`x-admin-stepup-token` or `x-admin-totp`).
 
 > [!NOTE]
 > There are no client-facing write endpoints on `/transactions`. Rows are written exclusively inside backend webhook handlers and payment/subscription fulfillment transactions.

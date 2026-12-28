@@ -22,6 +22,7 @@ import {
   ClientIp,
   DeviceId,
   NonProductionOnly,
+  RequireAdminTotp,
   UserAgent,
 } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
@@ -82,6 +83,7 @@ export class AdminController extends BaseController {
    * @throws {AdminUserNotFoundException} When the user does not exist or is already soft-deleted.
    */
   @Delete('users/:userId')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: 'Delete a user account',
@@ -111,6 +113,7 @@ export class AdminController extends BaseController {
    * @throws {InvalidCreditSourceException} When the system-only `LIKE_USAGE` credit source is supplied.
    */
   @Post('credits/grant')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Grant credits to a user (Admin)',
@@ -141,6 +144,7 @@ export class AdminController extends BaseController {
    * @throws {InsufficientCreditsException} When the user's current balance is insufficient to cover the requested amount.
    */
   @Post('credits/consume')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Consume credits from a user (Admin)',

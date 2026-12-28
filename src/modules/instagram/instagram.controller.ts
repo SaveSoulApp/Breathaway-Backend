@@ -6,7 +6,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
-import { ApiStandardErrors } from '@common/decorators';
+import { ApiStandardErrors, RequireAdminTotp } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
@@ -80,6 +80,7 @@ export class InstagramController extends BaseController {
    * @throws {InstagramGraphApiException} When the Graph API rejects the stored token.
    */
   @Get('refresh-env-token')
+  @RequireAdminTotp('action')
   @ApiOperation({ summary: 'Refresh Instagram system access token' })
   @ApiResponse({
     status: HttpStatus.OK,

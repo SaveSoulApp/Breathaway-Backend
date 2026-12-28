@@ -8,7 +8,11 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
-import { ApiPaginatedResponse, ApiStandardErrors } from '@common/decorators';
+import {
+  ApiPaginatedResponse,
+  ApiStandardErrors,
+  RequireAdminTotp,
+} from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
@@ -56,6 +60,7 @@ export class AdminUsersController extends BaseController {
    * @returns Paginated list of user rows with decrypted phone, name, and join date.
    */
   @Post('search')
+  @RequireAdminTotp('session')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Search and list users (Admin)',

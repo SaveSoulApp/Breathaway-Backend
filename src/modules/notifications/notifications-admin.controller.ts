@@ -13,7 +13,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
-import { ApiStandardErrors } from '@common/decorators';
+import { ApiStandardErrors, RequireAdminTotp } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
@@ -51,6 +51,7 @@ export class NotificationsAdminController extends BaseController {
    * Queues the request via Google Cloud Pub/Sub for asynchronous processing and delivery.
    */
   @Post('send')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Dispatch multi-channel notifications (Admin)',

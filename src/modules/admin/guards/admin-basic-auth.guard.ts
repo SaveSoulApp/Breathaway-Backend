@@ -1,9 +1,11 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
 import { ClsService } from 'nestjs-cls';
 
 import { LoggerService } from '@core/logger';
 import { RedisService } from '@infrastructure/redis';
+import { AdminTotpService } from '@modules/admin/security/admin-totp.service';
 
 import { AdminOidcAuthGuard } from './admin-oidc-auth.guard';
 
@@ -20,8 +22,17 @@ export class AdminBasicAuthGuard extends AdminOidcAuthGuard {
     loggerService: LoggerService,
     configService: ConfigService,
     clsService: ClsService,
+    reflector: Reflector,
+    adminTotpService: AdminTotpService,
     @Optional() redisService?: RedisService,
   ) {
-    super(loggerService, configService, clsService, redisService);
+    super(
+      loggerService,
+      configService,
+      clsService,
+      reflector,
+      adminTotpService,
+      redisService,
+    );
   }
 }

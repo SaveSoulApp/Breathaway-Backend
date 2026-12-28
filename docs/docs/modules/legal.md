@@ -216,7 +216,7 @@ Route Prefix: `/api/v1/legal`
 | `/api/v1/legal/status`         | `GET`  | `JwtAuthGuard`                                       | Returns `isCompliant`, `pendingDocuments`, and `upcomingDocuments`.        |
 | `/api/v1/legal/consents`       | `POST` | `JwtAuthGuard` + `@Throttle(LEGAL_CONSENT_THROTTLE)` | Records explicit consent for one or more document versions (HTTP `200`).   |
 | `/api/v1/legal/history`        | `GET`  | `JwtAuthGuard`                                       | Paginated consent acceptance history (`?page`, `?limit`, `?documentType`). |
-| `/api/v1/legal/admin/versions` | `POST` | `AdminOidcAuthGuard` (`@SkipClientIdentity()`)       | Publishes a new legal document version (HTTP `201`).                       |
+| `/api/v1/legal/admin/versions` | `POST` | `AdminOidcAuthGuard` + `@RequireAdminTotp('action')` (`@SkipClientIdentity()`) | Publishes a new legal document version (HTTP `201`). |
 
 ---
 

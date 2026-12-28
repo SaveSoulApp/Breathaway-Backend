@@ -12,6 +12,7 @@ export const CRYPTO_AAD = {
   DSAR_PASSPHRASE: 'DsarExport.passphrase',
   IDENTITY_PUBLIC_VALUE: 'Identity.publicValue',
   IDENTITY_PLATFORM_ID: 'Identity.platformId',
+  ADMIN_TOTP_SECRET: 'AdminTotp.secret',
 } as const;
 
 export type CryptoAadContext = (typeof CRYPTO_AAD)[keyof typeof CRYPTO_AAD];

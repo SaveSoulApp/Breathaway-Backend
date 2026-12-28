@@ -400,7 +400,7 @@ Soft-dismisses the notification (`isDismissed: true`), excluding it from future 
 ### 2. Administrative Dispatch Controller (`NotificationsAdminController`)
 
 - **Base Route**: `/api/v1/notifications`
-- **Security**: Class-level `@UseGuards(AdminOidcAuthGuard)`, `@SkipClientIdentity()`, and `@ApiBearerAuth('gcp-oidc')`.
+- **Security**: Class-level `@UseGuards(AdminOidcAuthGuard)`, `@SkipClientIdentity()`, and `@ApiBearerAuth('gcp-oidc')`, plus method-level `@RequireAdminTotp('action')` (`x-admin-totp` header) on `POST /api/v1/notifications/send`.
 - **Target Audience**: Internal administrative tooling, automated workflows, and backend system operators.
 
 #### Endpoint: `POST /api/v1/notifications/send`

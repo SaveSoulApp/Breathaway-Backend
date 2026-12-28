@@ -561,7 +561,7 @@ All 7 administrative subscription plan endpoints are cataloged in the project Po
 
 | Scope                | Header                                  | Description                                                                                                                   |
 | :------------------- | :-------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------- |
-| **Admin Endpoints**  | `Authorization: Bearer {{DevGcpToken}}` | Generated using Google Cloud SDK: `export DevGcpToken=$(gcloud auth print-identity-token)`. Verified by `AdminOidcAuthGuard`. |
+| **Admin Endpoints**  | `Authorization: Bearer {{DevGcpToken}}`<br/>`x-admin-totp: <6-digit code>` (mutations) | Google OIDC ID token (`GCP_ADMIN_OIDC_AUDIENCE`) verified by `AdminOidcAuthGuard`; write endpoints (`POST`, `PATCH`, `DELETE`) additionally enforce `@RequireAdminTotp('action')`. |
 | **Public Endpoints** | `Authorization: Bearer {{AccessToken}}` | Standard JWT bearer issued by `/api/v1/auth/*` for customer mobile/web sessions.                                              |
 | **Base URL**         | `{{Base_Url}}`                          | Points to local dev (`http://localhost:3000`) or Cloud Run staging/production environment.                                    |
 

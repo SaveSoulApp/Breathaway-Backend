@@ -1,0 +1,738 @@
+import { createHash, randomBytes } from 'crypto';
+
+import { Injectable } from '@nestjs/common';
+import { AdminUser, Prisma } from '@prisma/client';
+import { Request } from 'express';
+
+import {
+  ADMIN_STEPUP_HEADER,
+  ADMIN_TOTP_HEADER,
+  AdminTotpMetadata,
+} from '@common/decorators';
+import { BaseService } from '@core/base';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
+import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
+import { LoggerService } from '@core/logger';
+import { PrismaService } from '@infrastructure/database/prisma.service';
+import { AuditActionType } from '@modules/audit/dto';
+
+import {
+  AdminStepUpStoreService,
+  PENDING_ENROLLMENT_TTL_SECONDS,
+  STEPUP_SESSION_TTL_SECONDS,
+  StepUpSessionPayload,
+} from './admin-step-up-store.service';
+import {
+  AdminStepUpRequiredException,
+  AdminSubMismatchException,
+  AdminTotpAlreadyEnrolledException,
+  AdminTotpEnrollmentExpiredException,
+  AdminTotpEnrollmentRequiredException,
+  AdminTotpInvalidCodeException,
+  AdminTotpLockedException,
+  AdminTotpRequiredException,
+  AdminUserDisabledException,
+} from './application/exceptions';
+import {
+  AdminStepUpSessionResponseDto,
+  TotpBackupCodesResponseDto,
+  TotpEnrollmentStartResponseDto,
+} from './dto';
+import {
+  BACKUP_CODE_COUNT,
+  buildOtpAuthUri,
+  generateBackupCodes,
+  generateBase32Secret,
+  normalizeBackupCode,
+  verifyTotpCode,
+} from './utils/totp.utils';
+
+export interface AdminPrincipal {
+  email: string;
+  sub: string;
+  name?: string;
+}
+
+export type AdminStepUpRequest = Request & {
+  resolvedAdminUser?: AdminUser;
+};
+
+const MAX_FAILED_TOTP_ATTEMPTS = 5;
+const MAX_ENROLLMENT_FAILED_ATTEMPTS = 5;
+const TOTP_LOCKOUT_MS = 15 * 60 * 1000;
+const TOTP_ISSUER = 'BreathAway Admin';
+
+@Injectable()
+export class AdminTotpService extends BaseService {
+  constructor(
+    loggerService: LoggerService,
+    private readonly prisma: PrismaService,
+    private readonly identityCryptoService: IdentityCryptoService,
+    private readonly stepUpStore: AdminStepUpStoreService,
+  ) {
+    super(loggerService);
+  }
+
+  /**
+   * Resolves the caller's `AdminUser` row, enforcing `isActive` and `adminSub` binding.
+   * Verified GCP IAM callers without a row yet are auto-provisioned as unenrolled (`totpEnabled: false`).
+   */
+  async resolveActiveAdminUser(
+    principal: AdminPrincipal,
+    options?: { autoCreate?: boolean },
+  ): Promise<AdminUser> {
+    const email = principal.email.trim().toLowerCase();
+    const existingByEmail = await this.prisma.adminUser.findUnique({
+      where: { email },
+    });
+
+    if (existingByEmail) {
+      return this.validateAndBindExistingAdmin(existingByEmail, principal);
+    }
+
+    const existingBySub = await this.prisma.adminUser.findUnique({
+      where: { adminSub: principal.sub },
+    });
+    if (existingBySub) {
+      if (!existingBySub.isActive) {
+        throw new AdminUserDisabledException();
+      }
+      throw new AdminSubMismatchException(
+        'Google account subject is already bound to a different administrator email.',
+      );
+    }
+
+    if (options?.autoCreate === false) {
+      throw new AdminUserDisabledException(
+        'Administrator account is not provisioned.',
+      );
+    }
+
+    try {
+      return await this.prisma.adminUser.create({
+        data: {
+          email,
+          adminSub: principal.sub,
+          displayName: principal.name ?? null,
+          isActive: true,
+          totpEnabled: false,
+        },
+      });
+    } catch (error: unknown) {
+      if (this.isUniqueViolation(error)) {
+        const refetched = await this.prisma.adminUser.findUnique({
+          where: { email },
+        });
+        if (refetched) {
+          return this.validateAndBindExistingAdmin(refetched, principal);
+        }
+        throw new AdminSubMismatchException();
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * For Tier 1 OIDC routes: if an `AdminUser` row already exists for this caller,
+   * verifies `isActive === true` and binds/validates `adminSub` without forcing auto-create.
+   */
+  async ensureActiveIfProvisioned(principal: AdminPrincipal): Promise<void> {
+    const email = principal.email.trim().toLowerCase();
+    const existing = await this.prisma.adminUser.findUnique({
+      where: { email },
+    });
+
+    if (!existing) {
+      return;
+    }
+
+    await this.validateAndBindExistingAdmin(existing, principal);
+  }
+
+  /**
+   * Enforces `@RequireAdminTotp` metadata on incoming admin requests after OIDC + IAM pass.
+   */
+  async enforceStepUp(
+    request: AdminStepUpRequest,
+    principal: AdminPrincipal,
+    metadata: AdminTotpMetadata,
+  ): Promise<void> {
+    const adminUser = await this.resolveActiveAdminUser(principal, {
+      autoCreate: true,
+    });
+    request.resolvedAdminUser = adminUser;
+
+    if (!adminUser.totpEnabled || !adminUser.totpSecretEncrypted) {
+      throw new AdminTotpEnrollmentRequiredException();
+    }
+
+    this.assertNotLocked(adminUser);
+
+    const stepUpToken = this.extractHeader(request, ADMIN_STEPUP_HEADER);
+    const totpCode = this.extractHeader(request, ADMIN_TOTP_HEADER);
+
+    if (metadata.mode === 'session' && stepUpToken) {
+      const sessionValid = await this.validateStepUpToken(
+        adminUser,
+        stepUpToken,
+      );
+      if (sessionValid) {
+        this.logger.info('Admin step-up session validated', {
+          step: 'enforce_step_up',
+          mode: metadata.mode,
+          method: 'stepup_session',
+          adminEmail: adminUser.email,
+        });
+        return;
+      }
+    }
+
+    if (!totpCode) {
+      throw metadata.mode === 'session'
+        ? new AdminStepUpRequiredException()
+        : new AdminTotpRequiredException();
+    }
+
+    const method = await this.verifyAndConsumeCode(adminUser, totpCode);
+    this.logger.info('Admin TOTP verification succeeded', {
+      step: 'enforce_step_up',
+      mode: metadata.mode,
+      method,
+      adminEmail: adminUser.email,
+    });
+  }
+
+  /**
+   * Starts TOTP enrollment by generating an ephemeral Base32 secret stored encrypted in Redis.
+   */
+  async startEnrollment(
+    principal: AdminPrincipal,
+  ): Promise<TotpEnrollmentStartResponseDto> {
+    const adminUser = await this.resolveActiveAdminUser(principal, {
+      autoCreate: true,
+    });
+
+    if (adminUser.totpEnabled) {
+      throw new AdminTotpAlreadyEnrolledException();
+    }
+
+    const secret = generateBase32Secret(20);
+    const encryptedSecret = await this.identityCryptoService.encryptText(
+      secret,
+      CRYPTO_AAD.ADMIN_TOTP_SECRET,
+    );
+
+    const expiresAtMs = Date.now() + PENDING_ENROLLMENT_TTL_SECONDS * 1000;
+    await this.stepUpStore.savePendingEnrollment(principal.sub, {
+      encryptedSecret,
+      expiresAtMs,
+      failedAttempts: 0,
+    });
+
+    return {
+      otpauthUri: buildOtpAuthUri(TOTP_ISSUER, adminUser.email, secret),
+      manualSecret: secret,
+      issuer: TOTP_ISSUER,
+      accountName: adminUser.email,
+      expiresAt: new Date(expiresAtMs),
+    };
+  }
+
+  /**
+   * Verifies the initial 6-digit TOTP code, enables TOTP atomically, and returns one-time backup codes.
+   */
+  async confirmEnrollment(
+    principal: AdminPrincipal,
+    rawCode: string,
+  ): Promise<TotpBackupCodesResponseDto> {
+    const adminUser = await this.resolveActiveAdminUser(principal, {
+      autoCreate: true,
+    });
+
+    if (adminUser.totpEnabled) {
+      throw new AdminTotpAlreadyEnrolledException();
+    }
+
+    const pending = await this.stepUpStore.getPendingEnrollment(principal.sub);
+    if (!pending || pending.expiresAtMs <= Date.now()) {
+      await this.stepUpStore.deletePendingEnrollment(principal.sub);
+      throw new AdminTotpEnrollmentExpiredException();
+    }
+
+    const secret = await this.identityCryptoService.decryptText(
+      pending.encryptedSecret,
+      CRYPTO_AAD.ADMIN_TOTP_SECRET,
+    );
+    if (!secret) {
+      await this.stepUpStore.deletePendingEnrollment(principal.sub);
+      throw new AdminTotpEnrollmentExpiredException();
+    }
+
+    const matchedStep = verifyTotpCode(secret, rawCode);
+    if (matchedStep === null) {
+      const nextAttempts = (pending.failedAttempts ?? 0) + 1;
+      if (nextAttempts >= MAX_ENROLLMENT_FAILED_ATTEMPTS) {
+        await this.stepUpStore.deletePendingEnrollment(principal.sub);
+        throw new AdminTotpEnrollmentExpiredException(
+          'Too many invalid verification attempts. Please restart TOTP setup.',
+        );
+      }
+      await this.stepUpStore.savePendingEnrollment(principal.sub, {
+        ...pending,
+        failedAttempts: nextAttempts,
+      });
+      throw new AdminTotpInvalidCodeException(
+        'Invalid authenticator code. Please check your device clock and try again.',
+      );
+    }
+
+    const plaintextBackupCodes = generateBackupCodes(BACKUP_CODE_COUNT);
+    const hashedCodes = await Promise.all(
+      plaintextBackupCodes.map(async (code) =>
+        Buffer.from(
+          await this.identityCryptoService.computeHash(
+            normalizeBackupCode(code),
+          ),
+        ),
+      ),
+    );
+
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.adminUser.updateMany({
+        where: { id: adminUser.id, totpEnabled: false },
+        data: {
+          totpEnabled: true,
+          totpSecretEncrypted: pending.encryptedSecret,
+          totpEnrolledAt: now,
+          totpLastUsedTimeStep: matchedStep,
+          totpLastUsedAt: now,
+          totpFailedAttempts: 0,
+          totpLockedUntil: null,
+        },
+      });
+
+      if (claimed.count === 0) {
+        throw new AdminTotpAlreadyEnrolledException();
+      }
+
+      await tx.adminTotpBackupCode.deleteMany({
+        where: { adminUserId: adminUser.id },
+      });
+
+      await tx.adminTotpBackupCode.createMany({
+        data: hashedCodes.map((codeHash) => ({
+          adminUserId: adminUser.id,
+          codeHash,
+        })),
+      });
+    });
+
+    await this.stepUpStore.deletePendingEnrollment(principal.sub);
+
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_TOTP_ENROLLED,
+      userId: principal.sub,
+      resourceId: adminUser.id,
+      metadata: { targetEmail: adminUser.email },
+    });
+
+    this.logger.info('Admin TOTP enrollment completed', {
+      step: 'confirm_enrollment',
+      adminEmail: adminUser.email,
+      adminSub: principal.sub,
+    });
+
+    return {
+      backupCodes: plaintextBackupCodes,
+      generatedAt: now,
+    };
+  }
+
+  /**
+   * Regenerates all recovery backup codes (requires fresh TOTP via controller `@RequireAdminTotp('action')`).
+   */
+  async regenerateBackupCodes(
+    principal: AdminPrincipal,
+    preResolvedAdmin?: AdminUser,
+  ): Promise<TotpBackupCodesResponseDto> {
+    const adminUser =
+      preResolvedAdmin ??
+      (await this.resolveActiveAdminUser(principal, { autoCreate: false }));
+
+    if (!adminUser.totpEnabled) {
+      throw new AdminTotpEnrollmentRequiredException();
+    }
+
+    const plaintextBackupCodes = generateBackupCodes(BACKUP_CODE_COUNT);
+    const hashedCodes = await Promise.all(
+      plaintextBackupCodes.map(async (code) =>
+        Buffer.from(
+          await this.identityCryptoService.computeHash(
+            normalizeBackupCode(code),
+          ),
+        ),
+      ),
+    );
+
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.adminTotpBackupCode.deleteMany({
+        where: { adminUserId: adminUser.id },
+      });
+      await tx.adminTotpBackupCode.createMany({
+        data: hashedCodes.map((codeHash) => ({
+          adminUserId: adminUser.id,
+          codeHash,
+        })),
+      });
+    });
+
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_TOTP_BACKUP_CODES_REGENERATED,
+      userId: principal.sub,
+      resourceId: adminUser.id,
+      metadata: { targetEmail: adminUser.email },
+    });
+
+    this.logger.info('Admin regenerated TOTP backup codes', {
+      step: 'regenerate_backup_codes',
+      adminEmail: adminUser.email,
+    });
+
+    return {
+      backupCodes: plaintextBackupCodes,
+      generatedAt: now,
+    };
+  }
+
+  /**
+   * Verifies TOTP / backup code and issues a 15-minute step-up session token for Tier 2 routes.
+   */
+  async createStepUpSession(
+    principal: AdminPrincipal,
+    rawCode: string,
+  ): Promise<AdminStepUpSessionResponseDto> {
+    const adminUser = await this.resolveActiveAdminUser(principal, {
+      autoCreate: true,
+    });
+
+    if (!adminUser.totpEnabled || !adminUser.totpSecretEncrypted) {
+      throw new AdminTotpEnrollmentRequiredException();
+    }
+
+    this.assertNotLocked(adminUser);
+
+    const method = await this.verifyAndConsumeCode(adminUser, rawCode);
+
+    const stepUpToken = randomBytes(32).toString('base64url');
+    const tokenHash = this.hashStepUpToken(stepUpToken);
+    const expiresAtMs = Date.now() + STEPUP_SESSION_TTL_SECONDS * 1000;
+
+    const payload: StepUpSessionPayload = {
+      adminSub: principal.sub,
+      email: adminUser.email,
+      enrolledAtIso: adminUser.totpEnrolledAt?.toISOString() ?? null,
+      expiresAtMs,
+    };
+
+    await this.stepUpStore.saveStepUpSession(tokenHash, payload);
+
+    this.logger.info('Admin step-up session created', {
+      step: 'create_step_up_session',
+      method,
+      adminEmail: adminUser.email,
+      ttlSeconds: STEPUP_SESSION_TTL_SECONDS,
+    });
+
+    return {
+      stepUpToken,
+      expiresAt: new Date(expiresAtMs),
+      ttlSeconds: STEPUP_SESSION_TTL_SECONDS,
+    };
+  }
+
+  /**
+   * Checks whether a supplied step-up token is currently active for the resolved `AdminUser`.
+   */
+  async getActiveStepUpInfo(
+    adminUser: AdminUser,
+    stepUpToken?: string,
+  ): Promise<{ active: boolean; expiresAt: Date | null }> {
+    if (!stepUpToken || !adminUser.isActive || !adminUser.totpEnabled) {
+      return { active: false, expiresAt: null };
+    }
+
+    const tokenHash = this.hashStepUpToken(stepUpToken);
+    const payload = await this.stepUpStore.getStepUpSession(tokenHash);
+    if (!this.isMatchingStepUpPayload(adminUser, payload)) {
+      return { active: false, expiresAt: null };
+    }
+
+    return {
+      active: true,
+      expiresAt: new Date(payload.expiresAtMs),
+    };
+  }
+
+  /**
+   * Revokes an active step-up session token.
+   */
+  async revokeStepUpSession(
+    principal: AdminPrincipal,
+    stepUpToken?: string,
+  ): Promise<void> {
+    if (!stepUpToken) {
+      return;
+    }
+
+    const tokenHash = this.hashStepUpToken(stepUpToken);
+    const payload = await this.stepUpStore.getStepUpSession(tokenHash);
+    if (payload && payload.adminSub === principal.sub) {
+      await this.stepUpStore.deleteStepUpSession(tokenHash);
+    }
+  }
+
+  private async validateAndBindExistingAdmin(
+    existing: AdminUser,
+    principal: AdminPrincipal,
+  ): Promise<AdminUser> {
+    if (!existing.isActive) {
+      throw new AdminUserDisabledException();
+    }
+
+    if (existing.adminSub && existing.adminSub !== principal.sub) {
+      this.logger.warn('Admin OIDC sub mismatch for registered email', {
+        step: 'resolve_admin_user',
+        adminEmail: existing.email,
+      });
+      throw new AdminSubMismatchException();
+    }
+
+    if (!existing.adminSub) {
+      try {
+        return await this.prisma.adminUser.update({
+          where: { id: existing.id },
+          data: {
+            adminSub: principal.sub,
+            ...(principal.name && !existing.displayName
+              ? { displayName: principal.name }
+              : {}),
+          },
+        });
+      } catch (error: unknown) {
+        if (this.isUniqueViolation(error)) {
+          throw new AdminSubMismatchException();
+        }
+        throw error;
+      }
+    }
+
+    return existing;
+  }
+
+  /**
+   * Verifies a 6-digit TOTP or 8-character recovery backup code and consumes it atomically.
+   */
+  private async verifyAndConsumeCode(
+    adminUser: AdminUser,
+    rawCode: string,
+  ): Promise<'totp' | 'backup_code'> {
+    const trimmed = rawCode.trim();
+    const now = new Date();
+
+    if (/^\d{6}$/.test(trimmed)) {
+      if (!adminUser.totpSecretEncrypted) {
+        throw new AdminTotpEnrollmentRequiredException();
+      }
+
+      const secret = await this.identityCryptoService.decryptText(
+        adminUser.totpSecretEncrypted,
+        CRYPTO_AAD.ADMIN_TOTP_SECRET,
+      );
+      if (!secret) {
+        throw new AdminTotpEnrollmentRequiredException();
+      }
+      const matchedStep = verifyTotpCode(secret, trimmed, now.getTime());
+
+      if (matchedStep !== null) {
+        if (
+          adminUser.totpLastUsedTimeStep !== null &&
+          matchedStep <= adminUser.totpLastUsedTimeStep
+        ) {
+          await this.recordFailedAttempt(adminUser);
+          throw new AdminTotpInvalidCodeException(
+            'TOTP code has already been used. Wait for the next 30-second code.',
+          );
+        }
+
+        const updated = await this.prisma.adminUser.updateMany({
+          where: {
+            id: adminUser.id,
+            isActive: true,
+            OR: [
+              { totpLastUsedTimeStep: null },
+              { totpLastUsedTimeStep: { lt: matchedStep } },
+            ],
+          },
+          data: {
+            totpLastUsedTimeStep: matchedStep,
+            totpLastUsedAt: now,
+            totpFailedAttempts: 0,
+            totpLockedUntil: null,
+          },
+        });
+
+        if (updated.count === 0) {
+          await this.recordFailedAttempt(adminUser);
+          throw new AdminTotpInvalidCodeException(
+            'TOTP code has already been used. Wait for the next 30-second code.',
+          );
+        }
+
+        return 'totp';
+      }
+    } else {
+      const normalizedBackup = normalizeBackupCode(trimmed);
+      if (/^[A-Z2-9]{8}$/.test(normalizedBackup)) {
+        const codeHash = Buffer.from(
+          await this.identityCryptoService.computeHash(normalizedBackup),
+        );
+
+        const consumed = await this.prisma.$transaction(async (tx) => {
+          const result = await tx.adminTotpBackupCode.updateMany({
+            where: {
+              adminUserId: adminUser.id,
+              codeHash,
+              usedAt: null,
+            },
+            data: { usedAt: now },
+          });
+
+          if (result.count > 0) {
+            await tx.adminUser.update({
+              where: { id: adminUser.id },
+              data: {
+                totpLastUsedAt: now,
+                totpFailedAttempts: 0,
+                totpLockedUntil: null,
+              },
+            });
+          }
+
+          return result.count;
+        });
+
+        if (consumed > 0) {
+          return 'backup_code';
+        }
+      }
+    }
+
+    await this.recordFailedAttempt(adminUser);
+    throw new AdminTotpInvalidCodeException();
+  }
+
+  private async recordFailedAttempt(adminUser: AdminUser): Promise<void> {
+    const now = new Date();
+
+    const resetExpired = await this.prisma.adminUser.updateMany({
+      where: {
+        id: adminUser.id,
+        totpLockedUntil: { lte: now },
+      },
+      data: {
+        totpFailedAttempts: 1,
+        totpLockedUntil: null,
+      },
+    });
+
+    let failedAttempts = 1;
+    if (resetExpired.count === 0) {
+      const updated = await this.prisma.adminUser.update({
+        where: { id: adminUser.id },
+        data: { totpFailedAttempts: { increment: 1 } },
+        select: { totpFailedAttempts: true },
+      });
+      failedAttempts = updated.totpFailedAttempts;
+    }
+
+    const shouldLock = failedAttempts >= MAX_FAILED_TOTP_ATTEMPTS;
+    if (shouldLock) {
+      await this.prisma.adminUser.update({
+        where: { id: adminUser.id },
+        data: { totpLockedUntil: new Date(now.getTime() + TOTP_LOCKOUT_MS) },
+      });
+    }
+
+    this.logger.warn('Admin TOTP verification failed', {
+      step: 'verify_totp',
+      adminEmail: adminUser.email,
+      failedAttempts,
+      locked: shouldLock,
+    });
+
+    if (shouldLock) {
+      throw new AdminTotpLockedException();
+    }
+  }
+
+  private assertNotLocked(adminUser: AdminUser): void {
+    if (
+      adminUser.totpLockedUntil &&
+      adminUser.totpLockedUntil.getTime() > Date.now()
+    ) {
+      throw new AdminTotpLockedException();
+    }
+  }
+
+  private async validateStepUpToken(
+    adminUser: AdminUser,
+    stepUpToken: string,
+  ): Promise<boolean> {
+    const tokenHash = this.hashStepUpToken(stepUpToken);
+    const payload = await this.stepUpStore.getStepUpSession(tokenHash);
+    return this.isMatchingStepUpPayload(adminUser, payload);
+  }
+
+  private isMatchingStepUpPayload(
+    adminUser: AdminUser,
+    payload: StepUpSessionPayload | null,
+  ): payload is StepUpSessionPayload {
+    if (!payload) return false;
+    if (payload.expiresAtMs <= Date.now()) return false;
+    if (!adminUser.adminSub || payload.adminSub !== adminUser.adminSub) {
+      return false;
+    }
+    const currentEnrolledAtIso =
+      adminUser.totpEnrolledAt?.toISOString() ?? null;
+    return payload.enrolledAtIso === currentEnrolledAtIso;
+  }
+
+  private extractHeader(
+    request: Request,
+    headerName: string,
+  ): string | undefined {
+    const value = request.headers[headerName.toLowerCase()];
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    }
+    if (Array.isArray(value) && value.length > 0) {
+      const trimmed = value[0]?.trim();
+      return trimmed && trimmed.length > 0 ? trimmed : undefined;
+    }
+    return undefined;
+  }
+
+  private hashStepUpToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  private isUniqueViolation(error: unknown): boolean {
+    return (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2002'
+    );
+  }
+}

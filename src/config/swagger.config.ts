@@ -8,6 +8,7 @@ import redoc from 'redoc-express';
 
 import { isProductionEnvironment } from '@common/utils/env.utils';
 import { AdminModule } from '@modules/admin/admin.module';
+import { AdminSecurityModule } from '@modules/admin/security/admin-security.module';
 import { StatusModule } from '@modules/admin/status/status.module';
 import { AuthModule } from '@modules/auth/auth.module';
 import { BlocksModule } from '@modules/blocks/blocks.module';
@@ -19,6 +20,7 @@ import { EmailIdentitiesModule } from '@modules/identities/email/email-identitie
 import { IdentitiesModule } from '@modules/identities/identities.module';
 import { IdentityWorkflowsModule } from '@modules/identity-workflows/identity-workflows.module';
 import { InstagramModule } from '@modules/instagram/instagram.module';
+import { LegalModule } from '@modules/legal/legal.module';
 import { LikesModule } from '@modules/likes/likes.module';
 import { MaintenanceModule } from '@modules/maintenance/maintenance.module';
 import { MatchesModule } from '@modules/matches/matches.module';
@@ -274,8 +276,10 @@ function publicApiDocumentation(app: INestApplication): void {
 function adminApiDocumentation(app: INestApplication): void {
   const adminModules = [
     AdminModule,
+    AdminSecurityModule,
     IdentityWorkflowsModule,
     InstagramModule,
+    LegalModule,
     MaintenanceModule,
     NotificationsModule,
     ReportsModule,
@@ -331,6 +335,8 @@ function adminApiDocumentation(app: INestApplication): void {
       path.startsWith('/api/v1/notifications') &&
       !path.endsWith('/notifications/send')
     ) {
+      delete adminDoc.paths[path];
+    } else if (path.startsWith('/api/v1/legal') && !path.includes('/admin/')) {
       delete adminDoc.paths[path];
     } else if (path.includes('/admin/database/truncate')) {
       delete adminDoc.paths[path];
