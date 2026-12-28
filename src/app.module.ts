@@ -28,7 +28,6 @@ import {
 import { GcpSecretManagerModule } from './core/gcp-secret-manager/gcp-secret-manager.module';
 import { IdentityCryptoModule } from './core/identity-crypto/identity-crypto.module';
 import { LoggerModule } from './core/logger';
-import { BigQueryModule } from './infrastructure/bigquery/bigquery.module';
 import { PrismaModule } from './infrastructure/database/prisma.module';
 import { HttpClientModule } from './infrastructure/http';
 import {
@@ -166,7 +165,6 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     GcpSecretManagerModule,
     IdentityCryptoModule,
     GcpStorageModule,
-    BigQueryModule,
     EventEmitterModule.forRoot(),
 
     //Business Modules

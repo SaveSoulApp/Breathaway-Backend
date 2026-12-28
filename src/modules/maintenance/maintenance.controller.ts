@@ -4,25 +4,25 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  type Type,
   UseGuards,
 } from '@nestjs/common';
+import { LazyModuleLoader } from '@nestjs/core';
 import {
   ApiBearerAuth,
   ApiOperation,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+
 import { ApiStandardErrors, SkipAllThrottles } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { GcpOidcAuthGuard } from '@common/guards';
+import { createLazyModuleAccessor } from '@common/utils/lazy-module.utils';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
-import { InstagramService } from '@modules/instagram/instagram.service';
-import { WhatsAppDeliveryRetryService } from '@modules/notifications/whatsapp/whatsapp-delivery-retry.service';
-import { PaymentsReconciliationService } from '@modules/payments/payments.reconciliation';
 
 import { RotateInstagramTokenResponseDto } from './dto';
-import { MaintenanceService } from './maintenance.service';
 
 @ApiTags('Internal Jobs')
 @SkipClientIdentity()
@@ -45,14 +45,32 @@ import { MaintenanceService } from './maintenance.service';
  * clients. Internal infrastructure endpoints intended solely for Cloud Scheduler.
  */
 export class MaintenanceController extends BaseController {
-  constructor(
-    logger: LoggerService,
-    private readonly maintenanceService: MaintenanceService,
-    private readonly paymentsReconciliationService: PaymentsReconciliationService,
-    private readonly instagramService: InstagramService,
-    private readonly whatsAppDeliveryRetryService: WhatsAppDeliveryRetryService,
-  ) {
+  private readonly getWorkerModuleRef: ReturnType<
+    typeof createLazyModuleAccessor
+  >;
+
+  constructor(logger: LoggerService, lazyModuleLoader: LazyModuleLoader) {
     super(logger);
+    this.getWorkerModuleRef = createLazyModuleAccessor(
+      lazyModuleLoader,
+      () => this.loadWorkerModule().MaintenanceWorkerModule,
+    );
+  }
+
+  private loadWorkerModule(): typeof import('./maintenance-worker.module') {
+    return (
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('./maintenance-worker.module') as typeof import('./maintenance-worker.module')
+    );
+  }
+
+  private async getWorkerService<T>(
+    selectToken: (mod: typeof import('./maintenance-worker.module')) => Type<T>,
+  ): Promise<T> {
+    const moduleRef = await this.getWorkerModuleRef();
+    return moduleRef.get<T>(selectToken(this.loadWorkerModule()), {
+      strict: false,
+    });
   }
 
   /**
@@ -71,7 +89,8 @@ export class MaintenanceController extends BaseController {
   @ApiOperation({ summary: 'Fan-out credit bundle expiry batches to Pub/Sub' })
   @ApiResponse({ status: HttpStatus.OK })
   async expireCreditBundles() {
-    return this.maintenanceService.expireCreditBundles();
+    const service = await this.getWorkerService((m) => m.MaintenanceService);
+    return service.expireCreditBundles();
   }
 
   /**
@@ -87,7 +106,8 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async expireSubscriptions() {
-    return this.maintenanceService.expireSubscriptions();
+    const service = await this.getWorkerService((m) => m.MaintenanceService);
+    return service.expireSubscriptions();
   }
 
   /**
@@ -103,7 +123,8 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async warnExpiringBundles() {
-    return this.maintenanceService.warnExpiringCreditBundles();
+    const service = await this.getWorkerService((m) => m.MaintenanceService);
+    return service.warnExpiringCreditBundles();
   }
 
   /**
@@ -124,7 +145,10 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async reconcilePayments() {
-    return this.paymentsReconciliationService.reconcileStaleOrders();
+    const service = await this.getWorkerService(
+      (m) => m.PaymentsReconciliationService,
+    );
+    return service.reconcileStaleOrders();
   }
 
   /**
@@ -177,7 +201,8 @@ export class MaintenanceController extends BaseController {
     description: 'Expired user sessions purged successfully',
   })
   async purgeExpiredSessions(): Promise<void> {
-    await this.maintenanceService.purgeExpiredUserSessions();
+    const service = await this.getWorkerService((m) => m.MaintenanceService);
+    await service.purgeExpiredUserSessions();
   }
 
   /**
@@ -194,6 +219,9 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async processWhatsAppDeliveries() {
-    return this.whatsAppDeliveryRetryService.processDueDeliveries();
+    const service = await this.getWorkerService(
+      (m) => m.WhatsAppDeliveryRetryService,
+    );
+    return service.processDueDeliveries();
   }
 }

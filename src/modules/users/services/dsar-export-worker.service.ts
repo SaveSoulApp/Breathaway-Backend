@@ -15,8 +15,6 @@ import { BigQueryAuditService } from '@infrastructure/bigquery/bigquery-audit.se
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { GcpStorageService } from '@infrastructure/storage/gcp-storage.service';
 import { ChatsService } from '@modules/chats/chats.service';
-import { PubSubEvent } from '@modules/pubsub/enums';
-import { PubSubListener } from '@modules/pubsub/pubsub.decorator';
 
 import {
   DSAR_EXPORT_COMPLETED_EVENT,
@@ -89,12 +87,11 @@ export class DsarExportWorkerService extends BaseService {
   }
 
   /**
-   * Pub/Sub event listener for DSAR export requests.
+   * Processes DSAR export requests routed from `DsarExportDispatcherService`.
    *
    * @param data - Job payload containing exportId, userId, and optional encryption passphrase.
    * @param messageId - Pub/Sub message ID for tracing.
    */
-  @PubSubListener(PubSubEvent.DSAR_EXPORT_REQUESTED)
   async handleDsarExportRequested(
     data: {
       exportId: string;
