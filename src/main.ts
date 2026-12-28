@@ -7,6 +7,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { ClsService } from 'nestjs-cls';
 
 import { TimezoneResponseInterceptor } from '@common/interceptors';
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { GlobalExceptionFilter } from '@core/exception-filters/global-exception.filter';
 import { LoggerService, LoggingInterceptor } from '@core/logger';
 import { PrismaExceptionFilter } from '@infrastructure/database/exception-filters/prisma-exception.filter';
@@ -14,7 +15,6 @@ import { PrismaExceptionFilter } from '@infrastructure/database/exception-filter
 import { AppModule } from './app.module';
 import { configureCors } from './config/cors.config';
 import { configureSecurity } from './config/security.config';
-import { setupSwagger } from './config/swagger.config';
 
 /**
  * Registers global response and logging interceptors.
@@ -83,7 +83,13 @@ async function bootstrap(): Promise<void> {
   configureVersioning(app);
 
   // 4. API Documentation & Lifecycle
-  setupSwagger(app, configService);
+  if (
+    !isProductionEnvironment(configService) &&
+    configService.get<string>('SWAGGER_ENABLED') === 'true'
+  ) {
+    const { setupSwagger } = await import('./config/swagger.config.js');
+    setupSwagger(app, configService);
+  }
   app.enableShutdownHooks();
 
   const port = configService.get<number>('PORT', 3000);
