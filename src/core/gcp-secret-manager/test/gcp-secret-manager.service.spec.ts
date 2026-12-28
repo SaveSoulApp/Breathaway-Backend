@@ -281,7 +281,18 @@ describe('GcpSecretManagerService', () => {
   });
 
   describe('onModuleDestroy', () => {
-    it('should close SecretManagerServiceClient client connection', async () => {
+    it('should not instantiate or close SecretManagerServiceClient if never used', async () => {
+      await service.onModuleDestroy();
+      expect(mockClose).not.toHaveBeenCalled();
+    });
+
+    it('should close SecretManagerServiceClient client connection once initialized', async () => {
+      mockGetProjectId.mockResolvedValue('test-project-123');
+      mockAccessSecretVersion.mockResolvedValue([
+        { payload: { data: Buffer.from('val', 'utf8') } },
+      ]);
+      await service.getSecret('init-secret');
+
       await service.onModuleDestroy();
       expect(mockClose).toHaveBeenCalled();
     });

@@ -28,7 +28,6 @@ import {
 import { GcpSecretManagerModule } from './core/gcp-secret-manager/gcp-secret-manager.module';
 import { IdentityCryptoModule } from './core/identity-crypto/identity-crypto.module';
 import { LoggerModule } from './core/logger';
-import { BigQueryModule } from './infrastructure/bigquery/bigquery.module';
 import { PrismaModule } from './infrastructure/database/prisma.module';
 import { HttpClientModule } from './infrastructure/http';
 import {
@@ -78,9 +77,9 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
  * guards/pipes (`AppValidationPipe`, `ThrottlerGuard`, `ClientIdentityGuard`).
  *
  * @remarks
- * Feature modules are currently loaded eagerly at startup and rely on Cloud Run `--cpu-boost`
- * during container initialization (see `docs/docs/architecture/cloud-run-optimization.md`).
- * Consider NestJS `LazyModuleLoader` for low-frequency paths if cold-start boot approaches the 4–8s threshold.
+ * Core startup relies on Cloud Run `--cpu-boost` and code-split `esbuild` bundling
+ * (`scripts/bundler/bundle.mjs`). Low-frequency workers (`DsarExportWorkerModule`,
+ * `ReportsWorkerModule`, `MaintenanceWorkerModule`) and Swagger docs are loaded lazily on demand.
  */
 @Module({
   imports: [
@@ -166,7 +165,6 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     GcpSecretManagerModule,
     IdentityCryptoModule,
     GcpStorageModule,
-    BigQueryModule,
     EventEmitterModule.forRoot(),
 
     //Business Modules

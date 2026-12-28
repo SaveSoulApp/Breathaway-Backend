@@ -1,3 +1,4 @@
+import { LazyModuleLoader } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ClsService } from 'nestjs-cls';
@@ -413,6 +414,14 @@ describe('ReportsController', () => {
       providers: [
         { provide: ClsService, useValue: { get: jest.fn() } },
         { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        {
+          provide: LazyModuleLoader,
+          useValue: {
+            load: jest.fn().mockResolvedValue({
+              get: jest.fn().mockReturnValue(mockReportsService),
+            }),
+          },
+        },
         { provide: ReportsService, useValue: mockReportsService },
         { provide: LoggerService, useValue: loggerServiceMock },
       ],

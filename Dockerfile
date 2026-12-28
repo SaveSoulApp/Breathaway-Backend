@@ -26,8 +26,9 @@ RUN pnpm install --frozen-lockfile
 RUN pnpm exec prisma generate
 
 # Copy source code and compile
-COPY tsconfig*.json nest-cli.json ./
+COPY tsconfig*.json ./
 COPY src ./src
+COPY scripts/bundler ./scripts/bundler
 RUN pnpm build
 
 # The Optimization: Eject devDependencies.
@@ -46,12 +47,13 @@ ENV PORT=8080
 # Switch to the non-root user
 USER node
 
-# Copy only the compiled code and pruned node_modules securely
-COPY --chown=node:node --from=builder /app/dist ./dist
+# Copy only the bundled code, template assets, and pruned node_modules securely
+COPY --chown=node:node --from=builder /app/dist/bundle ./dist/bundle
+COPY --chown=node:node --from=builder /app/dist/modules/notifications/templates ./dist/modules/notifications/templates
 COPY --chown=node:node --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
 
 EXPOSE 8080
 
-# Start the NestJS application
-CMD ["node", "dist/main.js"]
+# Start the bundled NestJS application
+CMD ["node", "dist/bundle/main.mjs"]

@@ -94,7 +94,23 @@ export class EmailService extends BaseService implements OnModuleInit {
     private readonly configService?: ConfigService,
   ) {
     super(loggerService);
-    this.templatesDir = path.resolve(__dirname, '../templates');
+    this.templatesDir = this.resolveTemplatesDir();
+  }
+
+  /**
+   * Resolves the templates directory across unbundled (`src`/`dist`), root bundle
+   * (`dist/bundle/main.mjs`), and code-split chunk (`dist/bundle/chunks/*.mjs`) layouts.
+   */
+  private resolveTemplatesDir(): string {
+    const candidates = [
+      path.resolve(__dirname, '../templates'),
+      path.resolve(__dirname, '../modules/notifications/templates'),
+      path.resolve(__dirname, '../../modules/notifications/templates'),
+      path.resolve(process.cwd(), 'dist/modules/notifications/templates'),
+    ];
+    return (
+      candidates.find((candidate) => fs.existsSync(candidate)) ?? candidates[0]
+    );
   }
 
   /**

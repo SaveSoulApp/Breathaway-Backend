@@ -863,5 +863,30 @@ describe('EmailService', () => {
         ],
       });
     });
+
+    it('resolves bundled template directory paths when ../templates does not exist', async () => {
+      mockFs.existsSync.mockImplementation((targetPath) => {
+        return String(targetPath).endsWith('modules/notifications/templates');
+      });
+
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          EmailService,
+          { provide: LoggerService, useValue: mockLogger },
+          {
+            provide: NotificationRecipientResolverService,
+            useValue: mockRecipientResolver,
+          },
+          { provide: EMAIL_ADAPTER_TOKEN, useValue: mockAdapter },
+          { provide: ClsService, useValue: { get: jest.fn() } },
+          { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        ],
+      }).compile();
+
+      const freshService = moduleRef.get<EmailService>(EmailService);
+      expect(
+        (freshService as unknown as { templatesDir: string }).templatesDir,
+      ).toContain('modules/notifications/templates');
+    });
   });
 });
