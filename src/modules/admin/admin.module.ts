@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { IdentityCryptoModule } from '@core/identity-crypto/identity-crypto.module';
 import { AuthModule } from '@modules/auth/auth.module';
 import { CreditsModule } from '@modules/credits/credits.module';
 import { PaymentRoutesAdminController } from '@modules/payments/payment-routes-admin.controller';
@@ -10,12 +11,15 @@ import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
 import { StatusModule } from './status/status.module';
 import { SubscriptionsAdminController } from './subscriptions/subscriptions-admin.controller';
+import { AdminUsersController } from './users/admin-users.controller';
+import { AdminUsersService } from './users/admin-users.service';
 
 /**
  * Encapsulates privileged internal administrative operations across users, credits,
  * subscription plan catalog management, payment gateway routing, and service status verification.
  *
  * Imports:
+ *   - IdentityCryptoModule: provides IdentityCryptoService for admin user listing decryption/hashing.
  *   - AuthModule: provides AuthService for non-production developer login (`dev-login`).
  *   - CreditsModule: provides CreditsService for manual credit grants and debits.
  *   - PaymentsModule: provides payment routing services consumed by `PaymentRoutesAdminController`.
@@ -24,6 +28,7 @@ import { SubscriptionsAdminController } from './subscriptions/subscriptions-admi
  */
 @Module({
   imports: [
+    IdentityCryptoModule,
     AuthModule,
     CreditsModule,
     PaymentsModule,
@@ -32,9 +37,10 @@ import { SubscriptionsAdminController } from './subscriptions/subscriptions-admi
   ],
   controllers: [
     AdminController,
+    AdminUsersController,
     SubscriptionsAdminController,
     PaymentRoutesAdminController,
   ],
-  providers: [AdminService],
+  providers: [AdminService, AdminUsersService],
 })
 export class AdminModule {}
