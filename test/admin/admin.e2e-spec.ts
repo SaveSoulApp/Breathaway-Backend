@@ -9,8 +9,12 @@ import { AdminModule } from '@modules/admin/admin.module';
 import {
   buildAdminAuthHeader,
   createAuthTestApp,
+  enrollTestAdminTotp,
+  generateFreshAdminTotpCode,
+  TEST_ADMIN_EMAIL,
 } from '../helpers/app-test.helper';
 import {
+  cleanupTestAdminUsers,
   cleanupTestSubscriptionPlans,
   cleanupTestUsers,
 } from '../helpers/db-cleanup.helper';
@@ -21,6 +25,7 @@ describe('AdminModule (e2e)', () => {
   let prisma: PrismaService;
   let crypto: IdentityCryptoService;
   let adminAuthHeader: string;
+  let adminTotpSecret: string;
 
   const allCreatedUserIds: string[] = [];
   const allCreatedPlanIds: string[] = [];
@@ -32,11 +37,13 @@ describe('AdminModule (e2e)', () => {
     crypto = app.get(IdentityCryptoService);
 
     adminAuthHeader = buildAdminAuthHeader();
+    adminTotpSecret = await enrollTestAdminTotp(app);
   });
 
   afterAll(async () => {
     await cleanupTestUsers(prisma, allCreatedUserIds);
     await cleanupTestSubscriptionPlans(prisma, allCreatedPlanIds);
+    await cleanupTestAdminUsers(prisma, [TEST_ADMIN_EMAIL]);
     await app.close();
   });
 
@@ -80,6 +87,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .delete(`/api/v1/admin/users/${targetUserId}`)
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({ reason: 'Terms of service violation' });
 
       // Assert
@@ -96,6 +107,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .delete('/api/v1/admin/users/non-existent-user-id')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({ reason: 'Random cleanup' });
 
       // Assert
@@ -107,6 +122,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .delete(`/api/v1/admin/users/${targetUserId}`)
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({});
 
       // Assert
@@ -129,6 +148,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/credits/grant')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .set('x-timezone', 'UTC')
         .send({
           userId: creditUserId,
@@ -149,6 +172,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/credits/grant')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .set('x-timezone', '')
         .send({
           userId: creditUserId,
@@ -165,6 +192,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/credits/consume')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           userId: creditUserId,
           amount: 20,
@@ -181,6 +212,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/credits/consume')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           userId: creditUserId,
           amount: 99999,
@@ -195,6 +230,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/credits/grant')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .set('x-timezone', 'UTC')
         .send({});
 
@@ -223,6 +262,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/subscriptions/plans')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send(payload);
 
       // Assert
@@ -255,6 +298,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .patch(`/api/v1/admin/subscriptions/plans/${createdPlanId}`)
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           name: 'Updated E2E Test Plan',
           creditsGranted: 150,
@@ -273,6 +320,10 @@ describe('AdminModule (e2e)', () => {
           '/api/v1/admin/subscriptions/plans/00000000-0000-0000-0000-000000000000',
         )
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({ name: 'Will not update' });
 
       // Assert
@@ -291,6 +342,10 @@ describe('AdminModule (e2e)', () => {
       const res = await authedRequest(app)
         .post(`/api/v1/admin/subscriptions/plans/${createdPlanId}/prices`)
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send(pricePayload);
 
       // Assert
@@ -302,6 +357,43 @@ describe('AdminModule (e2e)', () => {
       createdPriceId = res.body.id;
     });
 
+    it('PATCH /api/v1/admin/subscriptions/plans/:planId/prices/:priceId - updates price and schedules discount (200)', async () => {
+      // Act
+      const res = await authedRequest(app)
+        .patch(
+          `/api/v1/admin/subscriptions/plans/${createdPlanId}/prices/${createdPriceId}`,
+        )
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
+        .send({
+          originalPrice: 24.99,
+          reason: 'E2E price adjustment',
+        });
+
+      // Assert
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(createdPriceId);
+      expect(Number(res.body.originalPrice)).toBe(24.99);
+    });
+
+    it('GET /api/v1/admin/subscriptions/plans/:planId/prices/history - returns temporal price history (200)', async () => {
+      // Act
+      const res = await authedRequest(app)
+        .get(
+          `/api/v1/admin/subscriptions/plans/${createdPlanId}/prices/history?page=1&limit=10`,
+        )
+        .set('authorization', adminAuthHeader);
+
+      // Assert
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body.data)).toBe(true);
+      expect(res.body.data.length).toBeGreaterThanOrEqual(2);
+      expect(res.body.meta).toBeDefined();
+    });
+
     it('POST /api/v1/admin/subscriptions/plans/:planId/prices - returns 404 for unknown plan', async () => {
       // Act
       const res = await authedRequest(app)
@@ -309,6 +401,10 @@ describe('AdminModule (e2e)', () => {
           '/api/v1/admin/subscriptions/plans/00000000-0000-0000-0000-000000000000/prices',
         )
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           currencyCode: CurrencyCode.USD,
           originalPrice: 9.99,
@@ -325,7 +421,11 @@ describe('AdminModule (e2e)', () => {
         .delete(
           `/api/v1/admin/subscriptions/plans/${createdPlanId}/prices/${createdPriceId}`,
         )
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        );
 
       // Assert
       expect(res.status).toBe(204);
@@ -337,7 +437,11 @@ describe('AdminModule (e2e)', () => {
         .delete(
           `/api/v1/admin/subscriptions/plans/${createdPlanId}/prices/00000000-0000-0000-0000-000000000000`,
         )
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        );
 
       // Assert
       expect(res.status).toBe(404);
@@ -444,6 +548,48 @@ describe('AdminModule (e2e)', () => {
         'Endpoint not available in production',
       );
 
+      getSpy.mockRestore();
+    });
+  });
+
+  // =========================================================================
+  // POST /api/v1/admin/database/truncate
+  // =========================================================================
+  describe('POST /api/v1/admin/database/truncate', () => {
+    it('401 – rejects request without Admin OIDC header', async () => {
+      const res = await authedRequest(app)
+        .post('/api/v1/admin/database/truncate')
+        .send({ confirmation: 'CONFIRM_TRUNCATE' });
+
+      expect(res.status).toBe(401);
+    });
+
+    it('400 – rejects invalid confirmation phrase without modifying database', async () => {
+      const res = await authedRequest(app)
+        .post('/api/v1/admin/database/truncate')
+        .set('authorization', adminAuthHeader)
+        .send({ confirmation: 'WRONG_PHRASE' });
+
+      expect(res.status).toBe(400);
+    });
+
+    it('404 – blocks database/truncate in production environment', async () => {
+      const configService = app.get(ConfigService);
+      const originalGet = configService.get.bind(configService);
+      const getSpy = jest.spyOn(configService, 'get').mockImplementation(((
+        key: string,
+        defaultValue?: unknown,
+      ) => {
+        if (key === 'NODE_ENV') return 'production';
+        return originalGet(key, defaultValue);
+      }) as never);
+
+      const res = await authedRequest(app)
+        .post('/api/v1/admin/database/truncate')
+        .set('authorization', adminAuthHeader)
+        .send({ confirmation: 'CONFIRM_TRUNCATE' });
+
+      expect(res.status).toBe(404);
       getSpy.mockRestore();
     });
   });

@@ -7,7 +7,10 @@ import { BlocksModule } from '@modules/blocks/blocks.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 describe('BlocksController (e2e)', () => {
   let app: INestApplication;
@@ -41,7 +44,12 @@ describe('BlocksController (e2e)', () => {
       seededUserId = user1.id;
       allCreatedUserIds.push(user1.id);
 
-      validJwt = signTestAccessToken(jwtService, configService, user1.id);
+      validJwt = await createTestSessionAndToken(
+        prisma,
+        jwtService,
+        configService,
+        user1.id,
+      );
 
       // Seed second user to be blocked
       const user2 = await prisma.user.create({ data: {} });

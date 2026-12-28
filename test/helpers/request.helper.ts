@@ -1,10 +1,12 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import request, { Test as SupertestChain } from 'supertest';
 import { App } from 'supertest/types';
+
+import { PrismaService } from '@infrastructure/database/prisma.service';
 
 function extractFirstKey(
   parsed: unknown,
@@ -128,4 +130,44 @@ export function signTestAccessToken(
     },
     options?.secret ? { secret: options.secret } : undefined,
   );
+}
+
+/**
+ * Seeds an active `UserSession` row in PostgreSQL and returns a signed access JWT
+ * bound to that session's `familyId` and `jti` (matching `JwtStrategy.validate`).
+ */
+export async function createTestSessionAndToken(
+  prisma: PrismaService,
+  jwtService: JwtService,
+  configService: ConfigService,
+  userId: string,
+  options?: {
+    jti?: string;
+    familyId?: string;
+    deviceId?: string;
+    secret?: string;
+  },
+): Promise<string> {
+  const jti = options?.jti ?? randomUUID();
+  const familyId = options?.familyId ?? randomUUID();
+  const tokenHash = createHash('sha256')
+    .update(`e2e-refresh-${jti}-${familyId}`)
+    .digest();
+
+  await prisma.userSession.create({
+    data: {
+      userId,
+      jti,
+      tokenHash,
+      familyId,
+      deviceId: options?.deviceId ?? 'e2e-test-device-001',
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    },
+  });
+
+  return signTestAccessToken(jwtService, configService, userId, {
+    jti,
+    familyId,
+    secret: options?.secret,
+  });
 }

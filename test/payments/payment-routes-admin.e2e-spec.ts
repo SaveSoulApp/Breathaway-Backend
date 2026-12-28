@@ -8,14 +8,21 @@ import { PaymentsModule } from '@modules/payments/payments.module';
 import {
   buildAdminAuthHeader,
   createAuthTestApp,
+  enrollTestAdminTotp,
+  generateFreshAdminTotpCode,
+  TEST_ADMIN_EMAIL,
 } from '../helpers/app-test.helper';
-import { cleanupTestPaymentRoutes } from '../helpers/db-cleanup.helper';
+import {
+  cleanupTestAdminUsers,
+  cleanupTestPaymentRoutes,
+} from '../helpers/db-cleanup.helper';
 import { authedRequest } from '../helpers/request.helper';
 
 describe('PaymentRoutesAdminController (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let adminAuthHeader: string;
+  let adminTotpSecret: string;
 
   const testCountry = 'FR';
   const allCreatedRouteIds: string[] = [];
@@ -26,6 +33,7 @@ describe('PaymentRoutesAdminController (e2e)', () => {
     prisma = context.prisma;
 
     adminAuthHeader = buildAdminAuthHeader();
+    adminTotpSecret = await enrollTestAdminTotp(app);
 
     // Clean up any existing routes for testCountry from previous runs
     await prisma.paymentGatewayRoute.deleteMany({
@@ -38,6 +46,7 @@ describe('PaymentRoutesAdminController (e2e)', () => {
     await prisma.paymentGatewayRoute.deleteMany({
       where: { countryCode: testCountry },
     });
+    await cleanupTestAdminUsers(prisma, [TEST_ADMIN_EMAIL]);
     if (app) {
       await app.close();
     }
@@ -64,6 +73,10 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/payments/routes')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           countryCode: testCountry,
           gateway: PaymentGateway.RAZORPAY,
@@ -80,6 +93,10 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/payments/routes')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           countryCode: testCountry,
           gateway: PaymentGateway.RAZORPAY,
@@ -103,6 +120,10 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/payments/routes')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           countryCode: testCountry,
           gateway: PaymentGateway.RAZORPAY,
@@ -117,6 +138,10 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/payments/routes')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           countryCode: testCountry,
           gateway: PaymentGateway.CASHFREE,
@@ -185,6 +210,10 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const res = await authedRequest(app)
         .patch('/api/v1/admin/payments/routes/01J8VXYZ1234ABCDEFGHJKMNPQ')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({ minAmount: 200 });
 
       expect(res.status).toBe(404);
@@ -195,6 +224,10 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const res = await authedRequest(app)
         .patch(`/api/v1/admin/payments/routes/${routeId}`)
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({ minAmount: 200, maxAmount: 50000 });
 
       expect(res.status).toBe(200);
@@ -209,7 +242,11 @@ describe('PaymentRoutesAdminController (e2e)', () => {
         .patch(
           '/api/v1/admin/payments/routes/01J8VXYZ1234ABCDEFGHJKMNPQ/toggle',
         )
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        );
 
       expect(res.status).toBe(404);
     });
@@ -218,7 +255,11 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const routeId = allCreatedRouteIds[1]; // CASHFREE route (2nd route)
       const res = await authedRequest(app)
         .patch(`/api/v1/admin/payments/routes/${routeId}/toggle`)
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        );
 
       expect(res.status).toBe(200);
       expect(res.body.enabled).toBe(false);
@@ -226,7 +267,11 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       // Toggle back to enabled
       const toggleBackRes = await authedRequest(app)
         .patch(`/api/v1/admin/payments/routes/${routeId}/toggle`)
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        );
 
       expect(toggleBackRes.status).toBe(200);
       expect(toggleBackRes.body.enabled).toBe(true);
@@ -238,6 +283,10 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const res = await authedRequest(app)
         .put('/api/v1/admin/payments/routes/reorder')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           countryCode: testCountry,
           routeIds: [allCreatedRouteIds[0]], // Missing 2nd route ID
@@ -252,6 +301,10 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const res = await authedRequest(app)
         .put('/api/v1/admin/payments/routes/reorder')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           countryCode: testCountry,
           routeIds: reorderedIds,
@@ -272,7 +325,11 @@ describe('PaymentRoutesAdminController (e2e)', () => {
     it('returns 404 for non-existent route ID', async () => {
       const res = await authedRequest(app)
         .delete('/api/v1/admin/payments/routes/01J8VXYZ1234ABCDEFGHJKMNPQ')
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        );
 
       expect(res.status).toBe(404);
     });
@@ -281,7 +338,11 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const routeToDeleteId = allCreatedRouteIds[1];
       const res = await authedRequest(app)
         .delete(`/api/v1/admin/payments/routes/${routeToDeleteId}`)
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        );
 
       expect(res.status).toBe(204);
 
@@ -289,7 +350,11 @@ describe('PaymentRoutesAdminController (e2e)', () => {
       const lastRouteId = allCreatedRouteIds[0];
       const deleteLastRes = await authedRequest(app)
         .delete(`/api/v1/admin/payments/routes/${lastRouteId}`)
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        );
 
       expect(deleteLastRes.status).toBe(400);
     });

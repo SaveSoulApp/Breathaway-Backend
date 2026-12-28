@@ -1,7 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { IdentityType } from '@prisma/client';
+import { IdentityType, LegalDocumentType } from '@prisma/client';
 
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -14,7 +14,11 @@ import {
   mockPhoneFirebaseToken,
 } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+  signTestAccessToken,
+} from '../helpers/request.helper';
 
 // ---------------------------------------------------------------------------
 // Auth E2E Test Suite
@@ -36,12 +40,44 @@ describe('AuthController (e2e)', () => {
 
   // Collects all user IDs created across suites for final teardown
   const allCreatedUserIds: string[] = [];
+  const createdLegalVersionIds: string[] = [];
 
   beforeAll(async () => {
     ({ app, prisma, mockFirebaseValidation } = await createAuthTestApp());
     crypto = app.get(IdentityCryptoService);
     jwtService = app.get(JwtService);
     configService = app.get(ConfigService);
+
+    // Ensure mandatory active legal document versions exist for signup tests
+    const requiredDocTypes = [
+      LegalDocumentType.TERMS_OF_SERVICE,
+      LegalDocumentType.PRIVACY_POLICY,
+      LegalDocumentType.CANCELLATION_POLICY,
+    ];
+    for (const docType of requiredDocTypes) {
+      const existingActive = await prisma.legalDocumentVersion.findFirst({
+        where: {
+          type: docType,
+          isActive: true,
+          effectiveAt: { lte: new Date() },
+        },
+      });
+      if (!existingActive) {
+        const created = await prisma.legalDocumentVersion.create({
+          data: {
+            type: docType,
+            version: `e2e-${Date.now().toString().slice(-6)}-${docType.slice(0, 4).toLowerCase()}`,
+            title: `E2E ${docType}`,
+            documentUrl: `https://breathaway.app/legal/${docType.toLowerCase()}`,
+            contentHash: 'a'.repeat(64),
+            isActive: true,
+            requiresReacceptance: false,
+            effectiveAt: new Date(Date.now() - 60_000),
+          },
+        });
+        createdLegalVersionIds.push(created.id);
+      }
+    }
 
     const stalePhones = [
       '+19995550101',
@@ -88,6 +124,11 @@ describe('AuthController (e2e)', () => {
 
   afterAll(async () => {
     await cleanupTestUsers(prisma, allCreatedUserIds);
+    if (createdLegalVersionIds.length > 0) {
+      await prisma.legalDocumentVersion.deleteMany({
+        where: { id: { in: createdLegalVersionIds } },
+      });
+    }
     await app.close();
   });
 
@@ -105,9 +146,11 @@ describe('AuthController (e2e)', () => {
         mockPhoneFirebaseToken(phone, false),
       );
 
-      const res = await authedRequest(app)
-        .post('/api/v1/auth/signup')
-        .send({ uid: 'test-uid', uidToken: 'mock-token' });
+      const res = await authedRequest(app).post('/api/v1/auth/signup').send({
+        uid: 'test-uid',
+        uidToken: 'mock-token',
+        acceptedTermsAndPolicies: true,
+      });
 
       expect(res.status).toBe(201);
       expect(res.body).toMatchObject({
@@ -124,9 +167,11 @@ describe('AuthController (e2e)', () => {
         mockEmailFirebaseToken(email, false),
       );
 
-      const res = await authedRequest(app)
-        .post('/api/v1/auth/signup')
-        .send({ uid: 'test-uid', uidToken: 'mock-token' });
+      const res = await authedRequest(app).post('/api/v1/auth/signup').send({
+        uid: 'test-uid',
+        uidToken: 'mock-token',
+        acceptedTermsAndPolicies: true,
+      });
 
       expect(res.status).toBe(201);
       expect(res.body).toMatchObject({
@@ -234,6 +279,19 @@ describe('AuthController (e2e)', () => {
 
     it('400 – rejects missing body fields', async () => {
       const res = await authedRequest(app).post('/api/v1/auth/signup').send({});
+
+      expect(res.status).toBe(400);
+    });
+
+    it('400 – rejects signup without mandatory legal consent', async () => {
+      const phone = `+1999555${Date.now().toString().slice(-4)}04`;
+      mockFirebaseValidation.mockResolvedValueOnce(
+        mockPhoneFirebaseToken(phone, false),
+      );
+
+      const res = await authedRequest(app)
+        .post('/api/v1/auth/signup')
+        .send({ uid: 'test-uid', uidToken: 'mock-token' });
 
       expect(res.status).toBe(400);
     });
@@ -373,7 +431,11 @@ describe('AuthController (e2e)', () => {
 
       const res = await authedRequest(app)
         .post('/api/v1/auth/signin-or-signup')
-        .send({ uid: 'test-uid', uidToken: 'mock-token' });
+        .send({
+          uid: 'test-uid',
+          uidToken: 'mock-token',
+          acceptedTermsAndPolicies: true,
+        });
 
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({
@@ -426,7 +488,11 @@ describe('AuthController (e2e)', () => {
 
       const res = await authedRequest(app)
         .post('/api/v1/auth/signin-or-signup')
-        .send({ uid: 'test-uid', uidToken: 'mock-token' });
+        .send({
+          uid: 'test-uid',
+          uidToken: 'mock-token',
+          acceptedTermsAndPolicies: true,
+        });
 
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({
@@ -476,7 +542,11 @@ describe('AuthController (e2e)', () => {
 
       const res = await authedRequest(app)
         .post('/api/v1/auth/signin-or-signup')
-        .send({ uid: 'test-uid', uidToken: 'mock-token' });
+        .send({
+          uid: 'test-uid',
+          uidToken: 'mock-token',
+          acceptedTermsAndPolicies: true,
+        });
 
       expect(res.status).toBe(401);
     });
@@ -511,8 +581,13 @@ describe('AuthController (e2e)', () => {
       seededUserId = user.id;
       allCreatedUserIds.push(user.id);
 
-      // Generate a real JWT the same way AuthTokenService would
-      validJwt = signTestAccessToken(jwtService, configService, user.id);
+      // Generate a real JWT with active session the same way AuthTokenService would
+      validJwt = await createTestSessionAndToken(
+        prisma,
+        jwtService,
+        configService,
+        user.id,
+      );
     });
 
     afterEach(() => mockFirebaseValidation.mockReset());
@@ -637,7 +712,12 @@ describe('AuthController (e2e)', () => {
       seededUserId = user.id;
       allCreatedUserIds.push(user.id);
 
-      validJwt = signTestAccessToken(jwtService, configService, user.id);
+      validJwt = await createTestSessionAndToken(
+        prisma,
+        jwtService,
+        configService,
+        user.id,
+      );
     });
 
     afterEach(() => mockFirebaseValidation.mockReset());
@@ -691,7 +771,12 @@ describe('AuthController (e2e)', () => {
       const user = await prisma.user.create({ data: {} });
       allCreatedUserIds.push(user.id);
 
-      validJwt = signTestAccessToken(jwtService, configService, user.id);
+      validJwt = await createTestSessionAndToken(
+        prisma,
+        jwtService,
+        configService,
+        user.id,
+      );
     });
 
     it('204 – signs out an authenticated user', async () => {
@@ -706,6 +791,128 @@ describe('AuthController (e2e)', () => {
       const res = await authedRequest(app).post('/api/v1/auth/signout');
 
       expect(res.status).toBe(401);
+    });
+  });
+
+  // =========================================================================
+  // POST /api/v1/auth/refresh
+  // =========================================================================
+  describe('POST /api/v1/auth/refresh', () => {
+    afterEach(() => mockFirebaseValidation.mockReset());
+
+    it('200 – rotates access and refresh tokens and rejects reuse of old refresh token (401)', async () => {
+      const phone = `+1999555${Date.now().toString().slice(-4)}61`;
+      mockFirebaseValidation.mockResolvedValueOnce(
+        mockPhoneFirebaseToken(phone, true),
+      );
+
+      const signupRes = await authedRequest(app)
+        .post('/api/v1/auth/signin-or-signup')
+        .send({
+          uid: 'test-uid',
+          uidToken: 'mock-token',
+          acceptedTermsAndPolicies: true,
+        });
+
+      expect(signupRes.status).toBe(200);
+      allCreatedUserIds.push(signupRes.body.userId as string);
+      const firstRefreshToken = signupRes.body.refreshToken as string;
+
+      // Act — rotate tokens
+      const refreshRes = await authedRequest(app)
+        .post('/api/v1/auth/refresh')
+        .send({ refreshToken: firstRefreshToken });
+
+      // Assert
+      expect(refreshRes.status).toBe(200);
+      expect(refreshRes.body.accessToken).toEqual(expect.any(String));
+      expect(refreshRes.body.refreshToken).toEqual(expect.any(String));
+      expect(refreshRes.body.refreshToken).not.toBe(firstRefreshToken);
+
+      // Move revokedAt outside grace window so reuse triggers breach containment
+      await prisma.userSession.updateMany({
+        where: {
+          userId: signupRes.body.userId as string,
+          revokedAt: { not: null },
+        },
+        data: { revokedAt: new Date(Date.now() - 120_000) },
+      });
+
+      // Act — reuse detection rejects rotated-out token outside grace window
+      const reuseRes = await authedRequest(app)
+        .post('/api/v1/auth/refresh')
+        .send({ refreshToken: firstRefreshToken });
+
+      expect(reuseRes.status).toBe(401);
+    });
+
+    it('400 – rejects missing refreshToken field', async () => {
+      const res = await authedRequest(app)
+        .post('/api/v1/auth/refresh')
+        .send({});
+
+      expect(res.status).toBe(400);
+    });
+  });
+
+  // =========================================================================
+  // DELETE /api/v1/auth/me
+  // =========================================================================
+  describe('DELETE /api/v1/auth/me', () => {
+    let deleteUserId: string;
+    let deleteJwt: string;
+
+    beforeAll(async () => {
+      const user = await prisma.user.create({ data: {} });
+      deleteUserId = user.id;
+      allCreatedUserIds.push(user.id);
+
+      deleteJwt = await createTestSessionAndToken(
+        prisma,
+        jwtService,
+        configService,
+        user.id,
+      );
+    });
+
+    it('401 – rejects unauthenticated request', async () => {
+      const res = await authedRequest(app)
+        .delete('/api/v1/auth/me')
+        .send({ confirmation: 'DELETE_MY_ACCOUNT' });
+
+      expect(res.status).toBe(401);
+    });
+
+    it('400 – rejects invalid confirmation phrase', async () => {
+      const res = await authedRequest(app)
+        .delete('/api/v1/auth/me')
+        .set('authorization', `Bearer ${deleteJwt}`)
+        .send({ confirmation: 'WRONG_CONFIRMATION' });
+
+      expect(res.status).toBe(400);
+    });
+
+    it('204 – soft-deletes user account and revokes active sessions', async () => {
+      const res = await authedRequest(app)
+        .delete('/api/v1/auth/me')
+        .set('authorization', `Bearer ${deleteJwt}`)
+        .send({
+          confirmation: 'DELETE_MY_ACCOUNT',
+          reason: 'E2E cleanup test',
+        });
+
+      expect(res.status).toBe(204);
+
+      const dbUser = await prisma.user.findUnique({
+        where: { id: deleteUserId },
+      });
+      expect(dbUser?.deletedAt).not.toBeNull();
+
+      // Subsequent authenticated call with same JWT must fail with 401
+      const postDeleteRes = await authedRequest(app)
+        .post('/api/v1/auth/signout')
+        .set('authorization', `Bearer ${deleteJwt}`);
+      expect(postDeleteRes.status).toBe(401);
     });
   });
 });

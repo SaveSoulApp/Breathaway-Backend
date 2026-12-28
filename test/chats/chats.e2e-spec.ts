@@ -17,7 +17,10 @@ import { ChatCryptoService } from '@modules/chats/services/chat-crypto.service';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 // Mock Supabase SDK for E2E Tests
 jest.mock('@supabase/supabase-js', () => ({
@@ -87,9 +90,15 @@ describe('ChatsController (e2e)', () => {
     seededUserId = user1.id;
     allCreatedUserIds.push(user1.id);
 
-    validJwt = signTestAccessToken(jwtService, configService, user1.id, {
-      secret: configService.get<string>('JWT_SECRET') || 'test-secret',
-    });
+    validJwt = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      user1.id,
+      {
+        secret: configService.get<string>('JWT_SECRET') || 'test-secret',
+      },
+    );
 
     // Seed matched user and establish reciprocal likes + active match
     const user2 = await prisma.user.create({ data: {} });
@@ -429,6 +438,51 @@ describe('ChatsController (e2e)', () => {
         .send({
           messageIds: [messageId],
         });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ success: true, deletedCount: 1 });
+    });
+
+    it('DELETE /api/v1/chats/:roomId/messages/:messageId - deletes a single message (200) and rejects non-UUID (400)', async () => {
+      mockSupabaseClient.single.mockResolvedValueOnce({
+        data: {
+          id: validRoomId,
+          userOneId: seededUserId,
+          userTwoId: matchedUserId,
+          wrappedRoomKey,
+          roomKeyId,
+        },
+        error: null,
+      });
+
+      const badRes = await authedRequest(app)
+        .delete(`/api/v1/chats/${validRoomId}/messages/not-a-uuid`)
+        .set('authorization', `Bearer ${validJwt}`);
+      expect(badRes.status).toBe(400);
+
+      const messageId = randomUUID();
+      mockSupabaseClient.single.mockResolvedValueOnce({
+        data: {
+          id: validRoomId,
+          userOneId: seededUserId,
+          userTwoId: matchedUserId,
+          wrappedRoomKey,
+          roomKeyId,
+        },
+        error: null,
+      });
+      mockSupabaseClient.in.mockResolvedValueOnce({
+        data: [{ id: messageId, senderId: seededUserId }],
+        error: null,
+      });
+      mockSupabaseClient.in.mockResolvedValueOnce({
+        count: 1,
+        error: null,
+      });
+
+      const res = await authedRequest(app)
+        .delete(`/api/v1/chats/${validRoomId}/messages/${messageId}`)
+        .set('authorization', `Bearer ${validJwt}`);
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ success: true, deletedCount: 1 });

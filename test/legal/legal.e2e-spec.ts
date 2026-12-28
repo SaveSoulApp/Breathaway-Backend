@@ -13,9 +13,18 @@ import { LegalModule } from '@modules/legal/legal.module';
 import {
   buildAdminAuthHeader,
   createAuthTestApp,
+  enrollTestAdminTotp,
+  generateFreshAdminTotpCode,
+  TEST_ADMIN_EMAIL,
 } from '../helpers/app-test.helper';
-import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  cleanupTestAdminUsers,
+  cleanupTestUsers,
+} from '../helpers/db-cleanup.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 describe('Legal Compliance & Consent (e2e)', () => {
   let app: INestApplication;
@@ -29,6 +38,7 @@ describe('Legal Compliance & Consent (e2e)', () => {
   let userId: string;
   let accessToken: string;
   let adminAuthHeader: string;
+  let adminTotpSecret: string;
   let publishedVersion: string;
 
   beforeAll(async () => {
@@ -42,8 +52,14 @@ describe('Legal Compliance & Consent (e2e)', () => {
     userId = user.id;
     createdUserIds.push(user.id);
 
-    accessToken = signTestAccessToken(jwtService, configService, userId);
+    accessToken = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      userId,
+    );
     adminAuthHeader = buildAdminAuthHeader();
+    adminTotpSecret = await enrollTestAdminTotp(app);
     publishedVersion = `99.0.${Date.now()}-${randomUUID().slice(0, 6)}`;
   });
 
@@ -59,6 +75,7 @@ describe('Legal Compliance & Consent (e2e)', () => {
       });
     }
     await cleanupTestUsers(prisma, createdUserIds);
+    await cleanupTestAdminUsers(prisma, [TEST_ADMIN_EMAIL]);
     await app.close();
   });
 
@@ -94,6 +111,10 @@ describe('Legal Compliance & Consent (e2e)', () => {
     const createRes = await request(app.getHttpServer() as App)
       .post('/api/v1/legal/admin/versions')
       .set('authorization', adminAuthHeader)
+      .set(
+        'x-admin-totp',
+        await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+      )
       .send(payload);
 
     // Assert
@@ -106,6 +127,10 @@ describe('Legal Compliance & Consent (e2e)', () => {
     const duplicateRes = await request(app.getHttpServer() as App)
       .post('/api/v1/legal/admin/versions')
       .set('authorization', adminAuthHeader)
+      .set(
+        'x-admin-totp',
+        await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+      )
       .send(payload);
 
     // Assert

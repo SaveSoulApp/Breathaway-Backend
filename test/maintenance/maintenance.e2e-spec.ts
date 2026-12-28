@@ -146,5 +146,28 @@ describe('MaintenanceController (e2e)', () => {
       // Assert
       expect(res.status).toBe(204);
     });
+
+    it('POST /api/v1/internal/jobs/rotate-instagram-token - returns 410 Gone (deprecated)', async () => {
+      // Act
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/internal/jobs/rotate-instagram-token')
+        .set('Authorization', `Bearer ${validOidcToken}`);
+
+      // Assert
+      expect(res.status).toBe(410);
+    });
+
+    it('POST /api/v1/internal/jobs/process-whatsapp-deliveries - returns delivery processing summary (200)', async () => {
+      // Act
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/internal/jobs/process-whatsapp-deliveries')
+        .set('Authorization', `Bearer ${validOidcToken}`);
+
+      // Assert
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('claimed');
+      expect(res.body).toHaveProperty('delivered');
+      expect(typeof res.body.claimed).toBe('number');
+    });
   });
 });

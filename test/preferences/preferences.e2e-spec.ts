@@ -7,7 +7,10 @@ import { PreferencesModule } from '@modules/preferences/preferences.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 describe('PreferencesController (e2e)', () => {
   let app: INestApplication;
@@ -44,7 +47,12 @@ describe('PreferencesController (e2e)', () => {
       seededUserId = user.id;
       allCreatedUserIds.push(user.id);
 
-      validJwt = signTestAccessToken(jwtService, configService, user.id);
+      validJwt = await createTestSessionAndToken(
+        prisma,
+        jwtService,
+        configService,
+        user.id,
+      );
     });
 
     it('GET /api/v1/preferences - returns default preferences', async () => {
@@ -101,6 +109,22 @@ describe('PreferencesController (e2e)', () => {
         });
 
       expect(res.status).toBe(400);
+    });
+
+    it('GET /api/v1/preferences/consents - rejects unauthenticated (401) and returns consent ledger history (200)', async () => {
+      const unauthRes = await authedRequest(app).get(
+        '/api/v1/preferences/consents',
+      );
+      expect(unauthRes.status).toBe(401);
+
+      const res = await authedRequest(app)
+        .get('/api/v1/preferences/consents?page=1&limit=10')
+        .set('authorization', `Bearer ${validJwt}`);
+
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body.data)).toBe(true);
+      expect(res.body.data.length).toBeGreaterThanOrEqual(2);
+      expect(res.body.meta).toBeDefined();
     });
   });
 });

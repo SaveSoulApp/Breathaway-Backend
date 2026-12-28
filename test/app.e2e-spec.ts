@@ -122,7 +122,7 @@ describe('AppController (e2e)', () => {
       imports: [
         ConfigModule.forRoot({
           isGlobal: true,
-          envFilePath: '.env.test',
+          envFilePath: ['.env.test', '.env'],
           cache: false,
         }),
         ThrottlerModule.forRootAsync({

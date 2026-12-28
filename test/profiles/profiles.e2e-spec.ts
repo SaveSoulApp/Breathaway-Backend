@@ -7,7 +7,10 @@ import { ProfilesModule } from '@modules/profiles/profiles.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 describe('ProfilesController (e2e)', () => {
   let app: INestApplication;
@@ -42,14 +45,24 @@ describe('ProfilesController (e2e)', () => {
       seededUserId = user1.id;
       allCreatedUserIds.push(user1.id);
 
-      validJwt = signTestAccessToken(jwtService, configService, user1.id);
+      validJwt = await createTestSessionAndToken(
+        prisma,
+        jwtService,
+        configService,
+        user1.id,
+      );
 
       // Seed second user
       const user2 = await prisma.user.create({ data: {} });
       secondUserId = user2.id;
       allCreatedUserIds.push(user2.id);
 
-      secondUserJwt = signTestAccessToken(jwtService, configService, user2.id);
+      secondUserJwt = await createTestSessionAndToken(
+        prisma,
+        jwtService,
+        configService,
+        user2.id,
+      );
     });
 
     it('POST /api/v1/profiles - creates a new profile', async () => {
@@ -159,7 +172,7 @@ describe('ProfilesController (e2e)', () => {
       const preDeleteRes = await authedRequest(app)
         .get('/api/v1/profiles')
         .set('authorization', `Bearer ${validJwt}`);
-      expect(preDeleteRes.status).toBe(404);
+      expect(preDeleteRes.status).toBe(200);
 
       const res = await authedRequest(app)
         .delete('/api/v1/profiles')

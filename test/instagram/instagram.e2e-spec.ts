@@ -2,33 +2,43 @@ import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { GcpSecretManagerService } from '@core/gcp-secret-manager/gcp-secret-manager.service';
+import { PrismaService } from '@infrastructure/database/prisma.service';
 import { InstagramModule } from '@modules/instagram/instagram.module';
 
 import {
   AppTestContext,
   buildAdminAuthHeader,
   createAuthTestApp,
+  enrollTestAdminTotp,
+  generateFreshAdminTotpCode,
+  TEST_ADMIN_EMAIL,
 } from '../helpers/app-test.helper';
+import { cleanupTestAdminUsers } from '../helpers/db-cleanup.helper';
 import { authedRequest } from '../helpers/request.helper';
 
 describe('InstagramController (e2e)', () => {
   let app: INestApplication;
+  let prisma: PrismaService;
   let configService: ConfigService;
   let gcpSecretManager: GcpSecretManagerService;
   let mockHttpClient: AppTestContext['mockHttpClient'];
   let adminAuthHeader: string;
+  let adminTotpSecret: string;
 
   beforeAll(async () => {
     const context = await createAuthTestApp([InstagramModule]);
     app = context.app;
+    prisma = context.prisma;
     configService = app.get(ConfigService);
     gcpSecretManager = app.get(GcpSecretManagerService);
     mockHttpClient = context.mockHttpClient;
 
     adminAuthHeader = buildAdminAuthHeader();
+    adminTotpSecret = await enrollTestAdminTotp(app);
   });
 
   afterAll(async () => {
+    await cleanupTestAdminUsers(prisma, [TEST_ADMIN_EMAIL]);
     await app.close();
   });
 
@@ -51,7 +61,7 @@ describe('InstagramController (e2e)', () => {
       expect(res.body).toMatchObject(mockResponse.data);
 
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',
@@ -91,13 +101,17 @@ describe('InstagramController (e2e)', () => {
 
       const res = await authedRequest(app)
         .get('/api/v1/instagram/refresh-env-token')
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        );
 
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject(mockResponse.data);
 
       expect(mockHttpClient.get).toHaveBeenCalledWith(
-        'https://graph.instagram.com/refresh_access_token',
+        'https://graph.facebook.com/refresh_access_token',
         {
           params: {
             grant_type: 'ig_refresh_token',

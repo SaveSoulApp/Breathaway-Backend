@@ -19,7 +19,10 @@ import {
   cleanupTestSubscriptionPlans,
   cleanupTestUsers,
 } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 describe('SubscriptionsController (e2e)', () => {
   let app: INestApplication;
@@ -51,7 +54,12 @@ describe('SubscriptionsController (e2e)', () => {
     testUserId = user.id;
     allCreatedUserIds.push(user.id);
 
-    testUserJwt = signTestAccessToken(jwtService, configService, user.id);
+    testUserJwt = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      user.id,
+    );
 
     // Seed test subscription plan
     const plan = await prisma.subscriptionPlan.create({
@@ -291,7 +299,8 @@ describe('SubscriptionsController (e2e)', () => {
       // Arrange
       const otherUser = await prisma.user.create({ data: {} });
       allCreatedUserIds.push(otherUser.id);
-      const otherUserJwt = signTestAccessToken(
+      const otherUserJwt = await createTestSessionAndToken(
+        prisma,
         jwtService,
         configService,
         otherUser.id,

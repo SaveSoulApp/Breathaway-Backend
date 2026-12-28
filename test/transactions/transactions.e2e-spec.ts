@@ -13,8 +13,12 @@ import { TransactionsModule } from '@modules/transactions/transactions.module';
 import {
   buildAdminAuthHeader,
   createAuthTestApp,
+  createTestAdminStepUpToken,
+  enrollTestAdminTotp,
+  TEST_ADMIN_EMAIL,
 } from '../helpers/app-test.helper';
 import {
+  cleanupTestAdminUsers,
   cleanupTestTransactions,
   cleanupTestUsers,
 } from '../helpers/db-cleanup.helper';
@@ -24,6 +28,7 @@ describe('TransactionsController (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let adminAuthHeader: string;
+  let adminStepUpToken: string;
 
   const allCreatedUserIds: string[] = [];
   const allCreatedTransactionIds: string[] = [];
@@ -38,6 +43,8 @@ describe('TransactionsController (e2e)', () => {
     prisma = context.prisma;
 
     adminAuthHeader = buildAdminAuthHeader();
+    const totpSecret = await enrollTestAdminTotp(app);
+    adminStepUpToken = await createTestAdminStepUpToken(app, totpSecret);
 
     // Seed test user
     const user = await prisma.user.create({ data: {} });
@@ -67,6 +74,7 @@ describe('TransactionsController (e2e)', () => {
   afterAll(async () => {
     await cleanupTestTransactions(prisma, allCreatedTransactionIds);
     await cleanupTestUsers(prisma, allCreatedUserIds);
+    await cleanupTestAdminUsers(prisma, [TEST_ADMIN_EMAIL]);
     await app.close();
   });
 
@@ -98,7 +106,8 @@ describe('TransactionsController (e2e)', () => {
       // Act
       const res = await authedRequest(app)
         .get('/api/v1/admin/transactions')
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set('x-admin-stepup-token', adminStepUpToken);
 
       // Assert
       expect(res.status).toBe(200);
@@ -120,7 +129,8 @@ describe('TransactionsController (e2e)', () => {
         .get(
           `/api/v1/admin/transactions?gateway=REVENUECAT&status=COMPLETED&limit=10&page=1`,
         )
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set('x-admin-stepup-token', adminStepUpToken);
 
       // Assert
       expect(res.status).toBe(200);
@@ -135,7 +145,8 @@ describe('TransactionsController (e2e)', () => {
       // Act
       const res = await authedRequest(app)
         .get(`/api/v1/admin/transactions?page=0&limit=999`)
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set('x-admin-stepup-token', adminStepUpToken);
 
       // Assert
       expect(res.status).toBe(400);
@@ -147,7 +158,8 @@ describe('TransactionsController (e2e)', () => {
       // Act
       const res = await authedRequest(app)
         .get(`/api/v1/admin/transactions/${seededTransactionId}`)
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set('x-admin-stepup-token', adminStepUpToken);
 
       // Assert
       expect(res.status).toBe(200);
@@ -161,7 +173,8 @@ describe('TransactionsController (e2e)', () => {
       // Act
       const res = await authedRequest(app)
         .get('/api/v1/admin/transactions/01H1V1ABCD2EF3GH4JK5LM6NP7')
-        .set('authorization', adminAuthHeader);
+        .set('authorization', adminAuthHeader)
+        .set('x-admin-stepup-token', adminStepUpToken);
 
       // Assert
       expect(res.status).toBe(404);
