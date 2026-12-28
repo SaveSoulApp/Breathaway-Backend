@@ -672,7 +672,7 @@ describe('AdminOidcAuthGuard', () => {
 
       it('should strip query strings from logged route metadata', async () => {
         jest
-          .spyOn(redisGuard['oAuth2Client'], 'verifyIdToken')
+          .spyOn(redisGuard['oAuth2Client'] as any, 'verifyIdToken')
           .mockResolvedValue({
             getPayload: () => ({
               aud: 'https://api.breathaway.com',
