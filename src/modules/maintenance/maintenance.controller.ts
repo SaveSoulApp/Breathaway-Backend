@@ -19,6 +19,7 @@ import { SkipClientIdentity } from '@common/decorators/skip-client-identity.deco
 import { GcpOidcAuthGuard } from '@common/guards';
 import {
   createLazyServiceAccessor,
+  type LazyLoaderLogger,
   unwrapModuleExports,
 } from '@common/utils/lazy-module.utils';
 import { BaseController } from '@core/base';
@@ -29,16 +30,20 @@ import type { PaymentsReconciliationService } from '@modules/payments/payments.r
 import { RotateInstagramTokenResponseDto } from './dto';
 import type { MaintenanceService } from './maintenance.service';
 
-async function loadMaintenanceWorkerExports(): Promise<
-  typeof import('./maintenance-worker.module')
-> {
+async function loadMaintenanceWorkerExports(
+  logger?: LazyLoaderLogger,
+): Promise<typeof import('./maintenance-worker.module')> {
   if (process.env.JEST_WORKER_ID) {
     return (
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       require('./maintenance-worker.module') as typeof import('./maintenance-worker.module')
     );
   }
-  return unwrapModuleExports(await import('./maintenance-worker.module.js'));
+  return unwrapModuleExports(
+    await import('./maintenance-worker.module.js'),
+    'MaintenanceWorkerModule',
+    logger,
+  );
 }
 
 @ApiTags('Internal Jobs')
@@ -70,8 +75,9 @@ export class MaintenanceController extends BaseController {
     super(logger);
     const getLazyService = createLazyServiceAccessor(
       lazyModuleLoader,
-      loadMaintenanceWorkerExports,
+      () => loadMaintenanceWorkerExports(this.logger),
       (mod) => mod.MaintenanceWorkerModule,
+      { logger: this.logger, contextName: 'MaintenanceWorkerModule' },
     );
     this.getMaintenanceService = () =>
       getLazyService((m) => m.MaintenanceService);

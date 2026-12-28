@@ -12,6 +12,41 @@ const distDir = path.join(projectRoot, 'dist');
 const outDir = path.join(distDir, 'bundle');
 
 /**
+ * Discovers all `*-worker.module.ts` entrypoints under `src/modules/` so new
+ * lazily loaded worker modules are automatically code-split without manual
+ * edits to `bundle.mjs`.
+ */
+function discoverWorkerEntryPoints(modulesRoot) {
+  const workers = {};
+  const skippedDirs = new Set(['tests', 'dto', 'node_modules']);
+
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!skippedDirs.has(entry.name)) {
+          walk(path.join(dir, entry.name));
+        }
+        continue;
+      }
+
+      if (entry.isFile() && entry.name.endsWith('-worker.module.ts')) {
+        const entryName = path.basename(entry.name, '.ts');
+        const fullPath = path.join(dir, entry.name);
+        if (workers[entryName]) {
+          throw new Error(
+            `Duplicate lazy worker entry name "${entryName}" found at ${fullPath} and ${workers[entryName]}`,
+          );
+        }
+        workers[entryName] = fullPath;
+      }
+    }
+  };
+
+  walk(modulesRoot);
+  return workers;
+}
+
+/**
  * Entry points built directly from TypeScript source with code splitting so
  * shared modules keep a single runtime identity while lazy workers & Swagger
  * stay in separate deferred chunks without running a slow `tsc` emit pass.
@@ -19,18 +54,7 @@ const outDir = path.join(distDir, 'bundle');
 const ENTRY_POINTS = {
   main: path.join(srcDir, 'main.ts'),
   'swagger.config': path.join(srcDir, 'config/swagger.config.ts'),
-  'dsar-export-worker.module': path.join(
-    srcDir,
-    'modules/users/dsar-export-worker.module.ts',
-  ),
-  'reports-worker.module': path.join(
-    srcDir,
-    'modules/reports/reports-worker.module.ts',
-  ),
-  'maintenance-worker.module': path.join(
-    srcDir,
-    'modules/maintenance/maintenance-worker.module.ts',
-  ),
+  ...discoverWorkerEntryPoints(path.join(srcDir, 'modules')),
 };
 
 /**

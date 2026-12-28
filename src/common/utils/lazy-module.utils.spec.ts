@@ -23,6 +23,57 @@ describe('lazy-module.utils', () => {
       expect(result.BarModule).toBe(BarModule);
       expect(result.BarService).toBe(BarService);
     });
+
+    it('logs and throws when module namespace is null or non-object', () => {
+      const logger = { error: jest.fn() };
+
+      expect(() =>
+        unwrapModuleExports(null as unknown as object, 'BrokenMod', logger),
+      ).toThrow('Failed to unwrap lazy module "BrokenMod"');
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('BrokenMod'),
+        expect.objectContaining({
+          step: 'unwrap_module_exports_invalid_namespace',
+          contextName: 'BrokenMod',
+        }),
+      );
+    });
+
+    it('logs and throws when mod.default is non-object (malformed interop)', () => {
+      const logger = { error: jest.fn() };
+
+      expect(() =>
+        unwrapModuleExports(
+          { default: 'not-an-object' } as unknown as object,
+          'BadDefaultMod',
+          logger,
+        ),
+      ).toThrow(
+        'Malformed default export while loading lazy module "BadDefaultMod"',
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('BadDefaultMod'),
+        expect.objectContaining({
+          step: 'unwrap_module_exports_invalid_default',
+          contextName: 'BadDefaultMod',
+        }),
+      );
+    });
+
+    it('logs and throws when resolved module has zero exports', () => {
+      const logger = { error: jest.fn() };
+
+      expect(() => unwrapModuleExports({}, 'EmptyMod', logger)).toThrow(
+        'Lazy module "EmptyMod" resolved with no exports',
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('EmptyMod'),
+        expect.objectContaining({
+          step: 'unwrap_module_exports_empty',
+          contextName: 'EmptyMod',
+        }),
+      );
+    });
   });
 
   describe('createLazyServiceAccessor', () => {
@@ -98,6 +149,77 @@ describe('lazy-module.utils', () => {
         serviceAInstance,
       );
       expect(lazyModuleLoader.load).toHaveBeenCalledTimes(2);
+    });
+
+    it('logs and throws when module selector returns undefined', async () => {
+      const logger = { error: jest.fn() };
+      const lazyModuleLoader = {
+        load: jest.fn(),
+      } as unknown as LazyModuleLoader;
+
+      const getService = createLazyServiceAccessor(
+        lazyModuleLoader,
+        async () => ({ WrongExport: MockModule }),
+        (m) => (m as unknown as { MissingModule: Type<unknown> }).MissingModule,
+        { logger, contextName: 'MissingWorkerModule' },
+      );
+
+      await expect(getService(() => MockServiceA)).rejects.toThrow(
+        'Invalid lazy module export in "MissingWorkerModule"',
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('MissingWorkerModule'),
+        expect.objectContaining({
+          step: 'lazy_load_module_invalid',
+          contextName: 'MissingWorkerModule',
+          availableKeys: ['WrongExport'],
+        }),
+      );
+    });
+
+    it('logs and throws when service token selector returns undefined or instance is missing', async () => {
+      const logger = { error: jest.fn() };
+      const mockModuleRef = {
+        get: jest.fn().mockReturnValue(undefined),
+      } as unknown as ModuleRef;
+
+      const lazyModuleLoader = {
+        load: jest.fn().mockResolvedValue(mockModuleRef),
+      } as unknown as LazyModuleLoader;
+
+      const getService = createLazyServiceAccessor(
+        lazyModuleLoader,
+        async () => ({ MockModule, MockServiceA }),
+        (m) => m.MockModule,
+        { logger, contextName: 'MockWorkerModule' },
+      );
+
+      await expect(
+        getService(
+          (m) =>
+            (m as unknown as { MissingService: Type<MockServiceA> })
+              .MissingService,
+        ),
+      ).rejects.toThrow('Invalid lazy service token in "MockWorkerModule"');
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('MockWorkerModule'),
+        expect.objectContaining({
+          step: 'lazy_load_service_token_invalid',
+          contextName: 'MockWorkerModule',
+        }),
+      );
+
+      await expect(getService((m) => m.MockServiceA)).rejects.toThrow(
+        'Lazy service "MockServiceA" was not found in loaded module "MockWorkerModule"',
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('MockServiceA'),
+        expect.objectContaining({
+          step: 'lazy_load_service_not_found',
+          contextName: 'MockWorkerModule',
+          serviceName: 'MockServiceA',
+        }),
+      );
     });
   });
 

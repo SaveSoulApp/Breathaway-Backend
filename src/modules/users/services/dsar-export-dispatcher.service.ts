@@ -3,6 +3,7 @@ import { LazyModuleLoader } from '@nestjs/core';
 
 import {
   createLazyServiceAccessor,
+  type LazyLoaderLogger,
   unwrapModuleExports,
 } from '@common/utils/lazy-module.utils';
 import { BaseService } from '@core/base';
@@ -12,16 +13,20 @@ import { PubSubListener } from '@modules/pubsub/pubsub.decorator';
 
 import type { DsarExportWorkerService } from './dsar-export-worker.service';
 
-async function loadDsarWorkerExports(): Promise<
-  typeof import('../dsar-export-worker.module')
-> {
+async function loadDsarWorkerExports(
+  logger?: LazyLoaderLogger,
+): Promise<typeof import('../dsar-export-worker.module')> {
   if (process.env.JEST_WORKER_ID) {
     return (
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       require('../dsar-export-worker.module') as typeof import('../dsar-export-worker.module')
     );
   }
-  return unwrapModuleExports(await import('../dsar-export-worker.module.js'));
+  return unwrapModuleExports(
+    await import('../dsar-export-worker.module.js'),
+    'DsarExportWorkerModule',
+    logger,
+  );
 }
 
 /**
@@ -39,8 +44,9 @@ export class DsarExportDispatcherService extends BaseService {
     super(logger);
     const getLazyService = createLazyServiceAccessor(
       lazyModuleLoader,
-      loadDsarWorkerExports,
+      () => loadDsarWorkerExports(this.logger),
       (mod) => mod.DsarExportWorkerModule,
+      { logger: this.logger, contextName: 'DsarExportWorkerModule' },
     );
     this.getDsarWorkerService = () =>
       getLazyService((m) => m.DsarExportWorkerService);

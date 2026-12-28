@@ -11,6 +11,7 @@ import { ApiStandardErrors } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import {
   createLazyServiceAccessor,
+  type LazyLoaderLogger,
   unwrapModuleExports,
 } from '@common/utils/lazy-module.utils';
 import { BaseController } from '@core/base';
@@ -30,16 +31,20 @@ import {
 } from './dto';
 import type { ReportsService } from './reports.service';
 
-async function loadReportsWorkerExports(): Promise<
-  typeof import('./reports-worker.module')
-> {
+async function loadReportsWorkerExports(
+  logger?: LazyLoaderLogger,
+): Promise<typeof import('./reports-worker.module')> {
   if (process.env.JEST_WORKER_ID) {
     return (
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       require('./reports-worker.module') as typeof import('./reports-worker.module')
     );
   }
-  return unwrapModuleExports(await import('./reports-worker.module.js'));
+  return unwrapModuleExports(
+    await import('./reports-worker.module.js'),
+    'ReportsWorkerModule',
+    logger,
+  );
 }
 
 /**
@@ -67,8 +72,9 @@ export class ReportsController extends BaseController {
     super(logger);
     const getLazyService = createLazyServiceAccessor(
       lazyModuleLoader,
-      loadReportsWorkerExports,
+      () => loadReportsWorkerExports(this.logger),
       (mod) => mod.ReportsWorkerModule,
+      { logger: this.logger, contextName: 'ReportsWorkerModule' },
     );
     this.getReportsService = () => getLazyService((m) => m.ReportsService);
   }
