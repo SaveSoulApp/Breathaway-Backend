@@ -70,7 +70,28 @@ describe('NotificationsAdminController', () => {
         category: NotificationCategory.SYSTEM,
       };
 
-      service.dispatch.mockResolvedValue();
+      service.dispatch.mockResolvedValue(1);
+
+      const result: SendNotificationResponseDto = await controller.send(dto);
+
+      expect(service.dispatch).toHaveBeenCalledWith(dto);
+      expect(result).toEqual({
+        success: true,
+        message: 'Notification dispatch requested for 1 users',
+        userCount: 1,
+      });
+    });
+
+    it('should dispatch a notification targeted by phoneNumbers and countryCode', async () => {
+      const dto: SendNotificationRequestDto = {
+        phoneNumbers: ['9876543210'],
+        countryCode: '+91',
+        channels: [NotificationChannel.WHATSAPP],
+        type: NotificationType.WELCOME,
+        category: NotificationCategory.SYSTEM,
+      };
+
+      service.dispatch.mockResolvedValue(1);
 
       const result: SendNotificationResponseDto = await controller.send(dto);
 

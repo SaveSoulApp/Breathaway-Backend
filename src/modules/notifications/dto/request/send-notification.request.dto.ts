@@ -1,6 +1,7 @@
-import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
+  ArrayNotEmpty,
   IsArray,
   IsEnum,
   IsInt,
@@ -8,8 +9,10 @@ import {
   IsObject,
   IsOptional,
   IsString,
-  ArrayNotEmpty,
+  Matches,
+  ValidateIf,
 } from 'class-validator';
+
 import { NotificationCategory } from '../../enums/notification-category.enum';
 import { NotificationChannel } from '../../enums/notification-channel.enum';
 import { NotificationPriority } from '../../enums/notification-priority.enum';
@@ -27,16 +30,43 @@ export class SendNotificationRequestDto {
   @IsOptional()
   channels?: NotificationChannel[] = [NotificationChannel.PUSH];
 
-  @ApiProperty({
-    description: 'List of user IDs to send the notification to',
+  @ApiPropertyOptional({
+    description:
+      'List of user IDs to send the notification to (required unless phoneNumbers is provided)',
     type: [String],
-    example: ['user-1', 'user-2'],
+    example: ['01J8VXYZ000000000000000001'],
   })
+  @ValidateIf((o: SendNotificationRequestDto) => !o.phoneNumbers?.length)
   @IsArray()
   @ArrayNotEmpty()
   @IsString({ each: true })
   @IsNotEmpty({ each: true })
-  userIds: string[];
+  userIds?: string[];
+
+  @ApiPropertyOptional({
+    description:
+      'List of target user phone numbers (E.164 format such as +919876543210, or local numbers paired with countryCode)',
+    type: [String],
+    example: ['+919876543210'],
+  })
+  @ValidateIf((o: SendNotificationRequestDto) => !o.userIds?.length)
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  phoneNumbers?: string[];
+
+  @ApiPropertyOptional({
+    description:
+      'Default country dialing code (e.g. +91) prepended to phoneNumbers that omit a leading + prefix',
+    example: '+91',
+  })
+  @IsString()
+  @IsOptional()
+  @Matches(/^\+?\d{1,4}$/, {
+    message: 'countryCode must be a valid dialing prefix such as +91 or 91',
+  })
+  countryCode?: string;
 
   @ApiPropertyOptional({
     description:

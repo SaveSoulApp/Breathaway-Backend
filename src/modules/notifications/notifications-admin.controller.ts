@@ -69,12 +69,14 @@ export class NotificationsAdminController extends BaseController {
   async send(
     @Body() dto: SendNotificationRequestDto,
   ): Promise<SendNotificationResponseDto> {
-    await this.notificationsService.dispatch(dto);
+    const resolvedCount = await this.notificationsService.dispatch(dto);
+    const userCount =
+      resolvedCount ?? dto.userIds?.length ?? dto.phoneNumbers?.length ?? 0;
 
     return {
       success: true,
-      message: `Notification dispatch requested for ${dto.userIds.length} users`,
-      userCount: dto.userIds.length,
+      message: `Notification dispatch requested for ${userCount} users`,
+      userCount,
     };
   }
 }
