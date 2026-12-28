@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'crypto';
 
-import { KeyManagementServiceClient } from '@google-cloud/kms';
+import type { KeyManagementServiceClient } from '@google-cloud/kms';
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -26,7 +26,7 @@ import { IKeyManager } from './key-manager.interface';
  */
 @Injectable()
 export class CloudKmsKeyManager implements IKeyManager, OnModuleDestroy {
-  private readonly client = new KeyManagementServiceClient();
+  private client?: KeyManagementServiceClient;
   private readonly kmsKeys: Map<string, string> = new Map(); // keyId → KMS key name
   private readonly activeKeyId: string;
   private readonly hmacKey: Buffer;
@@ -89,7 +89,23 @@ export class CloudKmsKeyManager implements IKeyManager, OnModuleDestroy {
 
   async onModuleDestroy() {
     this.unwrappedKeyCache.clear();
-    await safeCloseClient(this.client, this.logger, 'KMS');
+    if (this.client) {
+      await safeCloseClient(this.client, this.logger, 'KMS');
+    }
+  }
+
+  /**
+   * Lazily requires and instantiates the Cloud KMS gRPC client on first use
+   * so container cold starts pay zero `@google-cloud/kms` parse/load cost.
+   */
+  private getClient(): KeyManagementServiceClient {
+    if (!this.client) {
+      const kmsPkg =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('@google-cloud/kms') as typeof import('@google-cloud/kms');
+      this.client = new kmsPkg.KeyManagementServiceClient();
+    }
+    return this.client;
   }
 
   /**
@@ -99,8 +115,9 @@ export class CloudKmsKeyManager implements IKeyManager, OnModuleDestroy {
     plaintextKey: Buffer,
   ): Promise<{ wrappedKey: Buffer; keyId: string }> {
     const kmsKeyName = this.kmsKeys.get(this.activeKeyId)!;
+    const client = this.getClient();
 
-    const [result] = await this.client.encrypt({
+    const [result] = await client.encrypt({
       name: kmsKeyName,
       plaintext: plaintextKey,
     });
@@ -130,7 +147,8 @@ export class CloudKmsKeyManager implements IKeyManager, OnModuleDestroy {
       return cachedKey;
     }
 
-    const [result] = await this.client.decrypt({
+    const client = this.getClient();
+    const [result] = await client.decrypt({
       name: kmsKeyName,
       ciphertext: wrappedKey,
     });

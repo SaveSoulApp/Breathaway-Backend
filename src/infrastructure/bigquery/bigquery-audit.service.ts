@@ -1,6 +1,7 @@
+import type { BigQuery } from '@google-cloud/bigquery';
 import { Injectable } from '@nestjs/common';
+
 import { ConfigService } from '@nestjs/config';
-import { BigQuery } from '@google-cloud/bigquery';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
@@ -15,7 +16,7 @@ import { LoggerService } from '@core/logger';
  */
 @Injectable()
 export class BigQueryAuditService extends BaseService {
-  private readonly bigquery: BigQuery;
+  private bigquery?: BigQuery;
   private readonly projectId: string;
   private readonly datasetId: string;
   private readonly tableId: string;
@@ -33,8 +34,19 @@ export class BigQueryAuditService extends BaseService {
       'audit_logs_dataset';
     this.tableId =
       this.configService.get<string>('AUDIT_BIGQUERY_TABLE') ?? 'events';
+  }
 
-    this.bigquery = new BigQuery({ projectId: this.projectId });
+  /**
+   * Lazily requires and instantiates the BigQuery client on first audit query.
+   */
+  private getClient(): BigQuery {
+    if (!this.bigquery) {
+      const bigQueryPkg =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('@google-cloud/bigquery') as typeof import('@google-cloud/bigquery');
+      this.bigquery = new bigQueryPkg.BigQuery({ projectId: this.projectId });
+    }
+    return this.bigquery;
   }
 
   /**
@@ -73,7 +85,7 @@ export class BigQueryAuditService extends BaseService {
     try {
       this.logger.debug('Executing BigQuery audit log query for DSAR', ctx);
 
-      const [rows] = await this.bigquery.query({
+      const [rows] = await this.getClient().query({
         query,
         params: { userId, limit },
       });

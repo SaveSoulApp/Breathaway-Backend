@@ -4,8 +4,7 @@ import { PassThrough } from 'stream';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DsarExportStatus } from '@prisma/client';
-import archiver, { Archiver, ArchiverOptions } from 'archiver';
-import archiverZipEncrypted from 'archiver-zip-encrypted';
+import type { Archiver, ArchiverOptions } from 'archiver';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
@@ -59,10 +58,34 @@ export class DsarExportWorkerService extends BaseService {
     this.retentionDays = Number(
       this.configService.get<number>('DSAR_EXPORT_RETENTION_DAYS') ?? 7,
     );
+  }
 
-    if (!archiver.isRegisteredFormat('zip-encrypted')) {
-      archiver.registerFormat('zip-encrypted', archiverZipEncrypted);
+  /**
+   * Lazily loads `archiver` and registers `zip-encrypted` only when assembling a DSAR archive.
+   */
+  private getArchiver(): typeof import('archiver') {
+    const archiverModule =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('archiver') as typeof import('archiver') & {
+        default?: typeof import('archiver');
+      };
+    const resolvedArchiver = archiverModule.default ?? archiverModule;
+
+    if (!resolvedArchiver.isRegisteredFormat('zip-encrypted')) {
+      const zipEncryptedModule =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('archiver-zip-encrypted') as unknown as {
+          default?: unknown;
+        };
+      resolvedArchiver.registerFormat(
+        'zip-encrypted',
+        (zipEncryptedModule.default ?? zipEncryptedModule) as Parameters<
+          typeof resolvedArchiver.registerFormat
+        >[1],
+      );
     }
+
+    return resolvedArchiver;
   }
 
   /**
@@ -359,11 +382,9 @@ export class DsarExportWorkerService extends BaseService {
       passThrough.pipe(gcsWriteStream);
 
       // Create streaming ZIP archive (password-protected if passphrase provided)
+      const archiver = this.getArchiver();
       let archive: Archiver;
       if (passphrase) {
-        if (!archiver.isRegisteredFormat('zip-encrypted')) {
-          archiver.registerFormat('zip-encrypted', archiverZipEncrypted);
-        }
         archive = archiver.create('zip-encrypted', {
           zlib: { level: 9 },
           encryptionMethod: DsarExportWorkerService.ENCRYPTION_METHOD,
