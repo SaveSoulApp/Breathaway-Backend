@@ -13,7 +13,10 @@ import {
 import { parsePhoneNumberWithError } from 'libphonenumber-js';
 
 import { serializeError } from '@common/utils/error.utils';
-import { maskPhoneNumber } from '@common/utils/phone.utils';
+import {
+  maskPhoneNumber,
+  normalizeDialingPrefix,
+} from '@common/utils/phone.utils';
 import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { CryptoUtils } from '@core/crypto/crypto.utils';
@@ -175,11 +178,7 @@ export class NotificationsService extends BaseService {
       return [...new Set(baseUserIds)];
     }
 
-    const normalizedCountryCode = dto.countryCode?.trim()
-      ? dto.countryCode.trim().startsWith('+')
-        ? dto.countryCode.trim()
-        : `+${dto.countryCode.trim()}`
-      : undefined;
+    const normalizedCountryCode = normalizeDialingPrefix(dto.countryCode);
 
     const parsedTargets = rawPhones.map((rawPhone) => {
       const compact = rawPhone.replace(/[\s()-]/g, '');
@@ -231,32 +230,37 @@ export class NotificationsService extends BaseService {
 
     const userIdByHashHex = new Map<string, string>();
     const hashes = hashEntries.map((entry) => entry.hash);
+    const BATCH_SIZE = 500;
 
-    const credentials = await this.prisma.authCredential.findMany({
-      where: {
-        type: AuthCredentialType.PHONE,
-        valueHash: { in: hashes },
-        deletedAt: null,
-      },
-      select: {
-        userId: true,
-        valueHash: true,
-      },
-    });
+    for (let i = 0; i < hashes.length; i += BATCH_SIZE) {
+      const hashBatch = hashes.slice(i, i + BATCH_SIZE);
+      const credentials = await this.prisma.authCredential.findMany({
+        where: {
+          type: AuthCredentialType.PHONE,
+          valueHash: { in: hashBatch },
+          deletedAt: null,
+        },
+        select: {
+          userId: true,
+          valueHash: true,
+        },
+      });
 
-    for (const cred of credentials) {
-      userIdByHashHex.set(CryptoUtils.toHex(cred.valueHash), cred.userId);
+      for (const cred of credentials) {
+        userIdByHashHex.set(CryptoUtils.toHex(cred.valueHash), cred.userId);
+      }
     }
 
     const remainingHashes = hashEntries
       .filter((entry) => !userIdByHashHex.has(entry.hashHex))
       .map((entry) => entry.hash);
 
-    if (remainingHashes.length > 0) {
+    for (let i = 0; i < remainingHashes.length; i += BATCH_SIZE) {
+      const hashBatch = remainingHashes.slice(i, i + BATCH_SIZE);
       const identities = await this.prisma.identity.findMany({
         where: {
           type: IdentityType.PHONE,
-          publicValueHash: { in: remainingHashes },
+          publicValueHash: { in: hashBatch },
           userId: { not: null },
           deletedAt: null,
         },

@@ -10,13 +10,29 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Validate,
   ValidateIf,
+  type ValidationArguments,
+  ValidatorConstraint,
+  type ValidatorConstraintInterface,
 } from 'class-validator';
 
 import { NotificationCategory } from '../../enums/notification-category.enum';
 import { NotificationChannel } from '../../enums/notification-channel.enum';
 import { NotificationPriority } from '../../enums/notification-priority.enum';
 import { NotificationType } from '../../enums/notification-type.enum';
+
+@ValidatorConstraint({ name: 'HasNotificationTarget', async: false })
+class HasNotificationTargetConstraint implements ValidatorConstraintInterface {
+  validate(_value: unknown, args: ValidationArguments): boolean {
+    const dto = args.object as SendNotificationRequestDto;
+    return dto.userIds !== undefined || dto.phoneNumbers !== undefined;
+  }
+
+  defaultMessage(): string {
+    return 'Either userIds or phoneNumbers must be provided';
+  }
+}
 
 export class SendNotificationRequestDto {
   @ApiPropertyOptional({
@@ -36,7 +52,7 @@ export class SendNotificationRequestDto {
     type: [String],
     example: ['01J8VXYZ000000000000000001'],
   })
-  @ValidateIf((o: SendNotificationRequestDto) => !o.phoneNumbers?.length)
+  @ValidateIf((o: SendNotificationRequestDto) => o.userIds !== undefined)
   @IsArray()
   @ArrayNotEmpty()
   @IsString({ each: true })
@@ -49,7 +65,7 @@ export class SendNotificationRequestDto {
     type: [String],
     example: ['+919876543210'],
   })
-  @ValidateIf((o: SendNotificationRequestDto) => !o.userIds?.length)
+  @ValidateIf((o: SendNotificationRequestDto) => o.phoneNumbers !== undefined)
   @IsArray()
   @ArrayNotEmpty()
   @IsString({ each: true })
@@ -90,6 +106,7 @@ export class SendNotificationRequestDto {
     description: 'Type of the notification',
     enum: NotificationType,
   })
+  @Validate(HasNotificationTargetConstraint)
   @IsEnum(NotificationType)
   type: NotificationType;
 

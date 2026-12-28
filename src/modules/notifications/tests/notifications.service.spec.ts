@@ -226,6 +226,36 @@ describe('NotificationsService', () => {
       );
       expect(pubSubPublisherService.publish).not.toHaveBeenCalled();
     });
+
+    it('should batch phone hash lookups in chunks of 500 when more than 500 phoneNumbers are provided', async () => {
+      const phoneNumbers = Array.from({ length: 505 }, (_, i) => {
+        const suffix = String(1000 + i).padStart(4, '0');
+        return `+91987654${suffix}`;
+      });
+      const dto: SendNotificationRequestDto = {
+        phoneNumbers,
+        channels: [NotificationChannel.PUSH],
+        type: NotificationType.SYSTEM_ALERT,
+        category: NotificationCategory.SYSTEM,
+      };
+
+      (prismaService.authCredential.findMany as jest.Mock).mockImplementation(
+        ({ where }: { where: { valueHash: { in: Uint8Array[] } } }) =>
+          Promise.resolve(
+            where.valueHash.in.map((hash, idx) => ({
+              userId: `user-${Buffer.from(hash).toString()}-${idx}`,
+              valueHash: hash,
+            })),
+          ),
+      );
+      pubSubPublisherService.publish.mockResolvedValue('msg-id');
+
+      const count = await service.dispatch(dto);
+
+      expect(count).toBe(505);
+      expect(prismaService.authCredential.findMany).toHaveBeenCalledTimes(2);
+      expect(prismaService.identity.findMany).not.toHaveBeenCalled();
+    });
   });
 
   describe('processSendRequest', () => {

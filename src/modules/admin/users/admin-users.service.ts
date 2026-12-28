@@ -1,11 +1,14 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { AuthCredentialType, IdentityType, Prisma } from '@prisma/client';
-import { type CountryCode, getCountryCallingCode } from 'libphonenumber-js';
 
 import { SortOrder } from '@common/enums';
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { normalizeIdentityValue } from '@common/utils/identity.utils';
+import {
+  formatE164FromDigits,
+  resolveCallingCodeFromIso,
+} from '@common/utils/phone.utils';
 import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
@@ -261,7 +264,7 @@ export class AdminUsersService extends BaseService {
     const candidateDigits = new Set<string>([digits]);
 
     if (!trimmed.startsWith('+') && countryCode) {
-      const callingCode = this.resolveCallingCode(countryCode);
+      const callingCode = resolveCallingCodeFromIso(countryCode);
       if (callingCode) {
         candidateDigits.add(`${callingCode}${digits}`);
       }
@@ -314,14 +317,6 @@ export class AdminUsersService extends BaseService {
     }
 
     return parsed;
-  }
-
-  private resolveCallingCode(countryCode: string): string | null {
-    try {
-      return getCountryCallingCode(countryCode.toUpperCase() as CountryCode);
-    } catch {
-      return null;
-    }
   }
 
   private async mapAndDecryptRows(
@@ -378,7 +373,7 @@ export class AdminUsersService extends BaseService {
     try {
       const decrypted =
         await this.identityCryptoService.decryptPublicValue(payload);
-      return this.formatDecryptedPhone(decrypted);
+      return formatE164FromDigits(decrypted);
     } catch (error) {
       this.logger.warn('Failed to decrypt phone number for admin user row', {
         userId: row.id,
@@ -387,20 +382,6 @@ export class AdminUsersService extends BaseService {
       });
       return null;
     }
-  }
-
-  private formatDecryptedPhone(raw: string | null | undefined): string | null {
-    if (!raw) {
-      return null;
-    }
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      return null;
-    }
-    if (trimmed.startsWith('+')) {
-      return trimmed;
-    }
-    return /^\d+$/.test(trimmed) ? `+${trimmed}` : trimmed;
   }
 
   private emptyPage(
