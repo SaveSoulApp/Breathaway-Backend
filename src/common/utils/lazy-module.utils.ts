@@ -15,26 +15,59 @@ export function unwrapModuleExports<T extends object>(
 }
 
 /**
- * Creates a memoized singleflight accessor for a lazily loaded NestJS module.
- * Caches the resolved `ModuleRef` after first load and clears the cached promise
- * if loading fails so subsequent requests can retry.
+ * Creates a memoized singleflight accessor for services exposed by a lazily loaded
+ * NestJS module, caching both the resolved exports and `ModuleRef` together so the
+ * dynamic module loader is only invoked once.
  */
-export function createLazyModuleAccessor(
+export function createLazyServiceAccessor<TExports extends object>(
   lazyModuleLoader: LazyModuleLoader,
-  resolveModule: () => Type<unknown> | Promise<Type<unknown>>,
-): () => Promise<ModuleRef> {
-  let moduleRefPromise: Promise<ModuleRef> | undefined;
+  loadExports: () => TExports | Promise<TExports>,
+  selectModule: (exports: TExports) => Type<unknown>,
+): <TService>(
+  selectToken: (exports: TExports) => Type<TService>,
+) => Promise<TService> {
+  let statePromise:
+    | Promise<{ moduleRef: ModuleRef; exports: TExports }>
+    | undefined;
 
-  return () => {
-    if (!moduleRefPromise) {
-      moduleRefPromise = lazyModuleLoader
-        .load(resolveModule)
-        .catch((error: unknown) => {
-          moduleRefPromise = undefined;
-          throw error;
-        });
+  return async <TService>(
+    selectToken: (exports: TExports) => Type<TService>,
+  ): Promise<TService> => {
+    if (!statePromise) {
+      statePromise = (async () => {
+        const exports = await loadExports();
+        const moduleRef = await lazyModuleLoader.load(() =>
+          selectModule(exports),
+        );
+        return { moduleRef, exports };
+      })().catch((error: unknown) => {
+        statePromise = undefined;
+        throw error;
+      });
     }
 
-    return moduleRefPromise;
+    const { moduleRef, exports } = await statePromise;
+    return moduleRef.get<TService>(selectToken(exports), { strict: false });
+  };
+}
+
+/**
+ * Lazily instantiates an external SDK client on first use and exposes `current()`
+ * so shutdown hooks can close the client only if it was initialized.
+ */
+export function createLazyClientAccessor<TClient>(factory: () => TClient): {
+  get: () => TClient;
+  current: () => TClient | undefined;
+} {
+  let instance: TClient | undefined;
+
+  return {
+    get: () => {
+      if (!instance) {
+        instance = factory();
+      }
+      return instance;
+    },
+    current: () => instance,
   };
 }

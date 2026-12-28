@@ -77,9 +77,9 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
  * guards/pipes (`AppValidationPipe`, `ThrottlerGuard`, `ClientIdentityGuard`).
  *
  * @remarks
- * Feature modules are currently loaded eagerly at startup and rely on Cloud Run `--cpu-boost`
- * during container initialization (see `docs/docs/architecture/cloud-run-optimization.md`).
- * Consider NestJS `LazyModuleLoader` for low-frequency paths if cold-start boot approaches the 4–8s threshold.
+ * Core startup relies on Cloud Run `--cpu-boost` and code-split `esbuild` bundling
+ * (`scripts/build/bundle.mjs`). Low-frequency workers (`DsarExportWorkerModule`,
+ * `ReportsWorkerModule`, `MaintenanceWorkerModule`) and Swagger docs are loaded lazily on demand.
  */
 @Module({
   imports: [

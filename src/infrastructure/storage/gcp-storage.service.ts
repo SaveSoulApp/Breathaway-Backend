@@ -1,11 +1,11 @@
 import { Writable } from 'stream';
 
-import type { Storage } from '@google-cloud/storage';
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
 
 import { ConfigService } from '@nestjs/config';
 
 import { serializeError } from '@common/utils/error.utils';
+import { createLazyClientAccessor } from '@common/utils/lazy-module.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 
@@ -17,27 +17,19 @@ import { LoggerService } from '@core/logger';
  */
 @Injectable()
 export class GcpStorageService extends BaseService {
-  private storage?: Storage;
+  private readonly clientAccessor = createLazyClientAccessor(() => {
+    const projectId = this.configService.get<string>('GCP_PROJECT_ID');
+    const storagePkg =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('@google-cloud/storage') as typeof import('@google-cloud/storage');
+    return new storagePkg.Storage({ projectId });
+  });
 
   constructor(
     logger: LoggerService,
     private readonly configService: ConfigService,
   ) {
     super(logger);
-  }
-
-  /**
-   * Lazily requires and instantiates the Cloud Storage client on first use.
-   */
-  private getClient(): Storage {
-    if (!this.storage) {
-      const projectId = this.configService.get<string>('GCP_PROJECT_ID');
-      const storagePkg =
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        require('@google-cloud/storage') as typeof import('@google-cloud/storage');
-      this.storage = new storagePkg.Storage({ projectId });
-    }
-    return this.storage;
   }
 
   /**
@@ -56,7 +48,7 @@ export class GcpStorageService extends BaseService {
     contentType: string,
     metadata?: Record<string, string>,
   ): Writable {
-    const bucket = this.getClient().bucket(bucketName);
+    const bucket = this.clientAccessor.get().bucket(bucketName);
     const file = bucket.file(destinationPath);
 
     return file.createWriteStream({
@@ -84,7 +76,7 @@ export class GcpStorageService extends BaseService {
   ): Promise<void> {
     const ctx = { bucketName, destinationPath, sizeBytes: buffer.length };
     try {
-      const bucket = this.getClient().bucket(bucketName);
+      const bucket = this.clientAccessor.get().bucket(bucketName);
       const file = bucket.file(destinationPath);
 
       await file.save(buffer, {
@@ -127,7 +119,7 @@ export class GcpStorageService extends BaseService {
   ): Promise<string> {
     const ctx = { bucketName, filePath, expiresInMinutes };
     try {
-      const bucket = this.getClient().bucket(bucketName);
+      const bucket = this.clientAccessor.get().bucket(bucketName);
       const file = bucket.file(filePath);
 
       const expires = Date.now() + expiresInMinutes * 60 * 1000;
@@ -165,7 +157,7 @@ export class GcpStorageService extends BaseService {
    */
   async fileExists(bucketName: string, filePath: string): Promise<boolean> {
     try {
-      const bucket = this.getClient().bucket(bucketName);
+      const bucket = this.clientAccessor.get().bucket(bucketName);
       const file = bucket.file(filePath);
       const [exists] = await file.exists();
       return exists;
@@ -189,7 +181,7 @@ export class GcpStorageService extends BaseService {
   async deleteFile(bucketName: string, filePath: string): Promise<void> {
     const ctx = { bucketName, filePath };
     try {
-      const bucket = this.getClient().bucket(bucketName);
+      const bucket = this.clientAccessor.get().bucket(bucketName);
       const file = bucket.file(filePath);
       await file.delete({ ignoreNotFound: true });
 

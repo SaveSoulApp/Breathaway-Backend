@@ -26,7 +26,7 @@ RUN pnpm install --frozen-lockfile
 RUN pnpm exec prisma generate
 
 # Copy source code and compile
-COPY tsconfig*.json nest-cli.json ./
+COPY tsconfig*.json ./
 COPY src ./src
 COPY scripts/build ./scripts/build
 RUN pnpm build

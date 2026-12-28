@@ -4,7 +4,6 @@ import {
   HttpCode,
   HttpStatus,
   Post,
-  type Type,
   UseGuards,
 } from '@nestjs/common';
 import { LazyModuleLoader } from '@nestjs/core';
@@ -19,13 +18,25 @@ import { ApiStandardErrors, SkipAllThrottles } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { GcpOidcAuthGuard } from '@common/guards';
 import {
-  createLazyModuleAccessor,
+  createLazyServiceAccessor,
   unwrapModuleExports,
 } from '@common/utils/lazy-module.utils';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 
 import { RotateInstagramTokenResponseDto } from './dto';
+
+async function loadMaintenanceWorkerExports(): Promise<
+  typeof import('./maintenance-worker.module')
+> {
+  if (process.env.JEST_WORKER_ID) {
+    return (
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('./maintenance-worker.module') as typeof import('./maintenance-worker.module')
+    );
+  }
+  return unwrapModuleExports(await import('./maintenance-worker.module.js'));
+}
 
 @ApiTags('Internal Jobs')
 @SkipClientIdentity()
@@ -48,40 +59,19 @@ import { RotateInstagramTokenResponseDto } from './dto';
  * clients. Internal infrastructure endpoints intended solely for Cloud Scheduler.
  */
 export class MaintenanceController extends BaseController {
-  private readonly getWorkerModuleRef: ReturnType<
-    typeof createLazyModuleAccessor
+  private readonly getLazyService: ReturnType<
+    typeof createLazyServiceAccessor<
+      typeof import('./maintenance-worker.module')
+    >
   >;
 
   constructor(logger: LoggerService, lazyModuleLoader: LazyModuleLoader) {
     super(logger);
-    this.getWorkerModuleRef = createLazyModuleAccessor(
+    this.getLazyService = createLazyServiceAccessor(
       lazyModuleLoader,
-      async () => (await this.loadWorkerModule()).MaintenanceWorkerModule,
+      loadMaintenanceWorkerExports,
+      (mod) => mod.MaintenanceWorkerModule,
     );
-  }
-
-  private async loadWorkerModule(): Promise<
-    typeof import('./maintenance-worker.module')
-  > {
-    if (process.env.JEST_WORKER_ID) {
-      return (
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        require('./maintenance-worker.module') as typeof import('./maintenance-worker.module')
-      );
-    }
-    return unwrapModuleExports(await import('./maintenance-worker.module.js'));
-  }
-
-  private async getWorkerService<T>(
-    selectToken: (mod: typeof import('./maintenance-worker.module')) => Type<T>,
-  ): Promise<T> {
-    const [moduleRef, workerModule] = await Promise.all([
-      this.getWorkerModuleRef(),
-      this.loadWorkerModule(),
-    ]);
-    return moduleRef.get<T>(selectToken(workerModule), {
-      strict: false,
-    });
   }
 
   /**
@@ -100,7 +90,7 @@ export class MaintenanceController extends BaseController {
   @ApiOperation({ summary: 'Fan-out credit bundle expiry batches to Pub/Sub' })
   @ApiResponse({ status: HttpStatus.OK })
   async expireCreditBundles() {
-    const service = await this.getWorkerService((m) => m.MaintenanceService);
+    const service = await this.getLazyService((m) => m.MaintenanceService);
     return service.expireCreditBundles();
   }
 
@@ -117,7 +107,7 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async expireSubscriptions() {
-    const service = await this.getWorkerService((m) => m.MaintenanceService);
+    const service = await this.getLazyService((m) => m.MaintenanceService);
     return service.expireSubscriptions();
   }
 
@@ -134,7 +124,7 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async warnExpiringBundles() {
-    const service = await this.getWorkerService((m) => m.MaintenanceService);
+    const service = await this.getLazyService((m) => m.MaintenanceService);
     return service.warnExpiringCreditBundles();
   }
 
@@ -156,7 +146,7 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async reconcilePayments() {
-    const service = await this.getWorkerService(
+    const service = await this.getLazyService(
       (m) => m.PaymentsReconciliationService,
     );
     return service.reconcileStaleOrders();
@@ -212,7 +202,7 @@ export class MaintenanceController extends BaseController {
     description: 'Expired user sessions purged successfully',
   })
   async purgeExpiredSessions(): Promise<void> {
-    const service = await this.getWorkerService((m) => m.MaintenanceService);
+    const service = await this.getLazyService((m) => m.MaintenanceService);
     await service.purgeExpiredUserSessions();
   }
 
@@ -230,7 +220,7 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async processWhatsAppDeliveries() {
-    const service = await this.getWorkerService(
+    const service = await this.getLazyService(
       (m) => m.WhatsAppDeliveryRetryService,
     );
     return service.processDueDeliveries();

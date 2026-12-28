@@ -30,24 +30,30 @@ function runCommand(command, args) {
 
 function stopAppProcess() {
   return new Promise((resolve) => {
-    if (!appProcess || appProcess.killed) {
-      appProcess = null;
+    if (!appProcess) {
       resolve();
       return;
     }
 
     const proc = appProcess;
     appProcess = null;
+    let hasExited = false;
 
-    proc.once('exit', () => resolve());
-    proc.kill('SIGTERM');
-
-    setTimeout(() => {
-      if (!proc.killed) {
+    const forceKillTimer = setTimeout(() => {
+      if (!hasExited) {
         proc.kill('SIGKILL');
       }
       resolve();
-    }, 3000).unref();
+    }, 3000);
+    forceKillTimer.unref();
+
+    proc.once('exit', () => {
+      hasExited = true;
+      clearTimeout(forceKillTimer);
+      resolve();
+    });
+
+    proc.kill('SIGTERM');
   });
 }
 
