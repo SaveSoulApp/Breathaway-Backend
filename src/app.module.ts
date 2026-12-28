@@ -37,6 +37,7 @@ import {
 } from './infrastructure/redis';
 import { GcpStorageModule } from './infrastructure/storage/gcp-storage.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { AdminSecurityModule } from './modules/admin/security/admin-security.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BlocksModule } from './modules/blocks/blocks.module';
@@ -188,6 +189,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     PubSubModule,
     IdentityWorkflowsModule,
     NotificationsModule,
+    AdminSecurityModule,
     AdminModule,
     PreferencesModule,
     MaintenanceModule,

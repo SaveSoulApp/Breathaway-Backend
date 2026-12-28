@@ -20,6 +20,7 @@ import {
   ApiStandardErrors,
   ClientIp,
   CurrentUserId,
+  RequireAdminTotp,
   SkipClientIdentity,
   UserAgent,
 } from '@common/decorators';
@@ -177,6 +178,7 @@ export class LegalController extends BaseController {
   @SkipClientIdentity()
   @ApiBearerAuth()
   @UseGuards(AdminOidcAuthGuard)
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Publish a new legal document version',

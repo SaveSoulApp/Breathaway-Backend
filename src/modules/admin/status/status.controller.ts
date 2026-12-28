@@ -17,7 +17,7 @@ import {
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 
-import { ApiStandardErrors } from '@common/decorators';
+import { ApiStandardErrors, RequireAdminTotp } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
@@ -121,6 +121,7 @@ export class StatusController extends BaseController {
    * Sends a live WhatsApp verification message using Secret Manager credentials.
    */
   @Post('whatsapp/verify')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.OK)
   @Throttle(STATUS_VERIFY_THROTTLE)
   @ApiOperation({
@@ -204,6 +205,7 @@ export class StatusController extends BaseController {
    * Sends a live Email verification message using Secret Manager / env credentials.
    */
   @Post('email/verify')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.OK)
   @Throttle(STATUS_VERIFY_THROTTLE)
   @ApiOperation({

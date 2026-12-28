@@ -1063,3 +1063,63 @@ model WhatsAppDeliveryTracker {
   @@index([recipientPhoneHash, createdAt])
   @@index([userId])
 }
+
+// ──────────────────────────────────────────────
+// Admin Users & Step-Up TOTP Security
+// ──────────────────────────────────────────────
+
+model AdminUser {
+  id String @id @default(ulid())
+
+  /// Immutable Google OIDC `sub` claim. Nullable only when pre-added by email
+  /// from the dashboard before the admin's first OIDC login; locked on first auth.
+  adminSub String? @unique @db.VarChar(64)
+
+  /// Normalized lowercase Google Workspace email (e.g., alice@breathaway.app).
+  email       String  @unique @db.VarChar(255)
+  displayName String? @db.VarChar(120)
+
+  /// Allows immediate revocation of admin access from the dashboard without waiting for IAM cache TTL.
+  isActive Boolean @default(true)
+
+  /// TOTP state & envelope-encrypted Base32 secret (`enc:v1:...` via IdentityCryptoService.encryptText).
+  totpEnabled         Boolean   @default(false)
+  totpSecretEncrypted String?   @db.Text
+  totpEnrolledAt      DateTime? @db.Timestamptz
+
+  /// Single-use replay protection: stores the last accepted 30-second TOTP counter (`Math.floor(epochSec / 30)`).
+  /// Any TOTP code matching a step <= totpLastUsedTimeStep is rejected.
+  totpLastUsedTimeStep BigInt?
+  totpLastUsedAt       DateTime? @db.Timestamptz
+
+  /// Brute-force protection counters.
+  totpFailedAttempts Int       @default(0)
+  totpLockedUntil    DateTime? @db.Timestamptz
+
+  addedByEmail String? @db.VarChar(255)
+
+  backupCodes AdminTotpBackupCode[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@index([isActive])
+  @@index([totpEnabled])
+}
+
+model AdminTotpBackupCode {
+  id String @id @default(ulid())
+
+  adminUserId String
+  adminUser   AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+
+  /// Deterministic HMAC-SHA256 digest via IKeyManager.computeHash(normalizedCode).
+  /// Plaintext recovery codes are shown once upon generation and never persisted.
+  codeHash Bytes @db.ByteA
+
+  usedAt    DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+
+  @@unique([adminUserId, codeHash])
+  @@index([adminUserId, usedAt])
+}

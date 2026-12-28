@@ -8,6 +8,7 @@ import redoc from 'redoc-express';
 
 import { isProductionEnvironment } from '@common/utils/env.utils';
 import { AdminModule } from '@modules/admin/admin.module';
+import { AdminSecurityModule } from '@modules/admin/security/admin-security.module';
 import { StatusModule } from '@modules/admin/status/status.module';
 import { AuthModule } from '@modules/auth/auth.module';
 import { BlocksModule } from '@modules/blocks/blocks.module';
@@ -274,6 +275,7 @@ function publicApiDocumentation(app: INestApplication): void {
 function adminApiDocumentation(app: INestApplication): void {
   const adminModules = [
     AdminModule,
+    AdminSecurityModule,
     IdentityWorkflowsModule,
     InstagramModule,
     MaintenanceModule,
