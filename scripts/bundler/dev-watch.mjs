@@ -77,7 +77,7 @@ async function rebuildAndRestart() {
 
   isBuilding = true;
   try {
-    await runCommand('node', ['scripts/build/bundle.mjs']);
+    await runCommand('node', ['scripts/bundler/bundle.mjs']);
     await stopAppProcess();
     startAppProcess();
   } catch (err) {

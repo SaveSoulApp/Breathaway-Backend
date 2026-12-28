@@ -78,7 +78,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
  *
  * @remarks
  * Core startup relies on Cloud Run `--cpu-boost` and code-split `esbuild` bundling
- * (`scripts/build/bundle.mjs`). Low-frequency workers (`DsarExportWorkerModule`,
+ * (`scripts/bundler/bundle.mjs`). Low-frequency workers (`DsarExportWorkerModule`,
  * `ReportsWorkerModule`, `MaintenanceWorkerModule`) and Swagger docs are loaded lazily on demand.
  */
 @Module({

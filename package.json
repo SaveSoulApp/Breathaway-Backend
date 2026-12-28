@@ -6,10 +6,10 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
-    "build": "node scripts/build/bundle.mjs",
+    "build": "node scripts/bundler/bundle.mjs",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "pnpm run build && cross-env NODE_ENV=development node dist/bundle/main.mjs",
-    "start:dev": "cross-env NODE_ENV=development node scripts/build/dev-watch.mjs",
+    "start:dev": "cross-env NODE_ENV=development node scripts/bundler/dev-watch.mjs",
     "start:debug": "cross-env NODE_ENV=development nest start --debug --watch",
     "start:prod": "node dist/bundle/main.mjs",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",

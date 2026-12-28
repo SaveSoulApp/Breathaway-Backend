@@ -28,7 +28,7 @@ RUN pnpm exec prisma generate
 # Copy source code and compile
 COPY tsconfig*.json ./
 COPY src ./src
-COPY scripts/build ./scripts/build
+COPY scripts/bundler ./scripts/bundler
 RUN pnpm build
 
 # The Optimization: Eject devDependencies.
