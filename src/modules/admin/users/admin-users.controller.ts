@@ -1,9 +1,9 @@
 import {
+  Body,
   Controller,
-  Get,
   HttpCode,
   HttpStatus,
-  Query,
+  Post,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -25,9 +25,11 @@ import {
 /**
  * Administrative read surface for user accounts under `/api/v1/admin/users`.
  *
- * Protected strictly by Google Cloud OIDC Bearer authentication + GCP IAM authorization
- * (`AdminOidcAuthGuard`) and bypassed from mobile client identity checks (`@SkipClientIdentity()`).
- * Excluded from public OpenAPI documentation.
+ * Uses `POST /admin/users/search` so sensitive filter inputs (such as phone numbers)
+ * stay in the TLS-encrypted request body rather than URL query strings or Cloud Run
+ * HTTP access logs. Protected strictly by Google Cloud OIDC Bearer authentication +
+ * GCP IAM authorization (`AdminOidcAuthGuard`) and bypassed from mobile client identity
+ * checks (`@SkipClientIdentity()`). Excluded from public OpenAPI documentation.
  */
 @ApiTags('Admin - Users')
 @SkipClientIdentity()
@@ -53,12 +55,12 @@ export class AdminUsersController extends BaseController {
    * @param query - Pagination, phone/country/ID/status/date filters, and sort order.
    * @returns Paginated list of user rows with decrypted phone, name, and join date.
    */
-  @Get()
+  @Post('search')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'List users (Admin)',
+    summary: 'Search and list users (Admin)',
     description:
-      'Returns a paginated list of users across active, deleted, and other lifecycle states with decrypted phone number, name, and join date. Requires Google Cloud OIDC ID token with authorized GCP IAM project roles (AdminOidcAuthGuard).',
+      'Returns a paginated list of users across active, deleted, and other lifecycle states with decrypted phone number, name, and join date. Accepts search parameters via POST body to keep phone numbers out of URL access logs. Requires Google Cloud OIDC ID token with authorized GCP IAM project roles (AdminOidcAuthGuard).',
   })
   @ApiPaginatedResponse(
     AdminUserListItemResponseDto,
@@ -66,7 +68,7 @@ export class AdminUsersController extends BaseController {
   )
   @SerializeExpose(PaginatedAdminUsersResponseDto)
   async findAll(
-    @Query() query: AdminUsersQueryRequestDto,
+    @Body() query: AdminUsersQueryRequestDto,
   ): Promise<PaginatedAdminUsersResponseDto> {
     return this.adminUsersService.findAll(query);
   }

@@ -13,7 +13,7 @@ import { Request } from 'express';
 import { GoogleAuth, OAuth2Client, TokenPayload } from 'google-auth-library';
 import { ClsService } from 'nestjs-cls';
 
-import { serializeError } from '@common/utils/error.utils';
+import { scrubPii, serializeError } from '@common/utils/error.utils';
 import { ContextualLogger, LoggerService } from '@core/logger';
 import { RedisService } from '@infrastructure/redis';
 
@@ -170,6 +170,9 @@ export class AdminOidcAuthGuard implements CanActivate {
 
     const email = payload.email.toLowerCase();
     const isAuthorized = await this.isAuthorizedAdmin(email);
+    const safeRoute = scrubPii(
+      request.path || request.originalUrl?.split('?')[0],
+    );
 
     if (!isAuthorized) {
       this.logger.warn(
@@ -177,7 +180,7 @@ export class AdminOidcAuthGuard implements CanActivate {
         {
           step: 'authorize',
           adminEmail: email,
-          route: request.originalUrl,
+          route: safeRoute,
           method: request.method,
         },
       );
@@ -203,7 +206,7 @@ export class AdminOidcAuthGuard implements CanActivate {
       step: 'authenticate',
       adminEmail: email,
       adminSub: payload.sub,
-      route: request.originalUrl,
+      route: safeRoute,
       method: request.method,
     });
 

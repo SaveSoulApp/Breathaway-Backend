@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { AuthCredentialType, IdentityType, Prisma } from '@prisma/client';
 import { type CountryCode, getCountryCallingCode } from 'libphonenumber-js';
 
@@ -143,14 +143,10 @@ export class AdminUsersService extends BaseService {
     if (joinedFrom || joinedTo) {
       const createdAtFilter: Prisma.DateTimeFilter = {};
       if (joinedFrom) {
-        createdAtFilter.gte = joinedFrom.includes('T')
-          ? DateUtil.parse(joinedFrom)
-          : new Date(`${joinedFrom}T00:00:00.000Z`);
+        createdAtFilter.gte = this.parseDateBound(joinedFrom, 'start');
       }
       if (joinedTo) {
-        createdAtFilter.lte = joinedTo.includes('T')
-          ? DateUtil.parse(joinedTo)
-          : new Date(`${joinedTo}T23:59:59.999Z`);
+        createdAtFilter.lte = this.parseDateBound(joinedTo, 'end');
       }
       andFilters.push({ createdAt: createdAtFilter });
     }
@@ -278,6 +274,46 @@ export class AdminUsersService extends BaseService {
     );
 
     return hashes.map((h) => Uint8Array.from(h));
+  }
+
+  private parseDateBound(raw: string, bound: 'start' | 'end'): Date {
+    const fieldName = bound === 'start' ? 'joinedFrom' : 'joinedTo';
+
+    if (!raw.includes('T')) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+        throw new BadRequestException(
+          `Invalid ISO-8601 date provided for ${fieldName}`,
+        );
+      }
+
+      const [year, month, day] = raw.split('-').map(Number);
+      const parsed =
+        bound === 'start'
+          ? new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0))
+          : new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+
+      if (
+        Number.isNaN(parsed.getTime()) ||
+        parsed.getUTCFullYear() !== year ||
+        parsed.getUTCMonth() !== month - 1 ||
+        parsed.getUTCDate() !== day
+      ) {
+        throw new BadRequestException(
+          `Invalid ISO-8601 date provided for ${fieldName}`,
+        );
+      }
+
+      return parsed;
+    }
+
+    const parsed = DateUtil.parse(raw);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException(
+        `Invalid ISO-8601 date provided for ${fieldName}`,
+      );
+    }
+
+    return parsed;
   }
 
   private resolveCallingCode(countryCode: string): string | null {

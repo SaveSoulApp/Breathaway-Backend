@@ -9,6 +9,7 @@ import {
   Length,
   Matches,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 
@@ -17,15 +18,17 @@ import { SortOrder } from '@common/enums';
 import { AdminUserStatusFilter } from '../../enums';
 
 /**
- * Query parameters for `GET /admin/users`; all fields are optional and
- * combine as AND filters.
+ * Search and pagination payload for `POST /admin/users/search`; all fields are
+ * optional and combine as AND filters.
  */
 export class AdminUsersQueryRequestDto {
   @ApiPropertyOptional({ description: 'Page number', default: 1, minimum: 1 })
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' && value.trim() !== '' ? Number(value) : value,
+  )
   @IsInt()
   @Min(1)
-  @Transform(({ value }: { value: string }) => parseInt(value, 10))
   page?: number = 1;
 
   @ApiPropertyOptional({
@@ -35,18 +38,22 @@ export class AdminUsersQueryRequestDto {
     maximum: 100,
   })
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' && value.trim() !== '' ? Number(value) : value,
+  )
   @IsInt()
   @Min(1)
   @Max(100)
-  @Transform(({ value }: { value: string }) => parseInt(value, 10))
   limit?: number = 30;
 
   @ApiPropertyOptional({
     description:
       'Complete phone number for exact HMAC lookup (E.164 like +919876543210, or national digits combined with countryCode)',
+    maxLength: 32,
   })
   @IsOptional()
   @IsString()
+  @MaxLength(32)
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
@@ -82,9 +89,11 @@ export class AdminUsersQueryRequestDto {
 
   @ApiPropertyOptional({
     description: 'Filter by user ULID (exact or prefix match)',
+    maxLength: 30,
   })
   @IsOptional()
   @IsString()
+  @MaxLength(30)
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
@@ -104,17 +113,17 @@ export class AdminUsersQueryRequestDto {
   status?: AdminUserStatusFilter = AdminUserStatusFilter.ALL;
 
   @ApiPropertyOptional({
-    description: 'Filter by joined date from (UTC ISO8601)',
+    description: 'Filter by joined date from (strict UTC ISO8601)',
   })
   @IsOptional()
-  @IsISO8601()
+  @IsISO8601({ strict: true })
   joinedFrom?: string;
 
   @ApiPropertyOptional({
-    description: 'Filter by joined date to (UTC ISO8601)',
+    description: 'Filter by joined date to (strict UTC ISO8601)',
   })
   @IsOptional()
-  @IsISO8601()
+  @IsISO8601({ strict: true })
   joinedTo?: string;
 
   @ApiPropertyOptional({

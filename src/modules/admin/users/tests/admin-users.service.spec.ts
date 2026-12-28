@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import { AuthCredentialType, IdentityType } from '@prisma/client';
@@ -390,6 +391,16 @@ describe('AdminUsersService', () => {
         }),
       );
       expect(result.data[0].phoneNumber).toBeNull();
+    });
+
+    it('throws BadRequestException when an invalid ISO-8601 date string is provided', async () => {
+      // Act & Assert
+      await expect(service.findAll({ joinedFrom: '2026-09' })).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(service.findAll({ joinedTo: '2026-99-99' })).rejects.toThrow(
+        BadRequestException,
+      );
     });
   });
 });
