@@ -2,32 +2,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import swc from '@swc/core';
 import { build } from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '../..');
+const srcDir = path.join(projectRoot, 'src');
 const distDir = path.join(projectRoot, 'dist');
 const outDir = path.join(distDir, 'bundle');
 
 /**
- * Entry points built with code splitting so shared modules/classes
- * keep a single runtime identity while lazy workers & Swagger stay in
- * separate deferred chunks.
+ * Entry points built directly from TypeScript source with code splitting so
+ * shared modules keep a single runtime identity while lazy workers & Swagger
+ * stay in separate deferred chunks without running a slow `tsc` emit pass.
  */
 const ENTRY_POINTS = {
-  main: path.join(distDir, 'main.js'),
-  'swagger.config': path.join(distDir, 'config/swagger.config.js'),
+  main: path.join(srcDir, 'main.ts'),
+  'swagger.config': path.join(srcDir, 'config/swagger.config.ts'),
   'dsar-export-worker.module': path.join(
-    distDir,
-    'modules/users/dsar-export-worker.module.js',
+    srcDir,
+    'modules/users/dsar-export-worker.module.ts',
   ),
   'reports-worker.module': path.join(
-    distDir,
-    'modules/reports/reports-worker.module.js',
+    srcDir,
+    'modules/reports/reports-worker.module.ts',
   ),
   'maintenance-worker.module': path.join(
-    distDir,
-    'modules/maintenance/maintenance-worker.module.js',
+    srcDir,
+    'modules/maintenance/maintenance-worker.module.ts',
   ),
 };
 
@@ -76,14 +78,67 @@ const ESM_CJS_SHIM_BANNER = [
   'const __dirname = __path.dirname(__filename);',
 ].join('\n');
 
+/**
+ * Transpiles workspace TypeScript files with SWC so `emitDecoratorMetadata`
+ * (`design:paramtypes`) works natively without running `nest build` / `tsc`.
+ * Uses CommonJS module interop semantics (`ignoreDynamic: true`) so Nest/Pino/Joi
+ * imports match `tsc` while preserving native `import(...)` code-splitting.
+ */
+const swcDecoratorPlugin = {
+  name: 'swc-typescript-decorators',
+  setup(buildContext) {
+    buildContext.onLoad({ filter: /\.ts$/ }, async (args) => {
+      if (!args.path.startsWith(srcDir)) {
+        return undefined;
+      }
+
+      const source = await fs.promises.readFile(args.path, 'utf8');
+      const result = await swc.transform(source, {
+        filename: args.path,
+        jsc: {
+          parser: {
+            syntax: 'typescript',
+            decorators: true,
+          },
+          transform: {
+            legacyDecorator: true,
+            decoratorMetadata: true,
+          },
+          target: 'es2023',
+          keepClassNames: true,
+        },
+        module: {
+          type: 'commonjs',
+          ignoreDynamic: true,
+        },
+        sourceMaps: false,
+      });
+
+      return {
+        contents: result.code,
+        loader: 'js',
+      };
+    });
+  },
+};
+
+function copyNotificationTemplates() {
+  const templatesSrc = path.join(srcDir, 'modules/notifications/templates');
+  const templatesDest = path.join(distDir, 'modules/notifications/templates');
+  fs.rmSync(templatesDest, { recursive: true, force: true });
+  fs.cpSync(templatesSrc, templatesDest, { recursive: true, force: true });
+}
+
 async function run() {
   const startedAt = performance.now();
 
   fs.rmSync(outDir, { recursive: true, force: true });
+  copyNotificationTemplates();
 
   await build({
     entryPoints: ENTRY_POINTS,
     outdir: outDir,
+    tsconfig: path.join(projectRoot, 'tsconfig.json'),
     bundle: true,
     splitting: true,
     platform: 'node',
@@ -97,6 +152,7 @@ async function run() {
     sourcemap: false,
     logLevel: 'warning',
     external: EXTERNAL_PACKAGES,
+    plugins: [swcDecoratorPlugin],
     define: {
       'process.env.JEST_WORKER_ID': 'undefined',
     },
@@ -106,7 +162,7 @@ async function run() {
   });
 
   const elapsedMs = (performance.now() - startedAt).toFixed(1);
-  console.log(`Bundled dist/bundle/*.mjs in ${elapsedMs} ms`);
+  console.log(`Built & bundled dist/bundle/*.mjs in ${elapsedMs} ms`);
 }
 
 run().catch((err) => {

@@ -71,7 +71,6 @@ async function rebuildAndRestart() {
 
   isBuilding = true;
   try {
-    await runCommand('pnpm', ['exec', 'nest', 'build']);
     await runCommand('node', ['scripts/build/bundle.mjs']);
     await stopAppProcess();
     startAppProcess();

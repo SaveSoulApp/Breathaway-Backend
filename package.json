@@ -6,7 +6,7 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
-    "build": "nest build && node scripts/build/bundle.mjs",
+    "build": "node scripts/build/bundle.mjs",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "pnpm run build && cross-env NODE_ENV=development node dist/bundle/main.mjs",
     "start:dev": "cross-env NODE_ENV=development node scripts/build/dev-watch.mjs",
@@ -112,6 +112,7 @@
     "@nestjs/cli": "^11.0.0",
     "@nestjs/schematics": "^11.0.0",
     "@nestjs/testing": "^11.0.1",
+    "@swc/core": "^1.16.32",
     "@types/archiver": "^6.0.3",
     "@types/express": "^5.0.0",
     "@types/jest": "^30.0.0",
