@@ -28,6 +28,7 @@ import {
   ReportTrendsResponseDto,
   ReportUsersResponseDto,
 } from './dto';
+import type { ReportsService } from './reports.service';
 
 async function loadReportsWorkerExports(): Promise<
   typeof import('./reports-worker.module')
@@ -60,17 +61,16 @@ async function loadReportsWorkerExports(): Promise<
 @UseGuards(AdminOidcAuthGuard)
 @ApiBearerAuth('gcp-oidc')
 export class ReportsController extends BaseController {
-  private readonly getLazyService: ReturnType<
-    typeof createLazyServiceAccessor<typeof import('./reports-worker.module')>
-  >;
+  private readonly getReportsService: () => Promise<ReportsService>;
 
   constructor(logger: LoggerService, lazyModuleLoader: LazyModuleLoader) {
     super(logger);
-    this.getLazyService = createLazyServiceAccessor(
+    const getLazyService = createLazyServiceAccessor(
       lazyModuleLoader,
       loadReportsWorkerExports,
       (mod) => mod.ReportsWorkerModule,
     );
+    this.getReportsService = () => getLazyService((m) => m.ReportsService);
   }
 
   @Get('summary')
@@ -87,7 +87,7 @@ export class ReportsController extends BaseController {
   async getSummary(
     @Query() query: GetReportRequestDto,
   ): Promise<ReportSummaryResponseDto> {
-    const service = await this.getLazyService((m) => m.ReportsService);
+    const service = await this.getReportsService();
     return service.getSummaryReport(query);
   }
 
@@ -105,7 +105,7 @@ export class ReportsController extends BaseController {
   async getUsersReport(
     @Query() query: GetReportRequestDto,
   ): Promise<ReportUsersResponseDto> {
-    const service = await this.getLazyService((m) => m.ReportsService);
+    const service = await this.getReportsService();
     return service.getUsersReport(query);
   }
 
@@ -123,7 +123,7 @@ export class ReportsController extends BaseController {
   async getEngagementReport(
     @Query() query: GetReportRequestDto,
   ): Promise<ReportEngagementResponseDto> {
-    const service = await this.getLazyService((m) => m.ReportsService);
+    const service = await this.getReportsService();
     return service.getEngagementReport(query);
   }
 
@@ -141,7 +141,7 @@ export class ReportsController extends BaseController {
   async getFinancialReport(
     @Query() query: GetReportRequestDto,
   ): Promise<ReportFinancialResponseDto> {
-    const service = await this.getLazyService((m) => m.ReportsService);
+    const service = await this.getReportsService();
     return service.getFinancialReport(query);
   }
 
@@ -159,7 +159,7 @@ export class ReportsController extends BaseController {
   async getTrends(
     @Query() query: GetReportTrendsRequestDto,
   ): Promise<ReportTrendsResponseDto> {
-    const service = await this.getLazyService((m) => m.ReportsService);
+    const service = await this.getReportsService();
     return service.getTrendsReport(query);
   }
 
@@ -175,7 +175,7 @@ export class ReportsController extends BaseController {
     type: ReportTotalResponseDto,
   })
   async getTotalReport(): Promise<ReportTotalResponseDto> {
-    const service = await this.getLazyService((m) => m.ReportsService);
+    const service = await this.getReportsService();
     return service.generateTotalReport();
   }
 
@@ -193,7 +193,7 @@ export class ReportsController extends BaseController {
   async getTimeframeReport(
     @Query() query: GetReportRequestDto,
   ): Promise<ReportTimeframeResponseDto> {
-    const service = await this.getLazyService((m) => m.ReportsService);
+    const service = await this.getReportsService();
     return service.generateTimeframeReport(query);
   }
 }

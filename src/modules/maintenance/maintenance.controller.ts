@@ -23,8 +23,11 @@ import {
 } from '@common/utils/lazy-module.utils';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
+import type { WhatsAppDeliveryRetryService } from '@modules/notifications/whatsapp/whatsapp-delivery-retry.service';
+import type { PaymentsReconciliationService } from '@modules/payments/payments.reconciliation';
 
 import { RotateInstagramTokenResponseDto } from './dto';
+import type { MaintenanceService } from './maintenance.service';
 
 async function loadMaintenanceWorkerExports(): Promise<
   typeof import('./maintenance-worker.module')
@@ -59,19 +62,23 @@ async function loadMaintenanceWorkerExports(): Promise<
  * clients. Internal infrastructure endpoints intended solely for Cloud Scheduler.
  */
 export class MaintenanceController extends BaseController {
-  private readonly getLazyService: ReturnType<
-    typeof createLazyServiceAccessor<
-      typeof import('./maintenance-worker.module')
-    >
-  >;
+  private readonly getMaintenanceService: () => Promise<MaintenanceService>;
+  private readonly getPaymentsReconciliationService: () => Promise<PaymentsReconciliationService>;
+  private readonly getWhatsAppDeliveryRetryService: () => Promise<WhatsAppDeliveryRetryService>;
 
   constructor(logger: LoggerService, lazyModuleLoader: LazyModuleLoader) {
     super(logger);
-    this.getLazyService = createLazyServiceAccessor(
+    const getLazyService = createLazyServiceAccessor(
       lazyModuleLoader,
       loadMaintenanceWorkerExports,
       (mod) => mod.MaintenanceWorkerModule,
     );
+    this.getMaintenanceService = () =>
+      getLazyService((m) => m.MaintenanceService);
+    this.getPaymentsReconciliationService = () =>
+      getLazyService((m) => m.PaymentsReconciliationService);
+    this.getWhatsAppDeliveryRetryService = () =>
+      getLazyService((m) => m.WhatsAppDeliveryRetryService);
   }
 
   /**
@@ -90,7 +97,7 @@ export class MaintenanceController extends BaseController {
   @ApiOperation({ summary: 'Fan-out credit bundle expiry batches to Pub/Sub' })
   @ApiResponse({ status: HttpStatus.OK })
   async expireCreditBundles() {
-    const service = await this.getLazyService((m) => m.MaintenanceService);
+    const service = await this.getMaintenanceService();
     return service.expireCreditBundles();
   }
 
@@ -107,7 +114,7 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async expireSubscriptions() {
-    const service = await this.getLazyService((m) => m.MaintenanceService);
+    const service = await this.getMaintenanceService();
     return service.expireSubscriptions();
   }
 
@@ -124,7 +131,7 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async warnExpiringBundles() {
-    const service = await this.getLazyService((m) => m.MaintenanceService);
+    const service = await this.getMaintenanceService();
     return service.warnExpiringCreditBundles();
   }
 
@@ -146,9 +153,7 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async reconcilePayments() {
-    const service = await this.getLazyService(
-      (m) => m.PaymentsReconciliationService,
-    );
+    const service = await this.getPaymentsReconciliationService();
     return service.reconcileStaleOrders();
   }
 
@@ -202,7 +207,7 @@ export class MaintenanceController extends BaseController {
     description: 'Expired user sessions purged successfully',
   })
   async purgeExpiredSessions(): Promise<void> {
-    const service = await this.getLazyService((m) => m.MaintenanceService);
+    const service = await this.getMaintenanceService();
     await service.purgeExpiredUserSessions();
   }
 
@@ -220,9 +225,7 @@ export class MaintenanceController extends BaseController {
   })
   @ApiResponse({ status: HttpStatus.OK })
   async processWhatsAppDeliveries() {
-    const service = await this.getLazyService(
-      (m) => m.WhatsAppDeliveryRetryService,
-    );
+    const service = await this.getWhatsAppDeliveryRetryService();
     return service.processDueDeliveries();
   }
 }

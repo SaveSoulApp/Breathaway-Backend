@@ -10,6 +10,8 @@ import { LoggerService } from '@core/logger';
 import { PubSubEvent } from '@modules/pubsub/enums';
 import { PubSubListener } from '@modules/pubsub/pubsub.decorator';
 
+import type { DsarExportWorkerService } from './dsar-export-worker.service';
+
 async function loadDsarWorkerExports(): Promise<
   typeof import('../dsar-export-worker.module')
 > {
@@ -31,19 +33,17 @@ async function loadDsarWorkerExports(): Promise<
  */
 @Injectable()
 export class DsarExportDispatcherService extends BaseService {
-  private readonly getLazyService: ReturnType<
-    typeof createLazyServiceAccessor<
-      typeof import('../dsar-export-worker.module')
-    >
-  >;
+  private readonly getDsarWorkerService: () => Promise<DsarExportWorkerService>;
 
   constructor(logger: LoggerService, lazyModuleLoader: LazyModuleLoader) {
     super(logger);
-    this.getLazyService = createLazyServiceAccessor(
+    const getLazyService = createLazyServiceAccessor(
       lazyModuleLoader,
       loadDsarWorkerExports,
       (mod) => mod.DsarExportWorkerModule,
     );
+    this.getDsarWorkerService = () =>
+      getLazyService((m) => m.DsarExportWorkerService);
   }
 
   /**
@@ -66,7 +66,7 @@ export class DsarExportDispatcherService extends BaseService {
       step: 'lazy_load_dsar_worker',
     });
 
-    const worker = await this.getLazyService((m) => m.DsarExportWorkerService);
+    const worker = await this.getDsarWorkerService();
     await worker.handleDsarExportRequested(data, messageId);
   }
 }
