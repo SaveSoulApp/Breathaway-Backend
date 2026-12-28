@@ -1,10 +1,25 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Notification, Prisma } from '@prisma/client';
+import {
+  AuthCredentialType,
+  IdentityType,
+  Notification,
+  Prisma,
+} from '@prisma/client';
+import { parsePhoneNumberWithError } from 'libphonenumber-js';
 
 import { serializeError } from '@common/utils/error.utils';
+import {
+  maskPhoneNumber,
+  normalizeDialingPrefix,
+} from '@common/utils/phone.utils';
 import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
+import { CryptoUtils } from '@core/crypto/crypto.utils';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -78,15 +93,39 @@ export class NotificationsService extends BaseService {
 
   /**
    * Dispatches the notification request to Pub/Sub for asynchronous processing.
+   * Resolves any provided `phoneNumbers` (paired with optional `countryCode`) to target `userIds`
+   * before queuing.
+   *
+   * @returns Total number of resolved target users enqueued for delivery.
    */
-  async dispatch(dto: SendNotificationRequestDto): Promise<void> {
+  async dispatch(dto: SendNotificationRequestDto): Promise<number> {
     const topicName =
       this.configService.get<string>('PUBSUB_NOTIFICATIONS_TOPIC') ||
       'notifications-stream';
 
+    const hasPhoneNumbers = Boolean(dto.phoneNumbers?.length);
+    const resolvedUserIds = hasPhoneNumbers
+      ? await this.resolveTargetUserIds(dto)
+      : [...new Set((dto.userIds ?? []).filter(Boolean))];
+
+    if (resolvedUserIds.length === 0) {
+      throw new BadRequestException(
+        'At least one userId or phoneNumber is required',
+      );
+    }
+
+    const payloadToPublish: SendNotificationRequestDto = hasPhoneNumbers
+      ? {
+          ...dto,
+          userIds: resolvedUserIds,
+          phoneNumbers: undefined,
+          countryCode: undefined,
+        }
+      : dto;
+
     const ctx = {
       notificationType: dto.type,
-      userCount: dto.userIds?.length ?? 0,
+      userCount: resolvedUserIds.length,
     };
 
     this.logger.log('Dispatching notification request to Pub/Sub', {
@@ -98,7 +137,7 @@ export class NotificationsService extends BaseService {
       await this.pubSubPublisherService.publish(
         topicName,
         PubSubEvent.NOTIFICATION_SEND_REQUESTED,
-        dto as unknown as Record<string, unknown>,
+        payloadToPublish as unknown as Record<string, unknown>,
       );
 
       this.logger.debug('Notification request published to Pub/Sub', {
@@ -109,6 +148,8 @@ export class NotificationsService extends BaseService {
       this.logger.event(LOG_EVENT.NOTIFICATION_QUEUED, {
         ...ctx,
       });
+
+      return resolvedUserIds.length;
     } catch (error) {
       this.logger.error('Failed to dispatch notification request to Pub/Sub', {
         ...ctx,
@@ -117,6 +158,147 @@ export class NotificationsService extends BaseService {
       });
       throw error;
     }
+  }
+
+  /**
+   * Resolves and deduplicates target user IDs from explicit `userIds` and `phoneNumbers`
+   * (with optional `countryCode` fallback).
+   */
+  private async resolveTargetUserIds(
+    dto: SendNotificationRequestDto,
+  ): Promise<string[]> {
+    const baseUserIds = (dto.userIds ?? [])
+      .map((id) => id.trim())
+      .filter(Boolean);
+    const rawPhones = (dto.phoneNumbers ?? [])
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    if (rawPhones.length === 0) {
+      return [...new Set(baseUserIds)];
+    }
+
+    const normalizedCountryCode = normalizeDialingPrefix(dto.countryCode);
+
+    const parsedTargets = rawPhones.map((rawPhone) => {
+      const compact = rawPhone.replace(/[\s()-]/g, '');
+      const candidate = compact.startsWith('+')
+        ? compact
+        : normalizedCountryCode
+          ? `${normalizedCountryCode}${compact}`
+          : '';
+
+      if (!candidate) {
+        throw new BadRequestException(
+          `Phone number "${maskPhoneNumber(rawPhone)}" must include a country code (e.g. +919876543210) or provide countryCode`,
+        );
+      }
+
+      try {
+        const parsed = parsePhoneNumberWithError(candidate);
+        if (!parsed.isValid()) {
+          throw new BadRequestException(
+            `Invalid phone number "${maskPhoneNumber(candidate)}"`,
+          );
+        }
+        const digits = `${parsed.countryCallingCode}${parsed.nationalNumber}`;
+        return {
+          e164: `+${digits}`,
+          digits,
+        };
+      } catch (err) {
+        if (err instanceof BadRequestException) {
+          throw err;
+        }
+        throw new BadRequestException(
+          `Invalid phone number "${maskPhoneNumber(candidate)}"`,
+        );
+      }
+    });
+
+    const uniqueDigits = [...new Set(parsedTargets.map((t) => t.digits))];
+    const hashEntries = await Promise.all(
+      uniqueDigits.map(async (digits) => {
+        const hash = await this.identityCryptoService.computeHash(digits);
+        return {
+          digits,
+          hash,
+          hashHex: CryptoUtils.toHex(hash),
+        };
+      }),
+    );
+
+    const userIdByHashHex = new Map<string, string>();
+    const hashes = hashEntries.map((entry) => entry.hash);
+    const BATCH_SIZE = 500;
+
+    for (let i = 0; i < hashes.length; i += BATCH_SIZE) {
+      const hashBatch = hashes.slice(i, i + BATCH_SIZE);
+      const credentials = await this.prisma.authCredential.findMany({
+        where: {
+          type: AuthCredentialType.PHONE,
+          valueHash: { in: hashBatch },
+          deletedAt: null,
+        },
+        select: {
+          userId: true,
+          valueHash: true,
+        },
+      });
+
+      for (const cred of credentials) {
+        userIdByHashHex.set(CryptoUtils.toHex(cred.valueHash), cred.userId);
+      }
+    }
+
+    const remainingHashes = hashEntries
+      .filter((entry) => !userIdByHashHex.has(entry.hashHex))
+      .map((entry) => entry.hash);
+
+    for (let i = 0; i < remainingHashes.length; i += BATCH_SIZE) {
+      const hashBatch = remainingHashes.slice(i, i + BATCH_SIZE);
+      const identities = await this.prisma.identity.findMany({
+        where: {
+          type: IdentityType.PHONE,
+          publicValueHash: { in: hashBatch },
+          userId: { not: null },
+          deletedAt: null,
+        },
+        select: {
+          userId: true,
+          publicValueHash: true,
+        },
+      });
+
+      for (const identity of identities) {
+        if (identity.userId) {
+          const hex = CryptoUtils.toHex(identity.publicValueHash);
+          if (!userIdByHashHex.has(hex)) {
+            userIdByHashHex.set(hex, identity.userId);
+          }
+        }
+      }
+    }
+
+    const resolvedFromPhones: string[] = [];
+    const unresolvedPhones: string[] = [];
+
+    for (const entry of hashEntries) {
+      const matchedUserId = userIdByHashHex.get(entry.hashHex);
+      if (matchedUserId) {
+        resolvedFromPhones.push(matchedUserId);
+      } else {
+        unresolvedPhones.push(maskPhoneNumber(`+${entry.digits}`));
+      }
+    }
+
+    if (unresolvedPhones.length > 0) {
+      throw new NotFoundException(
+        `No registered user found for phone number(s): ${unresolvedPhones.join(', ')}`,
+      );
+    }
+
+    return [...new Set([...baseUserIds, ...resolvedFromPhones])];
   }
 
   /**
@@ -264,7 +446,7 @@ export class NotificationsService extends BaseService {
     preferencesMap: Map<string, { pushEnabled?: boolean }>,
     userNotificationIdMap?: Map<string, string>,
   ): Promise<void> {
-    const pushEnabledUserIds = dto.userIds.filter(
+    const pushEnabledUserIds = (dto.userIds ?? []).filter(
       (userId) => preferencesMap.get(userId)?.pushEnabled,
     );
 
@@ -288,7 +470,7 @@ export class NotificationsService extends BaseService {
     preferencesMap: Map<string, { emailEnabled?: boolean }>,
     ctx: Record<string, unknown>,
   ): Promise<void> {
-    const emailEnabledUserIds = dto.userIds.filter(
+    const emailEnabledUserIds = (dto.userIds ?? []).filter(
       (userId) => preferencesMap.get(userId)?.emailEnabled,
     );
 
@@ -323,7 +505,7 @@ export class NotificationsService extends BaseService {
     dto: SendNotificationRequestDto,
     preferencesMap: Map<string, { whatsappEnabled?: boolean }>,
   ): Promise<void> {
-    const whatsappEnabledUserIds = dto.userIds.filter(
+    const whatsappEnabledUserIds = (dto.userIds ?? []).filter(
       (userId) => preferencesMap.get(userId)?.whatsappEnabled,
     );
 
@@ -369,9 +551,10 @@ export class NotificationsService extends BaseService {
   private async persistNotifications(
     dto: SendNotificationRequestDto,
   ): Promise<Map<string, string>> {
+    const userIds = dto.userIds ?? [];
     const ctx = {
       notificationType: dto.type,
-      userCount: dto.userIds.length,
+      userCount: userIds.length,
     };
 
     const idMap = new Map<string, string>();
@@ -386,8 +569,8 @@ export class NotificationsService extends BaseService {
         (link ? 'NAVIGATE' : null);
       const data = (dto.payload ?? {}) as Prisma.InputJsonValue;
 
-      if (dto.userIds.length === 1) {
-        const userId = dto.userIds[0];
+      if (userIds.length === 1) {
+        const userId = userIds[0];
         const record = await this.prisma.notification.create({
           data: {
             ...(dto.id ? { id: dto.id } : {}),
@@ -410,7 +593,7 @@ export class NotificationsService extends BaseService {
         idMap.set(userId, record.id);
       } else {
         const records = await this.prisma.notification.createManyAndReturn({
-          data: dto.userIds.map((userId) => ({
+          data: userIds.map((userId) => ({
             userId,
             type: dto.type,
             category: dto.category,

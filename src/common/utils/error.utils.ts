@@ -8,7 +8,8 @@ import { Prisma } from '@prisma/client';
 const SECRET_PARAM_REGEX =
   /([?&](?:password|token|access_token|refresh_token|secret|apiKey|api_key|key|auth|bearer|otp)=)[^&\s]+/gi;
 const EMAIL_PARAM_REGEX = /([?&](?:email|mail)=)[^&\s]+/gi;
-const PHONE_PARAM_REGEX = /([?&](?:phone|mobile|tel|contact)=)[^&\s]+/gi;
+const PHONE_PARAM_REGEX =
+  /([?&](?:phone|phoneNumber|phone_number|phoneLast4|phone_last4|mobile|tel|contact)=)[^&\s]+/gi;
 const BEARER_AUTH_REGEX = /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi;
 const EMAIL_ADDRESS_REGEX =
   /[a-zA-Z0-9_.+-]+(?:@|%40)[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}/g;

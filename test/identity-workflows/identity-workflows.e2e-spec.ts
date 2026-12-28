@@ -62,7 +62,7 @@ describe('IdentityWorkflows (e2e)', () => {
       }),
     });
 
-    jest.spyOn(notificationsService, 'dispatch').mockResolvedValue();
+    jest.spyOn(notificationsService, 'dispatch').mockResolvedValue(1);
   });
 
   afterAll(async () => {

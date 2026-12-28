@@ -669,6 +669,41 @@ describe('AdminOidcAuthGuard', () => {
           'admin:iam:authorized_emails:test-gcp-project',
         );
       });
+
+      it('should strip query strings from logged route metadata', async () => {
+        jest
+          .spyOn(redisGuard['oAuth2Client'] as any, 'verifyIdToken')
+          .mockResolvedValue({
+            getPayload: () => ({
+              aud: 'https://api.breathaway.com',
+              iss: 'https://accounts.google.com',
+              email: defaultUserEmail,
+              email_verified: true,
+              sub: defaultUserSub,
+            }),
+          } as any);
+        mockRedisService.get.mockResolvedValue(
+          JSON.stringify([defaultUserEmail]),
+        );
+
+        const req: any = {
+          headers: { authorization: 'Bearer valid.google.token' },
+          originalUrl: '/api/v1/admin/users?phoneNumber=9876543210',
+          method: 'GET',
+        };
+        const context = createMockExecutionContext(req);
+
+        await redisGuard.canActivate(context);
+
+        const contextLogger = mockLoggerService.forContext.mock.results[0]
+          ?.value as { info: jest.Mock };
+        expect(contextLogger.info).toHaveBeenCalledWith(
+          'Admin successfully authenticated and authorized',
+          expect.objectContaining({
+            route: '/api/v1/admin/users',
+          }),
+        );
+      });
     });
   });
 });

@@ -35,6 +35,14 @@ describe('Error Utilities & PII Scrubbing (LOG-02)', () => {
       expect(scrubbed).toContain('key=[REDACTED]');
     });
 
+    it('should redact phoneNumber and phoneLast4 query parameters from URLs', () => {
+      const input =
+        '/api/v1/admin/users?phoneNumber=9876543210&phoneLast4=3210&status=ALL';
+      expect(scrubPii(input)).toBe(
+        '/api/v1/admin/users?phoneNumber=[REDACTED_PHONE]&phoneLast4=[REDACTED_PHONE]&status=ALL',
+      );
+    });
+
     it('should redact Authorization Bearer tokens', () => {
       const input =
         'Request failed with header: Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig';
