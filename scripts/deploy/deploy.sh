@@ -345,7 +345,7 @@ deploy_cloud_run_service() {
         --max-instances="${max_instances}"
         --concurrency="${concurrency}"
         --timeout="${request_timeout}"
-        --startup-probe="httpGet.path=/ready,httpGet.port=8080,initialDelaySeconds=5,timeoutSeconds=5,periodSeconds=10,failureThreshold=3"
+        --startup-probe="httpGet.path=/ready,httpGet.port=8080,initialDelaySeconds=2,timeoutSeconds=3,periodSeconds=2,failureThreshold=12"
         --liveness-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=15,timeoutSeconds=5,periodSeconds=30,failureThreshold=3"
         --cpu-boost
         --service-account="${service_account}"
