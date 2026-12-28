@@ -19,7 +19,10 @@ import {
   cleanupTestSubscriptionPlans,
   cleanupTestUsers,
 } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 describe('PaymentsController (e2e)', () => {
   let app: INestApplication;
@@ -74,12 +77,22 @@ describe('PaymentsController (e2e)', () => {
     const user1 = await prisma.user.create({ data: {} });
     user1Id = user1.id;
     allCreatedUserIds.push(user1.id);
-    user1Jwt = signTestAccessToken(jwtService, configService, user1.id);
+    user1Jwt = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      user1.id,
+    );
 
     const user2 = await prisma.user.create({ data: {} });
     user2Id = user2.id;
     allCreatedUserIds.push(user2.id);
-    user2Jwt = signTestAccessToken(jwtService, configService, user2.id);
+    user2Jwt = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      user2.id,
+    );
 
     // Seed test subscription plan
     const plan = await prisma.subscriptionPlan.create({

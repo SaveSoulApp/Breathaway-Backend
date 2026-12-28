@@ -14,9 +14,18 @@ import { PubSubModule } from '@modules/pubsub/pubsub.module';
 import {
   buildAdminAuthHeader,
   createAuthTestApp,
+  enrollTestAdminTotp,
+  generateFreshAdminTotpCode,
+  TEST_ADMIN_EMAIL,
 } from '../helpers/app-test.helper';
-import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  cleanupTestAdminUsers,
+  cleanupTestUsers,
+} from '../helpers/db-cleanup.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 // Mock the FirebaseService if it exists inside NotificationsModule
 // to avoid hitting actual external providers during E2E.
@@ -40,6 +49,7 @@ describe('NotificationsModule (e2e)', () => {
   let configService: ConfigService;
   let pubsubPublisherService: PubSubPublisherService;
   let adminAuthHeader: string;
+  let adminTotpSecret: string;
 
   const allCreatedUserIds: string[] = [];
   let user1Id: string;
@@ -58,6 +68,7 @@ describe('NotificationsModule (e2e)', () => {
     configService = app.get(ConfigService);
 
     adminAuthHeader = buildAdminAuthHeader();
+    adminTotpSecret = await enrollTestAdminTotp(app);
 
     // Mock publish to prevent keeping PubSub connections open
     pubsubPublisherService = app.get(PubSubPublisherService);
@@ -69,16 +80,27 @@ describe('NotificationsModule (e2e)', () => {
     const user1 = await prisma.user.create({ data: {} });
     user1Id = user1.id;
     allCreatedUserIds.push(user1.id);
-    user1Jwt = signTestAccessToken(jwtService, configService, user1.id);
+    user1Jwt = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      user1.id,
+    );
 
     const user2 = await prisma.user.create({ data: {} });
     user2Id = user2.id;
     allCreatedUserIds.push(user2.id);
-    user2Jwt = signTestAccessToken(jwtService, configService, user2.id);
+    user2Jwt = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      user2.id,
+    );
   });
 
   afterAll(async () => {
     await cleanupTestUsers(prisma, allCreatedUserIds);
+    await cleanupTestAdminUsers(prisma, [TEST_ADMIN_EMAIL]);
     if (app) {
       await app.close();
     }
@@ -122,6 +144,10 @@ describe('NotificationsModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/notifications/send')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           channels: [NotificationChannel.PUSH],
           userIds: [user1Id],
@@ -140,6 +166,10 @@ describe('NotificationsModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/notifications/send')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           channels: ['UNKNOWN_CHANNEL'],
           userIds: [],

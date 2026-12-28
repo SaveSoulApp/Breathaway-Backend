@@ -11,9 +11,18 @@ import { MaintenanceModule } from '@modules/maintenance/maintenance.module';
 import {
   buildAdminAuthHeader,
   createAuthTestApp,
+  enrollTestAdminTotp,
+  generateFreshAdminTotpCode,
+  TEST_ADMIN_EMAIL,
 } from '../helpers/app-test.helper';
-import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  cleanupTestAdminUsers,
+  cleanupTestUsers,
+} from '../helpers/db-cleanup.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 describe('CreditsModule (e2e)', () => {
   let app: INestApplication;
@@ -26,6 +35,7 @@ describe('CreditsModule (e2e)', () => {
   let validJwt: string;
   let otherUserJwt: string;
   let adminAuthHeader: string;
+  let adminTotpSecret: string;
 
   beforeAll(async () => {
     const context = await createAuthTestApp([
@@ -42,17 +52,29 @@ describe('CreditsModule (e2e)', () => {
     seededUserId = user.id;
     allCreatedUserIds.push(user.id);
 
-    validJwt = signTestAccessToken(jwtService, configService, user.id);
+    validJwt = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      user.id,
+    );
 
     const otherUser = await prisma.user.create({ data: {} });
     allCreatedUserIds.push(otherUser.id);
-    otherUserJwt = signTestAccessToken(jwtService, configService, otherUser.id);
+    otherUserJwt = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      otherUser.id,
+    );
 
     adminAuthHeader = buildAdminAuthHeader();
+    adminTotpSecret = await enrollTestAdminTotp(app);
   });
 
   afterAll(async () => {
     await cleanupTestUsers(prisma, allCreatedUserIds);
+    await cleanupTestAdminUsers(prisma, [TEST_ADMIN_EMAIL]);
     await app.close();
   });
 
@@ -77,6 +99,10 @@ describe('CreditsModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/credits/grant')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .set('x-timezone', 'UTC')
         .send({
           userId: seededUserId,
@@ -104,6 +130,10 @@ describe('CreditsModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/credits/grant')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .set('x-timezone', '')
         .send({
           userId: seededUserId,
@@ -119,6 +149,10 @@ describe('CreditsModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/credits/consume')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           userId: seededUserId,
           amount: 25,
@@ -191,6 +225,10 @@ describe('CreditsModule (e2e)', () => {
       const res = await authedRequest(app)
         .post('/api/v1/admin/credits/consume')
         .set('authorization', adminAuthHeader)
+        .set(
+          'x-admin-totp',
+          await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+        )
         .send({
           userId: seededUserId,
           amount: 10000,

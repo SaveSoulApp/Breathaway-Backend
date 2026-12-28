@@ -5,6 +5,7 @@ import { PrismaService } from '@infrastructure/database/prisma.service';
 import { SocialIdentitiesModule } from '@modules/social-identities/social-identities.module';
 
 import {
+  AppTestContext,
   buildAdminAuthHeader,
   createAuthTestApp,
 } from '../helpers/app-test.helper';
@@ -15,34 +16,36 @@ describe('SocialIdentitiesController (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let configService: ConfigService;
-  let originalFetch: typeof global.fetch;
+  let mockHttpClient: AppTestContext['mockHttpClient'];
   let adminAuthHeader: string;
 
   const allCreatedUserIds: string[] = [];
 
   beforeAll(async () => {
-    originalFetch = global.fetch;
-
     const context = await createAuthTestApp([SocialIdentitiesModule]);
     app = context.app;
     prisma = context.prisma;
     configService = app.get(ConfigService);
+    mockHttpClient = context.mockHttpClient;
 
     adminAuthHeader = buildAdminAuthHeader();
   });
 
   afterAll(async () => {
-    global.fetch = originalFetch;
     await cleanupTestUsers(prisma, allCreatedUserIds);
     await app.close();
   });
 
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
   describe('POST /api/v1/social-identities/verify/instagram', () => {
     it('should verify a valid instagram identity with admin credentials', async () => {
-      // Mock global fetch for success
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
+      // Arrange
+      mockHttpClient.get.mockResolvedValueOnce({
+        status: 200,
+        data: {
           id: '17841400000000000',
           name: 'Test User',
           username: 'testuser',
@@ -51,14 +54,16 @@ describe('SocialIdentitiesController (e2e)', () => {
           follower_count: 1000,
           is_user_follow_business: false,
           is_business_follow_user: false,
-        }),
+        },
       });
 
+      // Act
       const res = await authedRequest(app)
         .post('/api/v1/social-identities/verify/instagram')
         .set('authorization', adminAuthHeader)
         .send({ instagramId: '17841400000000000' });
 
+      // Assert
       expect(res.status).toBe(201);
       expect(res.body).toEqual({
         id: '17841400000000000',
@@ -94,22 +99,26 @@ describe('SocialIdentitiesController (e2e)', () => {
     });
 
     it('should handle Instagram API errors gracefully', async () => {
-      // Mock global fetch for failure
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: false,
-        status: 400,
-        json: async () => ({
-          error: {
-            message: 'Invalid user id',
+      // Arrange
+      mockHttpClient.get.mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 400,
+          data: {
+            error: {
+              message: 'Invalid user id',
+            },
           },
-        }),
+        },
       });
 
+      // Act
       const res = await authedRequest(app)
         .post('/api/v1/social-identities/verify/instagram')
         .set('authorization', adminAuthHeader)
         .send({ instagramId: '999999999' });
 
+      // Assert
       expect(res.status).toBe(400);
       expect(res.body.detail).toContain('Instagram API Error: Invalid user id');
     });

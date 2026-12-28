@@ -19,9 +19,11 @@ import { ClientIdentityGuard } from '@common/guards/client-identity.guard';
 import { TimezoneResponseInterceptor } from '@common/interceptors';
 import { configureMiddleware, MiddlewareModule } from '@common/middlewares';
 import { GlobalExceptionFilter } from '@core/exception-filters/global-exception.filter';
+import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { GcpSecretManagerModule } from '@core/gcp-secret-manager/gcp-secret-manager.module';
 import { GcpSecretManagerService } from '@core/gcp-secret-manager/gcp-secret-manager.service';
 import { IdentityCryptoModule } from '@core/identity-crypto/identity-crypto.module';
+import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerModule, LoggerService } from '@core/logger';
 import { AppValidationPipe } from '@core/pipes';
 import { PrismaExceptionFilter } from '@infrastructure/database/exception-filters/prisma-exception.filter';
@@ -29,6 +31,13 @@ import { PrismaModule } from '@infrastructure/database/prisma.module';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { HttpClientModule, HttpClientService } from '@infrastructure/http';
 import { RedisModule } from '@infrastructure/redis';
+import { AdminSecurityModule } from '@modules/admin/security/admin-security.module';
+import { AdminTotpService } from '@modules/admin/security/admin-totp.service';
+import {
+  generateBase32Secret,
+  generateTotpCode,
+  TOTP_PERIOD_SECONDS,
+} from '@modules/admin/security/utils/totp.utils';
 import { AuthModule } from '@modules/auth/auth.module';
 import { AuthMethod } from '@modules/auth/utils/auth-method.utils';
 import { FirebaseModule } from '@modules/firebase/firebase.module';
@@ -40,12 +49,28 @@ import { PubSubModule } from '@modules/pubsub/pubsub.module';
 class InMemoryRedisClient {
   private store = new Map<string, { val: unknown; expiresAt?: number }>();
 
+  private getValidItem(key: string) {
+    const item = this.store.get(key);
+    if (!item) return undefined;
+    if (item.expiresAt && Date.now() > item.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return item;
+  }
+
   async set(
     key: string,
     value: string,
     mode?: string,
     duration?: number,
-  ): Promise<'OK'> {
+    flag?: string,
+  ): Promise<'OK' | null> {
+    if (flag === 'NX' || mode === 'NX') {
+      if (this.getValidItem(key) !== undefined) {
+        return null;
+      }
+    }
     let expiresAt: number | undefined;
     if (mode === 'EX' && typeof duration === 'number') {
       expiresAt = Date.now() + duration * 1000;
@@ -55,34 +80,56 @@ class InMemoryRedisClient {
   }
 
   async get(key: string): Promise<string | null> {
-    const item = this.store.get(key);
+    const item = this.getValidItem(key);
     if (!item) return null;
-    if (item.expiresAt && Date.now() > item.expiresAt) {
-      this.store.delete(key);
-      return null;
-    }
     return typeof item.val === 'string' ? item.val : null;
   }
 
-  async del(key: string): Promise<number> {
-    return this.store.delete(key) ? 1 : 0;
+  async mget(...keys: string[]): Promise<(string | null)[]> {
+    return Promise.all(keys.map((k) => this.get(k)));
+  }
+
+  async getdel(key: string): Promise<string | null> {
+    const val = await this.get(key);
+    this.store.delete(key);
+    return val;
+  }
+
+  async del(...keys: string[]): Promise<number> {
+    let deleted = 0;
+    for (const key of keys) {
+      if (this.store.delete(key)) deleted++;
+    }
+    return deleted;
+  }
+
+  async incr(key: string): Promise<number> {
+    const item = this.getValidItem(key);
+    const current = item ? Number(item.val) + 1 : 1;
+    this.store.set(key, {
+      val: String(current),
+      expiresAt: item?.expiresAt,
+    });
+    return current;
   }
 
   async ttl(key: string): Promise<number> {
-    const item = this.store.get(key);
+    const item = this.getValidItem(key);
     if (!item) return -2;
     if (!item.expiresAt) return -1;
     const rem = Math.ceil((item.expiresAt - Date.now()) / 1000);
     return rem > 0 ? rem : -2;
   }
 
+  async smembers(key: string): Promise<string[]> {
+    const item = this.getValidItem(key);
+    if (!item || !(item.val instanceof Set)) return [];
+    return Array.from(item.val as Set<string>);
+  }
+
   async sismember(key: string, member: string): Promise<number> {
-    const item = this.store.get(key);
+    const item = this.getValidItem(key);
     if (!item) return 0;
-    if (item.expiresAt && Date.now() > item.expiresAt) {
-      this.store.delete(key);
-      return 0;
-    }
     if (item.val instanceof Set) {
       return item.val.has(member) ? 1 : 0;
     }
@@ -163,6 +210,98 @@ class InMemoryRedisClient {
   ): Promise<unknown> {
     const keys = args.slice(0, numKeys).map(String);
     const argv = args.slice(numKeys);
+
+    // Email OTP verify script
+    if (script.includes('EXPIRED_OR_MISSING') && numKeys === 1) {
+      const otpKey = keys[0];
+      const inputHash = String(argv[0] ?? '');
+      const raw = await this.get(otpKey);
+      if (!raw) {
+        return [0, 'EXPIRED_OR_MISSING'];
+      }
+      const parsed = JSON.parse(raw) as {
+        otpHash?: string;
+        attempts?: number;
+        maxAttempts?: number;
+      };
+      let attempts = Number(parsed.attempts ?? 0);
+      const maxAttempts = Number(parsed.maxAttempts ?? 5);
+
+      if (attempts >= maxAttempts) {
+        await this.del(otpKey);
+        return [0, 'MAX_ATTEMPTS', String(attempts)];
+      }
+
+      const storedHash = String(parsed.otpHash ?? '');
+      if (storedHash.length > 0 && storedHash === inputHash) {
+        await this.del(otpKey);
+        return [1, 'OK'];
+      }
+
+      attempts += 1;
+      const remainingAttempts = maxAttempts - attempts;
+      if (remainingAttempts <= 0) {
+        await this.del(otpKey);
+        return [0, 'MAX_ATTEMPTS', String(attempts)];
+      }
+
+      const remainingTtl = await this.ttl(otpKey);
+      if (remainingTtl <= 0) {
+        await this.del(otpKey);
+        return [0, 'EXPIRED_OR_MISSING'];
+      }
+
+      parsed.attempts = attempts;
+      await this.set(otpKey, JSON.stringify(parsed), 'EX', remainingTtl);
+      return [0, 'MISMATCH', String(attempts), String(remainingAttempts)];
+    }
+
+    // Email OTP rate-limit + store script
+    if (script.includes('USER_COOLDOWN') && numKeys === 5) {
+      const [
+        userCooldownKey,
+        emailCooldownKey,
+        userHourlyKey,
+        emailHourlyKey,
+        otpKey,
+      ] = keys;
+      const cooldownTtl = Number(argv[0]);
+      const hourlyLimit = Number(argv[1]);
+      const hourlyWindow = Number(argv[2]);
+      const otpPayload = String(argv[3]);
+      const otpTtl = Number(argv[4]);
+
+      if ((await this.get(userCooldownKey)) !== null) {
+        return [0, 'USER_COOLDOWN'];
+      }
+      if ((await this.get(emailCooldownKey)) !== null) {
+        return [0, 'EMAIL_COOLDOWN'];
+      }
+      const userHourly = Number((await this.get(userHourlyKey)) ?? '0');
+      if (userHourly >= hourlyLimit) {
+        return [0, 'USER_HOURLY_LIMIT', String(userHourly)];
+      }
+      const emailHourly = Number((await this.get(emailHourlyKey)) ?? '0');
+      if (emailHourly >= hourlyLimit) {
+        return [0, 'EMAIL_HOURLY_LIMIT', String(emailHourly)];
+      }
+
+      await this.set(userCooldownKey, '1', 'EX', cooldownTtl);
+      await this.set(emailCooldownKey, '1', 'EX', cooldownTtl);
+
+      const newUserHourly = await this.incr(userHourlyKey);
+      if (newUserHourly === 1 || (await this.ttl(userHourlyKey)) === -1) {
+        await this.expire(userHourlyKey, hourlyWindow);
+      }
+
+      const newEmailHourly = await this.incr(emailHourlyKey);
+      if (newEmailHourly === 1 || (await this.ttl(emailHourlyKey)) === -1) {
+        await this.expire(emailHourlyKey, hourlyWindow);
+      }
+
+      await this.set(otpKey, otpPayload, 'EX', otpTtl);
+      return [1, 'OK'];
+    }
 
     if (script.includes("redis.call('INCR', KEYS[1])")) {
       const key = keys[0];
@@ -262,6 +401,7 @@ export interface AppTestContext {
     put: jest.Mock;
     patch: jest.Mock;
     delete: jest.Mock;
+    isAxiosError: jest.Mock;
   };
 }
 
@@ -280,6 +420,9 @@ export async function createAuthTestApp(
   process.env.GCP_OIDC_AUDIENCE =
     process.env.GCP_OIDC_AUDIENCE ||
     'https://backend-service-54c574542a-el.a.run.app';
+  process.env.GCP_ADMIN_OIDC_AUDIENCE =
+    process.env.GCP_ADMIN_OIDC_AUDIENCE ||
+    'https://admin-portal-test.breathaway.app';
   process.env.JWT_AUDIENCE =
     process.env.JWT_AUDIENCE || 'breathaway-mobile-app';
   process.env.APP_NAME = process.env.APP_NAME || 'BreathAway';
@@ -406,6 +549,13 @@ export async function createAuthTestApp(
     put: jest.fn().mockResolvedValue({ data: {} }),
     patch: jest.fn().mockResolvedValue({ data: {} }),
     delete: jest.fn().mockResolvedValue({ data: {} }),
+    isAxiosError: jest.fn((err: unknown) =>
+      Boolean(
+        err &&
+        typeof err === 'object' &&
+        ('isAxiosError' in err || 'response' in err),
+      ),
+    ),
     onModuleDestroy: jest.fn().mockResolvedValue(undefined),
   };
 
@@ -413,8 +563,8 @@ export async function createAuthTestApp(
     imports: [
       ConfigModule.forRoot({
         isGlobal: true,
-        // .env.test is loaded by globalSetup before any module boots
-        envFilePath: `.env.test`,
+        // .env.test (falling back to .env) is loaded by globalSetup before any module boots
+        envFilePath: ['.env.test', '.env'],
         cache: false,
       }),
       ThrottlerModule.forRootAsync({
@@ -430,6 +580,7 @@ export async function createAuthTestApp(
       RedisModule,
       GcpSecretManagerModule,
       IdentityCryptoModule,
+      AdminSecurityModule,
       FirebaseModule,
       AuthModule,
       PubSubModule,
@@ -474,6 +625,9 @@ export async function createAuthTestApp(
     .overrideProvider(FirebaseService)
     .useValue({
       validateFirebaseToken: mockFirebaseValidation,
+      getUserByPhoneNumber: jest.fn().mockResolvedValue(null),
+      getUserByEmail: jest.fn().mockResolvedValue(null),
+      deleteUser: jest.fn().mockResolvedValue(undefined),
       onModuleInit: jest.fn(),
       getMessaging: jest.fn(),
     })
@@ -547,7 +701,7 @@ export async function createAuthTestApp(
     prefix: 'api/v',
   });
 
-  await app.init();
+  await app.listen(0, '127.0.0.1');
 
   const prisma = moduleFixture.get(PrismaService);
 
@@ -598,6 +752,7 @@ export function mockEmailFirebaseToken(
 }
 
 export const TEST_ADMIN_EMAIL = 'admin@breathaway.com';
+export const TEST_ADMIN_SUB = '109876543210987654321';
 export const TEST_ADMIN_TOKEN = 'test-admin-token';
 
 /**
@@ -605,6 +760,91 @@ export const TEST_ADMIN_TOKEN = 'test-admin-token';
  */
 export function buildAdminAuthHeader(token: string = TEST_ADMIN_TOKEN): string {
   return `Bearer ${token}`;
+}
+
+/**
+ * Ensures the test admin user exists and has TOTP enrolled, returning the plaintext Base32 secret.
+ */
+export async function enrollTestAdminTotp(
+  app: INestApplication,
+  options?: { email?: string; sub?: string },
+): Promise<string> {
+  const prisma = app.get(PrismaService);
+  const identityCrypto = app.get(IdentityCryptoService);
+  const email = (options?.email ?? TEST_ADMIN_EMAIL).trim().toLowerCase();
+  const sub = options?.sub ?? TEST_ADMIN_SUB;
+
+  const secret = generateBase32Secret(20);
+  const encryptedSecret = await identityCrypto.encryptText(
+    secret,
+    CRYPTO_AAD.ADMIN_TOTP_SECRET,
+  );
+
+  await prisma.adminUser.upsert({
+    where: { email },
+    update: {
+      adminSub: sub,
+      isActive: true,
+      totpEnabled: true,
+      totpSecretEncrypted: encryptedSecret,
+      totpEnrolledAt: new Date(),
+      totpLastUsedTimeStep: null,
+      totpFailedAttempts: 0,
+      totpLockedUntil: null,
+    },
+    create: {
+      email,
+      adminSub: sub,
+      isActive: true,
+      totpEnabled: true,
+      totpSecretEncrypted: encryptedSecret,
+      totpEnrolledAt: new Date(),
+    },
+  });
+
+  return secret;
+}
+
+/**
+ * Resets replay state for the test admin and returns a fresh 6-digit TOTP code.
+ */
+export async function generateFreshAdminTotpCode(
+  prisma: PrismaService,
+  secret: string,
+  email: string = TEST_ADMIN_EMAIL,
+): Promise<string> {
+  await prisma.adminUser.updateMany({
+    where: { email: email.trim().toLowerCase() },
+    data: {
+      totpLastUsedTimeStep: null,
+      totpFailedAttempts: 0,
+      totpLockedUntil: null,
+    },
+  });
+
+  const currentStep = Math.floor(Date.now() / 1000 / TOTP_PERIOD_SECONDS);
+  return generateTotpCode(secret, currentStep);
+}
+
+/**
+ * Creates a valid Tier 2 step-up session token for the enrolled test admin.
+ */
+export async function createTestAdminStepUpToken(
+  app: INestApplication,
+  secret: string,
+  options?: { email?: string; sub?: string },
+): Promise<string> {
+  const prisma = app.get(PrismaService);
+  const adminTotpService = app.get(AdminTotpService);
+  const email = (options?.email ?? TEST_ADMIN_EMAIL).trim().toLowerCase();
+  const sub = options?.sub ?? TEST_ADMIN_SUB;
+
+  const code = await generateFreshAdminTotpCode(prisma, secret, email);
+  const session = await adminTotpService.createStepUpSession(
+    { email, sub },
+    code,
+  );
+  return session.stepUpToken;
 }
 
 /**
