@@ -87,7 +87,13 @@ async function bootstrap(): Promise<void> {
     !isProductionEnvironment(configService) &&
     configService.get<string>('SWAGGER_ENABLED') === 'true'
   ) {
-    const { setupSwagger } = await import('./config/swagger.config.js');
+    const swaggerNamespace = (await import('./config/swagger.config.js')) as
+      | typeof import('./config/swagger.config')
+      | { default: typeof import('./config/swagger.config') };
+    const { setupSwagger } =
+      'setupSwagger' in swaggerNamespace
+        ? swaggerNamespace
+        : swaggerNamespace.default;
     setupSwagger(app, configService);
   }
   app.enableShutdownHooks();

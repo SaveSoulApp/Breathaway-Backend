@@ -9,7 +9,10 @@ import {
 
 import { ApiStandardErrors } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
-import { createLazyModuleAccessor } from '@common/utils/lazy-module.utils';
+import {
+  createLazyModuleAccessor,
+  unwrapModuleExports,
+} from '@common/utils/lazy-module.utils';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard';
@@ -54,20 +57,27 @@ export class ReportsController extends BaseController {
     super(logger);
     this.getWorkerModuleRef = createLazyModuleAccessor(
       lazyModuleLoader,
-      () => this.loadWorkerModule().ReportsWorkerModule,
+      async () => (await this.loadWorkerModule()).ReportsWorkerModule,
     );
   }
 
-  private loadWorkerModule(): typeof import('./reports-worker.module') {
-    return (
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require('./reports-worker.module') as typeof import('./reports-worker.module')
-    );
+  private async loadWorkerModule(): Promise<
+    typeof import('./reports-worker.module')
+  > {
+    if (process.env.JEST_WORKER_ID) {
+      return (
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('./reports-worker.module') as typeof import('./reports-worker.module')
+      );
+    }
+    return unwrapModuleExports(await import('./reports-worker.module.js'));
   }
 
   private async getReportsService(): Promise<ReportsService> {
-    const moduleRef = await this.getWorkerModuleRef();
-    const { ReportsService } = this.loadWorkerModule();
+    const [moduleRef, { ReportsService }] = await Promise.all([
+      this.getWorkerModuleRef(),
+      this.loadWorkerModule(),
+    ]);
     return moduleRef.get<ReportsService>(ReportsService, { strict: false });
   }
 

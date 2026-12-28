@@ -18,7 +18,10 @@ import {
 import { ApiStandardErrors, SkipAllThrottles } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { GcpOidcAuthGuard } from '@common/guards';
-import { createLazyModuleAccessor } from '@common/utils/lazy-module.utils';
+import {
+  createLazyModuleAccessor,
+  unwrapModuleExports,
+} from '@common/utils/lazy-module.utils';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 
@@ -53,22 +56,30 @@ export class MaintenanceController extends BaseController {
     super(logger);
     this.getWorkerModuleRef = createLazyModuleAccessor(
       lazyModuleLoader,
-      () => this.loadWorkerModule().MaintenanceWorkerModule,
+      async () => (await this.loadWorkerModule()).MaintenanceWorkerModule,
     );
   }
 
-  private loadWorkerModule(): typeof import('./maintenance-worker.module') {
-    return (
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require('./maintenance-worker.module') as typeof import('./maintenance-worker.module')
-    );
+  private async loadWorkerModule(): Promise<
+    typeof import('./maintenance-worker.module')
+  > {
+    if (process.env.JEST_WORKER_ID) {
+      return (
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('./maintenance-worker.module') as typeof import('./maintenance-worker.module')
+      );
+    }
+    return unwrapModuleExports(await import('./maintenance-worker.module.js'));
   }
 
   private async getWorkerService<T>(
     selectToken: (mod: typeof import('./maintenance-worker.module')) => Type<T>,
   ): Promise<T> {
-    const moduleRef = await this.getWorkerModuleRef();
-    return moduleRef.get<T>(selectToken(this.loadWorkerModule()), {
+    const [moduleRef, workerModule] = await Promise.all([
+      this.getWorkerModuleRef(),
+      this.loadWorkerModule(),
+    ]);
+    return moduleRef.get<T>(selectToken(workerModule), {
       strict: false,
     });
   }
