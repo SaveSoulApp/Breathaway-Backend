@@ -13,9 +13,10 @@ export class VerifyTotpCodeRequestDto {
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
-  @Length(6, 16)
-  @Matches(/^[A-Za-z0-9-]+$/, {
-    message: 'Code must contain only alphanumeric characters or hyphens',
+  @Length(6, 24)
+  @Matches(/^[A-Za-z0-9\s-]+$/, {
+    message:
+      'Code must contain only alphanumeric characters, spaces, or hyphens',
   })
   code: string;
 }

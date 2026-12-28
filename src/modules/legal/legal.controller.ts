@@ -176,7 +176,7 @@ export class LegalController extends BaseController {
    */
   @Post('admin/versions')
   @SkipClientIdentity()
-  @ApiBearerAuth()
+  @ApiBearerAuth('gcp-oidc')
   @UseGuards(AdminOidcAuthGuard)
   @RequireAdminTotp('action')
   @HttpCode(HttpStatus.CREATED)

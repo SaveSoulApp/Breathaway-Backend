@@ -10,6 +10,7 @@ import {
   Patch,
   Post,
   Req,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -34,7 +35,11 @@ import { LoggerService } from '@core/logger';
 import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard';
 
 import { AdminSecurityService } from './admin-security.service';
-import { AdminPrincipal, AdminTotpService } from './admin-totp.service';
+import {
+  AdminPrincipal,
+  AdminStepUpRequest,
+  AdminTotpService,
+} from './admin-totp.service';
 import {
   AdminSecurityStatusResponseDto,
   AdminStepUpSessionResponseDto,
@@ -137,10 +142,11 @@ export class AdminSecurityController extends BaseController {
   })
   @SerializeExpose(TotpBackupCodesResponseDto)
   async regenerateBackupCodes(
-    @Req() request: AdminAuthenticatedRequest,
+    @Req() request: AdminAuthenticatedRequest & AdminStepUpRequest,
   ): Promise<TotpBackupCodesResponseDto> {
     return this.adminTotpService.regenerateBackupCodes(
       this.extractPrincipal(request),
+      request.resolvedAdminUser,
     );
   }
 
@@ -211,8 +217,10 @@ export class AdminSecurityController extends BaseController {
     @Req() request: AdminAuthenticatedRequest,
     @Body() dto: CreateAdminUserRequestDto,
   ): Promise<AdminUserSecurityResponseDto> {
-    const principal = this.extractPrincipal(request);
-    return this.adminSecurityService.addAdminUser(dto, principal.email);
+    return this.adminSecurityService.addAdminUser(
+      dto,
+      this.extractPrincipal(request),
+    );
   }
 
   @Patch('admins/:id/status')
@@ -265,7 +273,9 @@ export class AdminSecurityController extends BaseController {
   private extractPrincipal(request: AdminAuthenticatedRequest): AdminPrincipal {
     const adminUser = request.adminUser;
     if (!adminUser) {
-      throw new Error('Admin identity missing from request context');
+      throw new UnauthorizedException(
+        'Admin identity missing from request context',
+      );
     }
     return {
       email: adminUser.email,

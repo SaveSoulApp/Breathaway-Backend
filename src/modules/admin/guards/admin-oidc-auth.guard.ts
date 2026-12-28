@@ -65,9 +65,9 @@ export class AdminOidcAuthGuard implements CanActivate {
     loggerService: LoggerService,
     private readonly configService: ConfigService,
     private readonly clsService: ClsService,
+    private readonly reflector: Reflector,
+    private readonly adminTotpService: AdminTotpService,
     @Optional() private readonly redisService?: RedisService,
-    @Optional() private readonly reflector?: Reflector,
-    @Optional() private readonly adminTotpService?: AdminTotpService,
   ) {
     this.logger = loggerService.forContext(AdminOidcAuthGuard.name);
   }
@@ -168,13 +168,25 @@ export class AdminOidcAuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid token issuer');
     }
 
-    // Verify email claim
+    // Verify email and subject claims
     if (!payload.email || !payload.email_verified) {
       this.logger.warn('Token email is unverified or missing', {
         step: 'authenticate',
         email: payload.email,
       });
       throw new UnauthorizedException('Google account email is not verified');
+    }
+
+    if (
+      !payload.sub ||
+      typeof payload.sub !== 'string' ||
+      !payload.sub.trim()
+    ) {
+      this.logger.warn('Token subject claim is missing', {
+        step: 'authenticate',
+        email: payload.email,
+      });
+      throw new UnauthorizedException('Google account subject is missing');
     }
 
     const email = payload.email.toLowerCase();
@@ -215,20 +227,18 @@ export class AdminOidcAuthGuard implements CanActivate {
     (request as Request & { adminUser?: AdminUserIdentity }).adminUser =
       adminIdentity;
 
-    if (this.adminTotpService) {
-      const totpRequirement = this.reflector?.getAllAndOverride<
-        AdminTotpMetadata | undefined
-      >(ADMIN_TOTP_METADATA_KEY, [context.getHandler(), context.getClass()]);
+    const totpRequirement = this.reflector.getAllAndOverride<
+      AdminTotpMetadata | undefined
+    >(ADMIN_TOTP_METADATA_KEY, [context.getHandler(), context.getClass()]);
 
-      if (totpRequirement) {
-        await this.adminTotpService.enforceStepUp(
-          request,
-          adminIdentity,
-          totpRequirement,
-        );
-      } else {
-        await this.adminTotpService.ensureActiveIfProvisioned(adminIdentity);
-      }
+    if (totpRequirement) {
+      await this.adminTotpService.enforceStepUp(
+        request,
+        adminIdentity,
+        totpRequirement,
+      );
+    } else {
+      await this.adminTotpService.ensureActiveIfProvisioned(adminIdentity);
     }
 
     this.logger.info('Admin successfully authenticated and authorized', {

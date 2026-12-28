@@ -4,6 +4,7 @@ import { IdentityCryptoModule } from '@core/identity-crypto/identity-crypto.modu
 
 import { AdminSecurityController } from './admin-security.controller';
 import { AdminSecurityService } from './admin-security.service';
+import { AdminStepUpStoreService } from './admin-step-up-store.service';
 import { AdminTotpService } from './admin-totp.service';
 
 /**
@@ -15,7 +16,7 @@ import { AdminTotpService } from './admin-totp.service';
 @Module({
   imports: [IdentityCryptoModule],
   controllers: [AdminSecurityController],
-  providers: [AdminTotpService, AdminSecurityService],
-  exports: [AdminTotpService, AdminSecurityService],
+  providers: [AdminStepUpStoreService, AdminTotpService, AdminSecurityService],
+  exports: [AdminStepUpStoreService, AdminTotpService, AdminSecurityService],
 })
 export class AdminSecurityModule {}

@@ -20,6 +20,7 @@ import { EmailIdentitiesModule } from '@modules/identities/email/email-identitie
 import { IdentitiesModule } from '@modules/identities/identities.module';
 import { IdentityWorkflowsModule } from '@modules/identity-workflows/identity-workflows.module';
 import { InstagramModule } from '@modules/instagram/instagram.module';
+import { LegalModule } from '@modules/legal/legal.module';
 import { LikesModule } from '@modules/likes/likes.module';
 import { MaintenanceModule } from '@modules/maintenance/maintenance.module';
 import { MatchesModule } from '@modules/matches/matches.module';
@@ -278,6 +279,7 @@ function adminApiDocumentation(app: INestApplication): void {
     AdminSecurityModule,
     IdentityWorkflowsModule,
     InstagramModule,
+    LegalModule,
     MaintenanceModule,
     NotificationsModule,
     ReportsModule,
@@ -333,6 +335,8 @@ function adminApiDocumentation(app: INestApplication): void {
       path.startsWith('/api/v1/notifications') &&
       !path.endsWith('/notifications/send')
     ) {
+      delete adminDoc.paths[path];
+    } else if (path.startsWith('/api/v1/legal') && !path.includes('/admin/')) {
       delete adminDoc.paths[path];
     } else if (path.includes('/admin/database/truncate')) {
       delete adminDoc.paths[path];

@@ -8,6 +8,7 @@ import { lastValueFrom, of } from 'rxjs';
 
 import { SerializeExposerInterceptor } from '@common/interceptors';
 import { LoggerService } from '@core/logger';
+import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard';
 
 import {
   CreatePaymentRouteRequestDto,
@@ -70,7 +71,10 @@ describe('PaymentRoutesAdminController', () => {
           },
         },
       ],
-    }).compile();
+    })
+      .overrideGuard(AdminOidcAuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<PaymentRoutesAdminController>(
       PaymentRoutesAdminController,

@@ -48,6 +48,17 @@ describe('AdminOidcAuthGuard', () => {
         { provide: LoggerService, useValue: mockLoggerService },
         { provide: ConfigService, useValue: configService },
         { provide: ClsService, useValue: clsService },
+        {
+          provide: Reflector,
+          useValue: { getAllAndOverride: jest.fn().mockReturnValue(undefined) },
+        },
+        {
+          provide: AdminTotpService,
+          useValue: {
+            enforceStepUp: jest.fn().mockResolvedValue(undefined),
+            ensureActiveIfProvisioned: jest.fn().mockResolvedValue(undefined),
+          },
+        },
       ],
     }).compile();
 
@@ -504,6 +515,21 @@ describe('AdminOidcAuthGuard', () => {
             { provide: LoggerService, useValue: mockLoggerService },
             { provide: ConfigService, useValue: configService },
             { provide: ClsService, useValue: clsService },
+            {
+              provide: Reflector,
+              useValue: {
+                getAllAndOverride: jest.fn().mockReturnValue(undefined),
+              },
+            },
+            {
+              provide: AdminTotpService,
+              useValue: {
+                enforceStepUp: jest.fn().mockResolvedValue(undefined),
+                ensureActiveIfProvisioned: jest
+                  .fn()
+                  .mockResolvedValue(undefined),
+              },
+            },
             { provide: RedisService, useValue: mockRedisService },
           ],
         }).compile();
@@ -723,9 +749,9 @@ describe('AdminOidcAuthGuard', () => {
           mockLoggerService as unknown as LoggerService,
           configService,
           clsService,
-          undefined,
           mockReflector,
           mockTotpService,
+          undefined,
         );
 
         jest
@@ -788,9 +814,9 @@ describe('AdminOidcAuthGuard', () => {
           mockLoggerService as unknown as LoggerService,
           configService,
           clsService,
-          undefined,
           mockReflector,
           mockTotpService,
+          undefined,
         );
 
         jest
@@ -825,6 +851,28 @@ describe('AdminOidcAuthGuard', () => {
         await expect(totpGuard.canActivate(context)).resolves.toBe(true);
         expect(mockTotpService.ensureActiveIfProvisioned).toHaveBeenCalled();
         expect(mockTotpService.enforceStepUp).not.toHaveBeenCalled();
+      });
+
+      it('rejects tokens missing the Google sub claim', async () => {
+        jest
+          .spyOn(guard['oAuth2Client'] as any, 'verifyIdToken')
+          .mockResolvedValue({
+            getPayload: () => ({
+              aud: 'https://api.breathaway.com',
+              iss: 'https://accounts.google.com',
+              email: defaultUserEmail,
+              email_verified: true,
+              sub: '',
+            }),
+          } as any);
+
+        const context = createMockExecutionContext({
+          headers: { authorization: 'Bearer token.without.sub' },
+        });
+
+        await expect(guard.canActivate(context)).rejects.toThrow(
+          UnauthorizedException,
+        );
       });
     });
   });

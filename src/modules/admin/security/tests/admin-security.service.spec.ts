@@ -1,9 +1,11 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { AuditActionType } from '@modules/audit/dto';
 
 import { AdminSecurityService } from '../admin-security.service';
 import { AdminTotpService } from '../admin-totp.service';
@@ -31,6 +33,7 @@ describe('AdminSecurityService', () => {
     resolveActiveAdminUser: jest.Mock;
     getActiveStepUpInfo: jest.Mock;
   };
+  let eventEmitter: { emit: jest.Mock };
 
   const actor = {
     email: 'mohit@breathaway.app',
@@ -60,6 +63,8 @@ describe('AdminSecurityService', () => {
       getActiveStepUpInfo: jest.fn(),
     };
 
+    eventEmitter = { emit: jest.fn() };
+
     const mockLogger = {
       forContext: jest.fn().mockReturnValue({
         info: jest.fn(),
@@ -72,7 +77,7 @@ describe('AdminSecurityService', () => {
       providers: [
         AdminSecurityService,
         { provide: LoggerService, useValue: mockLogger },
-        { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        { provide: EventEmitter2, useValue: eventEmitter },
         {
           provide: ClsService,
           useValue: {
@@ -89,9 +94,9 @@ describe('AdminSecurityService', () => {
     service = module.get(AdminSecurityService);
   });
 
-  it('provisions a new admin user and blocks duplicate emails', async () => {
+  it('provisions a new admin user, emits audit log, and maps duplicate/P2002 to AdminEmailAlreadyExistsException', async () => {
     prisma.adminUser.findUnique.mockResolvedValueOnce(null);
-    prisma.adminUser.create.mockResolvedValue({
+    prisma.adminUser.create.mockResolvedValueOnce({
       id: 'adm_2',
       adminSub: null,
       email: 'alice@breathaway.app',
@@ -108,19 +113,31 @@ describe('AdminSecurityService', () => {
 
     const created = await service.addAdminUser(
       { email: 'alice@breathaway.app', displayName: 'Alice' },
-      actor.email,
+      actor,
     );
     expect(created.email).toBe('alice@breathaway.app');
     expect(created.totpEnabled).toBe(false);
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'audit.log',
+      expect.objectContaining({
+        actionType: AuditActionType.ADMIN_USER_PROVISIONED,
+      }),
+    );
 
-    prisma.adminUser.findUnique.mockResolvedValueOnce({ id: 'adm_2' });
+    prisma.adminUser.findUnique.mockResolvedValueOnce(null);
+    prisma.adminUser.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Unique', {
+        code: 'P2002',
+        clientVersion: '7.8.0',
+      }),
+    );
     await expect(
-      service.addAdminUser({ email: 'alice@breathaway.app' }, actor.email),
+      service.addAdminUser({ email: 'alice@breathaway.app' }, actor),
     ).rejects.toThrow(AdminEmailAlreadyExistsException);
   });
 
-  it('prevents an admin from disabling themselves', async () => {
-    prisma.adminUser.findUnique.mockResolvedValue({
+  it('prevents an admin from disabling themselves and emits audit log on valid status change', async () => {
+    prisma.adminUser.findUnique.mockResolvedValueOnce({
       id: 'adm_1',
       email: actor.email,
       adminSub: actor.sub,
@@ -130,9 +147,39 @@ describe('AdminSecurityService', () => {
     await expect(
       service.updateAdminStatus('adm_1', { isActive: false }, actor),
     ).rejects.toThrow(AdminSelfModificationForbiddenException);
+
+    prisma.adminUser.findUnique.mockResolvedValueOnce({
+      id: 'adm_2',
+      email: 'alice@breathaway.app',
+      adminSub: 'sub-2',
+      isActive: true,
+    });
+    prisma.adminUser.update.mockResolvedValueOnce({
+      id: 'adm_2',
+      email: 'alice@breathaway.app',
+      adminSub: 'sub-2',
+      displayName: 'Alice',
+      isActive: false,
+      totpEnabled: false,
+      totpEnrolledAt: null,
+      totpLastUsedAt: null,
+      totpLockedUntil: null,
+      addedByEmail: actor.email,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      _count: { backupCodes: 0 },
+    });
+
+    await service.updateAdminStatus('adm_2', { isActive: false }, actor);
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'audit.log',
+      expect.objectContaining({
+        actionType: AuditActionType.ADMIN_USER_STATUS_UPDATED,
+      }),
+    );
   });
 
-  it('resets TOTP credentials and clears backup codes', async () => {
+  it('resets TOTP credentials, clears backup codes, and emits audit log', async () => {
     prisma.adminUser.findUnique.mockResolvedValue({
       id: 'adm_2',
       email: 'alice@breathaway.app',
@@ -159,5 +206,11 @@ describe('AdminSecurityService', () => {
     });
     expect(reset.totpEnabled).toBe(false);
     expect(reset.backupCodesRemaining).toBe(0);
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'audit.log',
+      expect.objectContaining({
+        actionType: AuditActionType.ADMIN_TOTP_RESET,
+      }),
+    );
   });
 });

@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { AdminUser } from '@prisma/client';
+import { AdminUser, Prisma } from '@prisma/client';
 
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { AuditActionType } from '@modules/audit/dto';
 
 import { AdminPrincipal, AdminTotpService } from './admin-totp.service';
 import {
@@ -41,7 +42,7 @@ export class AdminSecurityService extends BaseService {
       this.prisma.adminTotpBackupCode.count({
         where: { adminUserId: adminUser.id, usedAt: null },
       }),
-      this.adminTotpService.getActiveStepUpInfo(principal, stepUpToken),
+      this.adminTotpService.getActiveStepUpInfo(adminUser, stepUpToken),
     ]);
 
     return {
@@ -80,9 +81,10 @@ export class AdminSecurityService extends BaseService {
 
   async addAdminUser(
     dto: CreateAdminUserRequestDto,
-    actorEmail: string,
+    actor: AdminPrincipal,
   ): Promise<AdminUserSecurityResponseDto> {
     const normalizedEmail = dto.email.trim().toLowerCase();
+    const actorEmail = actor.email.trim().toLowerCase();
     const existing = await this.prisma.adminUser.findUnique({
       where: { email: normalizedEmail },
     });
@@ -91,13 +93,34 @@ export class AdminSecurityService extends BaseService {
       throw new AdminEmailAlreadyExistsException();
     }
 
-    const created = await this.prisma.adminUser.create({
-      data: {
-        email: normalizedEmail,
-        displayName: dto.displayName ?? null,
-        isActive: true,
-        totpEnabled: false,
-        addedByEmail: actorEmail.trim().toLowerCase(),
+    let created: AdminUser;
+    try {
+      created = await this.prisma.adminUser.create({
+        data: {
+          email: normalizedEmail,
+          displayName: dto.displayName ?? null,
+          isActive: true,
+          totpEnabled: false,
+          addedByEmail: actorEmail,
+        },
+      });
+    } catch (error: unknown) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new AdminEmailAlreadyExistsException();
+      }
+      throw error;
+    }
+
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_USER_PROVISIONED,
+      userId: actor.sub,
+      resourceId: created.id,
+      metadata: {
+        targetEmail: created.email,
+        displayName: created.displayName,
       },
     });
 
@@ -145,6 +168,17 @@ export class AdminSecurityService extends BaseService {
       },
     });
 
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_USER_STATUS_UPDATED,
+      userId: actor.sub,
+      resourceId: updated.id,
+      metadata: {
+        targetEmail: updated.email,
+        previousIsActive: target.isActive,
+        isActive: updated.isActive,
+      },
+    });
+
     this.logger.info('Updated admin user active status', {
       step: 'update_admin_status',
       targetEmail: updated.email,
@@ -184,6 +218,13 @@ export class AdminSecurityService extends BaseService {
           totpLockedUntil: null,
         },
       });
+    });
+
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_TOTP_RESET,
+      userId: actor.sub,
+      resourceId: updated.id,
+      metadata: { targetEmail: updated.email },
     });
 
     this.logger.warn('Reset admin TOTP credentials', {

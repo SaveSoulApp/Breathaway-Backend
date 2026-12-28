@@ -1,13 +1,19 @@
 import { createHash } from 'crypto';
 
+import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { Request } from 'express';
+import { ClsService } from 'nestjs-cls';
 
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { RedisService } from '@infrastructure/redis';
+import { AuditActionType } from '@modules/audit/dto';
 
+import { AdminStepUpStoreService } from '../admin-step-up-store.service';
 import { AdminTotpService } from '../admin-totp.service';
 import {
   AdminStepUpRequiredException,
@@ -50,6 +56,7 @@ describe('AdminTotpService', () => {
     set: jest.Mock;
     del: jest.Mock;
   };
+  let eventEmitter: { emit: jest.Mock };
 
   const principal = {
     email: 'mohit@breathaway.app',
@@ -103,6 +110,8 @@ describe('AdminTotpService', () => {
       ),
     };
 
+    eventEmitter = { emit: jest.fn() };
+
     const mockLogger = {
       forContext: jest.fn().mockReturnValue({
         info: jest.fn(),
@@ -114,8 +123,19 @@ describe('AdminTotpService', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
+        AdminStepUpStoreService,
         AdminTotpService,
         { provide: LoggerService, useValue: mockLogger },
+        { provide: ConfigService, useValue: { get: jest.fn() } },
+        { provide: EventEmitter2, useValue: eventEmitter },
+        {
+          provide: ClsService,
+          useValue: {
+            get: jest.fn(),
+            set: jest.fn(),
+            isActive: jest.fn(() => false),
+          },
+        },
         { provide: PrismaService, useValue: prisma },
         { provide: IdentityCryptoService, useValue: identityCrypto },
         { provide: RedisService, useValue: redisService },
@@ -152,8 +172,8 @@ describe('AdminTotpService', () => {
       });
     });
 
-    it('binds adminSub on first login for a dashboard-provisioned admin', async () => {
-      prisma.adminUser.findUnique.mockResolvedValue({
+    it('binds adminSub on first login and maps P2002 collision to AdminSubMismatchException', async () => {
+      prisma.adminUser.findUnique.mockResolvedValueOnce({
         id: 'adm_1',
         email: principal.email,
         adminSub: null,
@@ -161,7 +181,7 @@ describe('AdminTotpService', () => {
         isActive: true,
         totpEnabled: false,
       });
-      prisma.adminUser.update.mockResolvedValue({
+      prisma.adminUser.update.mockResolvedValueOnce({
         id: 'adm_1',
         email: principal.email,
         adminSub: principal.sub,
@@ -171,7 +191,25 @@ describe('AdminTotpService', () => {
 
       const user = await service.resolveActiveAdminUser(principal);
       expect(user.adminSub).toBe(principal.sub);
-      expect(prisma.adminUser.update).toHaveBeenCalled();
+
+      prisma.adminUser.findUnique.mockResolvedValueOnce({
+        id: 'adm_1',
+        email: principal.email,
+        adminSub: null,
+        displayName: null,
+        isActive: true,
+        totpEnabled: false,
+      });
+      prisma.adminUser.update.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('Unique', {
+          code: 'P2002',
+          clientVersion: '7.8.0',
+        }),
+      );
+
+      await expect(service.resolveActiveAdminUser(principal)).rejects.toThrow(
+        AdminSubMismatchException,
+      );
     });
 
     it('rejects disabled admin users and mismatched adminSub', async () => {
@@ -198,7 +236,7 @@ describe('AdminTotpService', () => {
   });
 
   describe('enrollment flow', () => {
-    it('starts enrollment, confirms valid TOTP, and stores 8 hashed backup codes', async () => {
+    it('starts enrollment, confirms valid TOTP atomically, stores 8 backup codes, and emits audit log', async () => {
       prisma.adminUser.findUnique.mockResolvedValue({
         id: 'adm_1',
         email: principal.email,
@@ -206,6 +244,7 @@ describe('AdminTotpService', () => {
         isActive: true,
         totpEnabled: false,
       });
+      prisma.adminUser.updateMany.mockResolvedValue({ count: 1 });
 
       const start = await service.startEnrollment(principal);
       expect(start.manualSecret).toMatch(/^[A-Z2-7]{32}$/);
@@ -216,8 +255,8 @@ describe('AdminTotpService', () => {
 
       const confirm = await service.confirmEnrollment(principal, validCode);
       expect(confirm.backupCodes).toHaveLength(8);
-      expect(prisma.adminUser.update).toHaveBeenCalledWith({
-        where: { id: 'adm_1' },
+      expect(prisma.adminUser.updateMany).toHaveBeenCalledWith({
+        where: { id: 'adm_1', totpEnabled: false },
         data: expect.objectContaining({
           totpEnabled: true,
           totpSecretEncrypted: `enc:v1:test:${start.manualSecret}`,
@@ -229,6 +268,61 @@ describe('AdminTotpService', () => {
           expect.objectContaining({ adminUserId: 'adm_1' }),
         ]),
       });
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: AuditActionType.ADMIN_TOTP_ENROLLED,
+        }),
+      );
+    });
+
+    it('rejects concurrent confirmEnrollment race when updateMany claims 0 rows', async () => {
+      prisma.adminUser.findUnique.mockResolvedValue({
+        id: 'adm_1',
+        email: principal.email,
+        adminSub: principal.sub,
+        isActive: true,
+        totpEnabled: false,
+      });
+      prisma.adminUser.updateMany.mockResolvedValue({ count: 0 });
+
+      const start = await service.startEnrollment(principal);
+      const validCode = generateTotpCode(
+        start.manualSecret,
+        Math.floor(Date.now() / 1000 / 30),
+      );
+
+      await expect(
+        service.confirmEnrollment(principal, validCode),
+      ).rejects.toThrow(AdminTotpAlreadyEnrolledException);
+    });
+
+    it('deletes pending secret after 5 failed enrollment codes or null decrypt', async () => {
+      prisma.adminUser.findUnique.mockResolvedValue({
+        id: 'adm_1',
+        email: principal.email,
+        adminSub: principal.sub,
+        isActive: true,
+        totpEnabled: false,
+      });
+
+      await service.startEnrollment(principal);
+      for (let i = 0; i < 4; i++) {
+        await expect(
+          service.confirmEnrollment(principal, '000000'),
+        ).rejects.toThrow(AdminTotpInvalidCodeException);
+      }
+      await expect(
+        service.confirmEnrollment(principal, '000000'),
+      ).rejects.toThrow(AdminTotpEnrollmentExpiredException);
+
+      // Corrupted decrypt deletes key cleanly
+      await service.startEnrollment(principal);
+      identityCrypto.decryptText.mockResolvedValueOnce(null);
+      await expect(
+        service.confirmEnrollment(principal, '123456'),
+      ).rejects.toThrow(AdminTotpEnrollmentExpiredException);
+      expect(redisStore.size).toBe(0);
     });
 
     it('rejects enrollment if already enrolled or expired', async () => {
@@ -289,7 +383,7 @@ describe('AdminTotpService', () => {
       ).rejects.toThrow(AdminTotpEnrollmentRequiredException);
     });
 
-    it('requires fresh x-admin-totp on action mode and rejects replayed time step', async () => {
+    it('requires fresh x-admin-totp on action mode and records failure on replay', async () => {
       const currentStep = Math.floor(Date.now() / 1000 / 30);
       const code = generateTotpCode(secret, currentStep);
 
@@ -310,11 +404,13 @@ describe('AdminTotpService', () => {
         ),
       ).resolves.toBeUndefined();
 
-      // Replay within same time step fails
+      // Replay within same time step fails and increments failure counter
       prisma.adminUser.findUnique.mockResolvedValue({
         ...baseEnrolledAdmin(),
         totpLastUsedTimeStep: BigInt(currentStep),
       });
+      prisma.adminUser.updateMany.mockResolvedValueOnce({ count: 0 });
+      prisma.adminUser.update.mockResolvedValueOnce({ totpFailedAttempts: 1 });
 
       await expect(
         service.enforceStepUp(
@@ -323,6 +419,11 @@ describe('AdminTotpService', () => {
           { mode: 'action' },
         ),
       ).rejects.toThrow(AdminTotpInvalidCodeException);
+      expect(prisma.adminUser.update).toHaveBeenCalledWith({
+        where: { id: 'adm_1' },
+        data: { totpFailedAttempts: { increment: 1 } },
+        select: { totpFailedAttempts: true },
+      });
     });
 
     it('accepts step-up session token on session mode but rejects it on action mode', async () => {
@@ -335,7 +436,6 @@ describe('AdminTotpService', () => {
       expect(session.stepUpToken).toBeTruthy();
       expect(session.ttlSeconds).toBe(900);
 
-      // Session mode succeeds with step-up token alone
       await expect(
         service.enforceStepUp(
           {
@@ -346,7 +446,6 @@ describe('AdminTotpService', () => {
         ),
       ).resolves.toBeUndefined();
 
-      // Action mode rejects step-up token without fresh TOTP
       await expect(
         service.enforceStepUp(
           {
@@ -357,7 +456,6 @@ describe('AdminTotpService', () => {
         ),
       ).rejects.toThrow(AdminTotpRequiredException);
 
-      // Session mode without token or TOTP throws AdminStepUpRequiredException
       await expect(
         service.enforceStepUp({ headers: {} } as Request, principal, {
           mode: 'session',
@@ -365,24 +463,33 @@ describe('AdminTotpService', () => {
       ).rejects.toThrow(AdminStepUpRequiredException);
     });
 
-    it('accepts single-use backup code and locks after 5 invalid attempts', async () => {
-      prisma.adminUser.findUnique.mockResolvedValue(baseEnrolledAdmin());
-      prisma.adminTotpBackupCode.updateMany.mockResolvedValue({ count: 1 });
+    it('resets failed attempts to 1 after lockout cooldown expires and locks on 5th atomic failure', async () => {
+      // Post-cooldown retry resets totpFailedAttempts to 1 instead of immediate re-lock
+      prisma.adminUser.findUnique.mockResolvedValue({
+        ...baseEnrolledAdmin(),
+        totpFailedAttempts: 5,
+        totpLockedUntil: new Date(Date.now() - 1000),
+      });
+      prisma.adminTotpBackupCode.updateMany.mockResolvedValue({ count: 0 });
+      prisma.adminUser.updateMany.mockResolvedValueOnce({ count: 1 });
 
       await expect(
         service.enforceStepUp(
-          { headers: { 'x-admin-totp': 'ABCD-2345' } } as unknown as Request,
+          { headers: { 'x-admin-totp': '000000' } } as unknown as Request,
           principal,
           { mode: 'action' },
         ),
-      ).resolves.toBeUndefined();
+      ).rejects.toThrow(AdminTotpInvalidCodeException);
 
-      // Simulate 5th failed attempt triggering lockout
+      // 5th atomic increment triggers lockout
       prisma.adminUser.findUnique.mockResolvedValue({
         ...baseEnrolledAdmin(),
         totpFailedAttempts: 4,
+        totpLockedUntil: null,
       });
-      prisma.adminTotpBackupCode.updateMany.mockResolvedValue({ count: 0 });
+      prisma.adminUser.updateMany.mockResolvedValueOnce({ count: 0 });
+      prisma.adminUser.update.mockResolvedValueOnce({ totpFailedAttempts: 5 });
+      prisma.adminUser.update.mockResolvedValueOnce({ id: 'adm_1' });
 
       await expect(
         service.enforceStepUp(

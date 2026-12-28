@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto';
 
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { AdminUser, Prisma } from '@prisma/client';
 import { Request } from 'express';
 
@@ -9,12 +9,19 @@ import {
   ADMIN_TOTP_HEADER,
   AdminTotpMetadata,
 } from '@common/decorators';
+import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
-import { ContextualLogger, LoggerService } from '@core/logger';
+import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
-import { RedisService } from '@infrastructure/redis';
+import { AuditActionType } from '@modules/audit/dto';
 
+import {
+  AdminStepUpStoreService,
+  PENDING_ENROLLMENT_TTL_SECONDS,
+  STEPUP_SESSION_TTL_SECONDS,
+  StepUpSessionPayload,
+} from './admin-step-up-store.service';
 import {
   AdminStepUpRequiredException,
   AdminSubMismatchException,
@@ -46,43 +53,24 @@ export interface AdminPrincipal {
   name?: string;
 }
 
-interface PendingEnrollmentRecord {
-  encryptedSecret: string;
-  expiresAtMs: number;
-}
+export type AdminStepUpRequest = Request & {
+  resolvedAdminUser?: AdminUser;
+};
 
-interface StepUpSessionPayload {
-  adminSub: string;
-  email: string;
-  enrolledAtIso: string | null;
-  expiresAtMs: number;
-}
-
-const PENDING_ENROLLMENT_TTL_SECONDS = 600;
-const STEPUP_SESSION_TTL_SECONDS = 900;
 const MAX_FAILED_TOTP_ATTEMPTS = 5;
+const MAX_ENROLLMENT_FAILED_ATTEMPTS = 5;
 const TOTP_LOCKOUT_MS = 15 * 60 * 1000;
 const TOTP_ISSUER = 'BreathAway Admin';
 
 @Injectable()
-export class AdminTotpService {
-  private readonly logger: ContextualLogger;
-  private readonly fallbackPendingEnrollments = new Map<
-    string,
-    PendingEnrollmentRecord
-  >();
-  private readonly fallbackStepUpSessions = new Map<
-    string,
-    StepUpSessionPayload
-  >();
-
+export class AdminTotpService extends BaseService {
   constructor(
     loggerService: LoggerService,
     private readonly prisma: PrismaService,
     private readonly identityCryptoService: IdentityCryptoService,
-    @Optional() private readonly redisService?: RedisService,
+    private readonly stepUpStore: AdminStepUpStoreService,
   ) {
-    this.logger = loggerService.forContext(AdminTotpService.name);
+    super(loggerService);
   }
 
   /**
@@ -99,34 +87,7 @@ export class AdminTotpService {
     });
 
     if (existingByEmail) {
-      if (!existingByEmail.isActive) {
-        throw new AdminUserDisabledException();
-      }
-
-      if (
-        existingByEmail.adminSub &&
-        existingByEmail.adminSub !== principal.sub
-      ) {
-        this.logger.warn('Admin OIDC sub mismatch for registered email', {
-          step: 'resolve_admin_user',
-          adminEmail: email,
-        });
-        throw new AdminSubMismatchException();
-      }
-
-      if (!existingByEmail.adminSub) {
-        return this.prisma.adminUser.update({
-          where: { id: existingByEmail.id },
-          data: {
-            adminSub: principal.sub,
-            ...(principal.name && !existingByEmail.displayName
-              ? { displayName: principal.name }
-              : {}),
-          },
-        });
-      }
-
-      return existingByEmail;
+      return this.validateAndBindExistingAdmin(existingByEmail, principal);
     }
 
     const existingBySub = await this.prisma.adminUser.findUnique({
@@ -158,19 +119,14 @@ export class AdminTotpService {
         },
       });
     } catch (error: unknown) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (this.isUniqueViolation(error)) {
         const refetched = await this.prisma.adminUser.findUnique({
           where: { email },
         });
         if (refetched) {
-          if (!refetched.isActive) {
-            throw new AdminUserDisabledException();
-          }
-          return refetched;
+          return this.validateAndBindExistingAdmin(refetched, principal);
         }
+        throw new AdminSubMismatchException();
       }
       throw error;
     }
@@ -190,38 +146,21 @@ export class AdminTotpService {
       return;
     }
 
-    if (!existing.isActive) {
-      throw new AdminUserDisabledException();
-    }
-
-    if (existing.adminSub && existing.adminSub !== principal.sub) {
-      throw new AdminSubMismatchException();
-    }
-
-    if (!existing.adminSub) {
-      await this.prisma.adminUser.update({
-        where: { id: existing.id },
-        data: {
-          adminSub: principal.sub,
-          ...(principal.name && !existing.displayName
-            ? { displayName: principal.name }
-            : {}),
-        },
-      });
-    }
+    await this.validateAndBindExistingAdmin(existing, principal);
   }
 
   /**
    * Enforces `@RequireAdminTotp` metadata on incoming admin requests after OIDC + IAM pass.
    */
   async enforceStepUp(
-    request: Request,
+    request: AdminStepUpRequest,
     principal: AdminPrincipal,
     metadata: AdminTotpMetadata,
   ): Promise<void> {
     const adminUser = await this.resolveActiveAdminUser(principal, {
       autoCreate: true,
     });
+    request.resolvedAdminUser = adminUser;
 
     if (!adminUser.totpEnabled || !adminUser.totpSecretEncrypted) {
       throw new AdminTotpEnrollmentRequiredException();
@@ -284,9 +223,10 @@ export class AdminTotpService {
     );
 
     const expiresAtMs = Date.now() + PENDING_ENROLLMENT_TTL_SECONDS * 1000;
-    await this.savePendingEnrollment(principal.sub, {
+    await this.stepUpStore.savePendingEnrollment(principal.sub, {
       encryptedSecret,
       expiresAtMs,
+      failedAttempts: 0,
     });
 
     return {
@@ -299,7 +239,7 @@ export class AdminTotpService {
   }
 
   /**
-   * Verifies the initial 6-digit TOTP code, enables TOTP on `AdminUser`, and returns one-time backup codes.
+   * Verifies the initial 6-digit TOTP code, enables TOTP atomically, and returns one-time backup codes.
    */
   async confirmEnrollment(
     principal: AdminPrincipal,
@@ -313,9 +253,9 @@ export class AdminTotpService {
       throw new AdminTotpAlreadyEnrolledException();
     }
 
-    const pending = await this.getPendingEnrollment(principal.sub);
+    const pending = await this.stepUpStore.getPendingEnrollment(principal.sub);
     if (!pending || pending.expiresAtMs <= Date.now()) {
-      await this.deletePendingEnrollment(principal.sub);
+      await this.stepUpStore.deletePendingEnrollment(principal.sub);
       throw new AdminTotpEnrollmentExpiredException();
     }
 
@@ -323,13 +263,24 @@ export class AdminTotpService {
       pending.encryptedSecret,
       CRYPTO_AAD.ADMIN_TOTP_SECRET,
     );
-
     if (!secret) {
+      await this.stepUpStore.deletePendingEnrollment(principal.sub);
       throw new AdminTotpEnrollmentExpiredException();
     }
 
     const matchedStep = verifyTotpCode(secret, rawCode);
     if (matchedStep === null) {
+      const nextAttempts = (pending.failedAttempts ?? 0) + 1;
+      if (nextAttempts >= MAX_ENROLLMENT_FAILED_ATTEMPTS) {
+        await this.stepUpStore.deletePendingEnrollment(principal.sub);
+        throw new AdminTotpEnrollmentExpiredException(
+          'Too many invalid verification attempts. Please restart TOTP setup.',
+        );
+      }
+      await this.stepUpStore.savePendingEnrollment(principal.sub, {
+        ...pending,
+        failedAttempts: nextAttempts,
+      });
       throw new AdminTotpInvalidCodeException(
         'Invalid authenticator code. Please check your device clock and try again.',
       );
@@ -348,8 +299,8 @@ export class AdminTotpService {
 
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
-      await tx.adminUser.update({
-        where: { id: adminUser.id },
+      const claimed = await tx.adminUser.updateMany({
+        where: { id: adminUser.id, totpEnabled: false },
         data: {
           totpEnabled: true,
           totpSecretEncrypted: pending.encryptedSecret,
@@ -360,6 +311,10 @@ export class AdminTotpService {
           totpLockedUntil: null,
         },
       });
+
+      if (claimed.count === 0) {
+        throw new AdminTotpAlreadyEnrolledException();
+      }
 
       await tx.adminTotpBackupCode.deleteMany({
         where: { adminUserId: adminUser.id },
@@ -373,7 +328,14 @@ export class AdminTotpService {
       });
     });
 
-    await this.deletePendingEnrollment(principal.sub);
+    await this.stepUpStore.deletePendingEnrollment(principal.sub);
+
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_TOTP_ENROLLED,
+      userId: principal.sub,
+      resourceId: adminUser.id,
+      metadata: { targetEmail: adminUser.email },
+    });
 
     this.logger.info('Admin TOTP enrollment completed', {
       step: 'confirm_enrollment',
@@ -392,10 +354,11 @@ export class AdminTotpService {
    */
   async regenerateBackupCodes(
     principal: AdminPrincipal,
+    preResolvedAdmin?: AdminUser,
   ): Promise<TotpBackupCodesResponseDto> {
-    const adminUser = await this.resolveActiveAdminUser(principal, {
-      autoCreate: false,
-    });
+    const adminUser =
+      preResolvedAdmin ??
+      (await this.resolveActiveAdminUser(principal, { autoCreate: false }));
 
     if (!adminUser.totpEnabled) {
       throw new AdminTotpEnrollmentRequiredException();
@@ -423,6 +386,13 @@ export class AdminTotpService {
           codeHash,
         })),
       });
+    });
+
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_TOTP_BACKUP_CODES_REGENERATED,
+      userId: principal.sub,
+      resourceId: adminUser.id,
+      metadata: { targetEmail: adminUser.email },
     });
 
     this.logger.info('Admin regenerated TOTP backup codes', {
@@ -466,7 +436,7 @@ export class AdminTotpService {
       expiresAtMs,
     };
 
-    await this.saveStepUpSession(tokenHash, payload);
+    await this.stepUpStore.saveStepUpSession(tokenHash, payload);
 
     this.logger.info('Admin step-up session created', {
       step: 'create_step_up_session',
@@ -483,26 +453,18 @@ export class AdminTotpService {
   }
 
   /**
-   * Checks whether a supplied step-up token is currently active for the caller.
+   * Checks whether a supplied step-up token is currently active for the resolved `AdminUser`.
    */
   async getActiveStepUpInfo(
-    principal: AdminPrincipal,
+    adminUser: AdminUser,
     stepUpToken?: string,
   ): Promise<{ active: boolean; expiresAt: Date | null }> {
-    if (!stepUpToken) {
-      return { active: false, expiresAt: null };
-    }
-
-    const adminUser = await this.prisma.adminUser.findUnique({
-      where: { email: principal.email.trim().toLowerCase() },
-    });
-
-    if (!adminUser || !adminUser.isActive || !adminUser.totpEnabled) {
+    if (!stepUpToken || !adminUser.isActive || !adminUser.totpEnabled) {
       return { active: false, expiresAt: null };
     }
 
     const tokenHash = this.hashStepUpToken(stepUpToken);
-    const payload = await this.getStepUpSession(tokenHash);
+    const payload = await this.stepUpStore.getStepUpSession(tokenHash);
     if (!this.isMatchingStepUpPayload(adminUser, payload)) {
       return { active: false, expiresAt: null };
     }
@@ -525,10 +487,48 @@ export class AdminTotpService {
     }
 
     const tokenHash = this.hashStepUpToken(stepUpToken);
-    const payload = await this.getStepUpSession(tokenHash);
+    const payload = await this.stepUpStore.getStepUpSession(tokenHash);
     if (payload && payload.adminSub === principal.sub) {
-      await this.deleteStepUpSession(tokenHash);
+      await this.stepUpStore.deleteStepUpSession(tokenHash);
     }
+  }
+
+  private async validateAndBindExistingAdmin(
+    existing: AdminUser,
+    principal: AdminPrincipal,
+  ): Promise<AdminUser> {
+    if (!existing.isActive) {
+      throw new AdminUserDisabledException();
+    }
+
+    if (existing.adminSub && existing.adminSub !== principal.sub) {
+      this.logger.warn('Admin OIDC sub mismatch for registered email', {
+        step: 'resolve_admin_user',
+        adminEmail: existing.email,
+      });
+      throw new AdminSubMismatchException();
+    }
+
+    if (!existing.adminSub) {
+      try {
+        return await this.prisma.adminUser.update({
+          where: { id: existing.id },
+          data: {
+            adminSub: principal.sub,
+            ...(principal.name && !existing.displayName
+              ? { displayName: principal.name }
+              : {}),
+          },
+        });
+      } catch (error: unknown) {
+        if (this.isUniqueViolation(error)) {
+          throw new AdminSubMismatchException();
+        }
+        throw error;
+      }
+    }
+
+    return existing;
   }
 
   /**
@@ -560,6 +560,7 @@ export class AdminTotpService {
           adminUser.totpLastUsedTimeStep !== null &&
           matchedStep <= adminUser.totpLastUsedTimeStep
         ) {
+          await this.recordFailedAttempt(adminUser);
           throw new AdminTotpInvalidCodeException(
             'TOTP code has already been used. Wait for the next 30-second code.',
           );
@@ -583,6 +584,7 @@ export class AdminTotpService {
         });
 
         if (updated.count === 0) {
+          await this.recordFailedAttempt(adminUser);
           throw new AdminTotpInvalidCodeException(
             'TOTP code has already been used. Wait for the next 30-second code.',
           );
@@ -632,24 +634,41 @@ export class AdminTotpService {
   }
 
   private async recordFailedAttempt(adminUser: AdminUser): Promise<void> {
-    const nextAttempts = adminUser.totpFailedAttempts + 1;
-    const shouldLock = nextAttempts >= MAX_FAILED_TOTP_ATTEMPTS;
-    const lockedUntil = shouldLock
-      ? new Date(Date.now() + TOTP_LOCKOUT_MS)
-      : null;
+    const now = new Date();
 
-    await this.prisma.adminUser.update({
-      where: { id: adminUser.id },
+    const resetExpired = await this.prisma.adminUser.updateMany({
+      where: {
+        id: adminUser.id,
+        totpLockedUntil: { lte: now },
+      },
       data: {
-        totpFailedAttempts: nextAttempts,
-        ...(lockedUntil ? { totpLockedUntil: lockedUntil } : {}),
+        totpFailedAttempts: 1,
+        totpLockedUntil: null,
       },
     });
+
+    let failedAttempts = 1;
+    if (resetExpired.count === 0) {
+      const updated = await this.prisma.adminUser.update({
+        where: { id: adminUser.id },
+        data: { totpFailedAttempts: { increment: 1 } },
+        select: { totpFailedAttempts: true },
+      });
+      failedAttempts = updated.totpFailedAttempts;
+    }
+
+    const shouldLock = failedAttempts >= MAX_FAILED_TOTP_ATTEMPTS;
+    if (shouldLock) {
+      await this.prisma.adminUser.update({
+        where: { id: adminUser.id },
+        data: { totpLockedUntil: new Date(now.getTime() + TOTP_LOCKOUT_MS) },
+      });
+    }
 
     this.logger.warn('Admin TOTP verification failed', {
       step: 'verify_totp',
       adminEmail: adminUser.email,
-      failedAttempts: nextAttempts,
+      failedAttempts,
       locked: shouldLock,
     });
 
@@ -672,7 +691,7 @@ export class AdminTotpService {
     stepUpToken: string,
   ): Promise<boolean> {
     const tokenHash = this.hashStepUpToken(stepUpToken);
-    const payload = await this.getStepUpSession(tokenHash);
+    const payload = await this.stepUpStore.getStepUpSession(tokenHash);
     return this.isMatchingStepUpPayload(adminUser, payload);
   }
 
@@ -710,86 +729,10 @@ export class AdminTotpService {
     return createHash('sha256').update(token).digest('hex');
   }
 
-  private buildPendingEnrollmentKey(adminSub: string): string {
-    return `admin:totp:pending:${adminSub}`;
-  }
-
-  private buildStepUpKey(tokenHash: string): string {
-    return `admin:stepup:${tokenHash}`;
-  }
-
-  private async savePendingEnrollment(
-    adminSub: string,
-    record: PendingEnrollmentRecord,
-  ): Promise<void> {
-    if (this.redisService?.isConfigured) {
-      await this.redisService.set(
-        this.buildPendingEnrollmentKey(adminSub),
-        JSON.stringify(record),
-        { ttlSeconds: PENDING_ENROLLMENT_TTL_SECONDS },
-      );
-      return;
-    }
-    this.fallbackPendingEnrollments.set(adminSub, record);
-  }
-
-  private async getPendingEnrollment(
-    adminSub: string,
-  ): Promise<PendingEnrollmentRecord | null> {
-    if (this.redisService?.isConfigured) {
-      const raw = await this.redisService.get(
-        this.buildPendingEnrollmentKey(adminSub),
-      );
-      if (!raw) return null;
-      return JSON.parse(raw) as PendingEnrollmentRecord;
-    }
-    return this.fallbackPendingEnrollments.get(adminSub) ?? null;
-  }
-
-  private async deletePendingEnrollment(adminSub: string): Promise<void> {
-    if (this.redisService?.isConfigured) {
-      await this.redisService.del(this.buildPendingEnrollmentKey(adminSub));
-      return;
-    }
-    this.fallbackPendingEnrollments.delete(adminSub);
-  }
-
-  private async saveStepUpSession(
-    tokenHash: string,
-    payload: StepUpSessionPayload,
-  ): Promise<void> {
-    if (this.redisService?.isConfigured) {
-      await this.redisService.set(
-        this.buildStepUpKey(tokenHash),
-        JSON.stringify(payload),
-        { ttlSeconds: STEPUP_SESSION_TTL_SECONDS },
-      );
-      return;
-    }
-    this.fallbackStepUpSessions.set(tokenHash, payload);
-  }
-
-  private async getStepUpSession(
-    tokenHash: string,
-  ): Promise<StepUpSessionPayload | null> {
-    if (this.redisService?.isConfigured) {
-      const raw = await this.redisService.get(this.buildStepUpKey(tokenHash));
-      if (!raw) return null;
-      return JSON.parse(raw) as StepUpSessionPayload;
-    }
-    const local = this.fallbackStepUpSessions.get(tokenHash) ?? null;
-    if (local && local.expiresAtMs <= Date.now()) {
-      this.fallbackStepUpSessions.delete(tokenHash);
-      return null;
-    }
-    return local;
-  }
-
-  private async deleteStepUpSession(tokenHash: string): Promise<void> {
-    if (this.redisService?.isConfigured) {
-      await this.redisService.del(this.buildStepUpKey(tokenHash));
-      return;
-    }
-    this.fallbackStepUpSessions.delete(tokenHash);
+  private isUniqueViolation(error: unknown): boolean {
+    return (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2002'
+    );
   }
 }
