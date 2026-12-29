@@ -21,20 +21,23 @@ import {
   MetaWebhookDto,
   RazorpayWebhookRequestDto,
   RevenueCatWebhookRequestDto,
+  StripeWebhookRequestDto,
 } from './dto';
 import {
   CashfreeWebhookGuard,
   MetaWebhookGuard,
   RazorpayWebhookGuard,
   RevenueCatWebhookGuard,
+  StripeWebhookGuard,
 } from './guards';
 import { CashfreePaymentHandler } from './handlers/cashfree-payment.handler';
 import { RazorpayPaymentHandler } from './handlers/razorpay-payment.handler';
+import { StripePaymentHandler } from './handlers/stripe-payment.handler';
 import { WebhooksService } from './webhooks.service';
 
 /**
  * Handles unauthenticated provider webhook callbacks from Meta (Instagram/WhatsApp),
- * Razorpay, Cashfree, and RevenueCat, delegating cryptographic verification to per-route guards
+ * Razorpay, Cashfree, Stripe, and RevenueCat, delegating cryptographic verification to per-route guards
  * and skipping JWT/client-identity/throttling guards.
  */
 @ApiTags('Webhooks')
@@ -49,6 +52,7 @@ export class WebhooksController extends BaseController {
     private readonly webhookService: WebhooksService,
     private readonly razorpayPaymentHandler: RazorpayPaymentHandler,
     private readonly cashfreePaymentHandler: CashfreePaymentHandler,
+    private readonly stripePaymentHandler: StripePaymentHandler,
   ) {
     super(logger);
   }
@@ -274,6 +278,57 @@ export class WebhooksController extends BaseController {
 
     if (this.cashfreePaymentHandler.canHandle(dto)) {
       await this.cashfreePaymentHandler.handle(dto);
+    }
+
+    return { status: 'ok' };
+  }
+
+  /**
+   * Receives Stripe Checkout webhook notifications and fulfils the corresponding order.
+   *
+   * Protected by `StripeWebhookGuard` which verifies the `stripe-signature`
+   * header against the raw request body bytes using `STRIPE_WEBHOOK_SECRET`.
+   *
+   * Idempotent: a redelivered `checkout.session.completed` for an already-PAID order
+   * is detected by the `@@unique([gateway, gatewayTransactionId])` constraint on
+   * `Transaction` and silently skipped (returns 200).
+   */
+  @Post('payments/stripe')
+  @SkipAllThrottles()
+  @UseGuards(StripeWebhookGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Handle Stripe payment webhook events',
+    description:
+      'Signature-verified, unauthenticated endpoint. Fulfils orders on checkout.session.completed / async_payment_succeeded. ' +
+      'Idempotent — redeliveries of already-processed events return 200 without re-granting.',
+  })
+  @ApiHeader({
+    name: 'stripe-signature',
+    description:
+      'Stripe HMAC-SHA256 webhook signature (format: t=<timestamp>,v1=<sig>).',
+    required: true,
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Event received and processed.',
+  })
+  @ApiResponse({
+    status: HttpStatus.UNAUTHORIZED,
+    description: 'Missing or invalid Stripe webhook signature.',
+  })
+  async handleStripeWebhook(
+    @Body() dto: StripeWebhookRequestDto,
+  ): Promise<{ status: string }> {
+    this.logger.debug('Stripe webhook received', {
+      event: dto.type,
+      eventId: dto.id,
+      sessionId: dto.data?.object?.id,
+      paymentIntentId: dto.data?.object?.payment_intent,
+    });
+
+    if (this.stripePaymentHandler.canHandle(dto)) {
+      await this.stripePaymentHandler.handle(dto);
     }
 
     return { status: 'ok' };

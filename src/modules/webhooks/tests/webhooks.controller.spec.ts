@@ -14,9 +14,11 @@ import {
   MetaWebhookGuard,
   RazorpayWebhookGuard,
   RevenueCatWebhookGuard,
+  StripeWebhookGuard,
 } from '../guards';
 import { CashfreePaymentHandler } from '../handlers/cashfree-payment.handler';
 import { RazorpayPaymentHandler } from '../handlers/razorpay-payment.handler';
+import { StripePaymentHandler } from '../handlers/stripe-payment.handler';
 import { MetaWebhookResult } from '../interfaces/meta-webhook-result.interface';
 import { WebhooksController } from '../webhooks.controller';
 import { WebhooksService } from '../webhooks.service';
@@ -63,6 +65,11 @@ describe('WebhooksController', () => {
       handle: jest.fn().mockResolvedValue(undefined),
     };
 
+    const mockStripeHandler = {
+      canHandle: jest.fn().mockReturnValue(true),
+      handle: jest.fn().mockResolvedValue(undefined),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       controllers: [WebhooksController],
       providers: [
@@ -71,6 +78,7 @@ describe('WebhooksController', () => {
         { provide: WebhooksService, useValue: mockService },
         { provide: RazorpayPaymentHandler, useValue: mockRazorpayHandler },
         { provide: CashfreePaymentHandler, useValue: mockCashfreeHandler },
+        { provide: StripePaymentHandler, useValue: mockStripeHandler },
         { provide: LoggerService, useValue: logger },
       ],
     })
@@ -79,6 +87,8 @@ describe('WebhooksController', () => {
       .overrideGuard(RazorpayWebhookGuard)
       .useValue({ canActivate: jest.fn(() => true) })
       .overrideGuard(CashfreeWebhookGuard)
+      .useValue({ canActivate: jest.fn(() => true) })
+      .overrideGuard(StripeWebhookGuard)
       .useValue({ canActivate: jest.fn(() => true) })
       .overrideGuard(MetaWebhookGuard)
       .useValue({ canActivate: jest.fn(() => true) })
@@ -334,6 +344,41 @@ describe('WebhooksController', () => {
     });
   });
 
+  describe('handleStripeWebhook', () => {
+    it('should invoke stripePaymentHandler when it can handle the event', async () => {
+      const dto = {
+        id: 'evt_123',
+        type: 'checkout.session.completed',
+        data: { object: { id: 'cs_123', payment_intent: 'pi_123' } },
+      } as any;
+
+      const handler = (controller as any).stripePaymentHandler;
+
+      const result = await controller.handleStripeWebhook(dto);
+
+      expect(handler.canHandle).toHaveBeenCalledWith(dto);
+      expect(handler.handle).toHaveBeenCalledWith(dto);
+      expect(result).toEqual({ status: 'ok' });
+    });
+
+    it('should return ok without calling handle when handler cannot handle the event', async () => {
+      const dto = {
+        id: 'evt_123',
+        type: 'payment_intent.created',
+        data: { object: {} },
+      } as any;
+
+      const handler = (controller as any).stripePaymentHandler;
+      handler.canHandle.mockReturnValue(false);
+
+      const result = await controller.handleStripeWebhook(dto);
+
+      expect(handler.canHandle).toHaveBeenCalledWith(dto);
+      expect(handler.handle).not.toHaveBeenCalled();
+      expect(result).toEqual({ status: 'ok' });
+    });
+  });
+
   describe('Rate Limiting Verification', () => {
     it('should bypass throttlers only on signature-guarded POST webhooks and enforce throttling on GET /webhooks/meta', () => {
       const reflector = new Reflector();
@@ -350,6 +395,7 @@ describe('WebhooksController', () => {
         WebhooksController.prototype.handleRevenueCatWebhook,
         WebhooksController.prototype.handleRazorpayWebhook,
         WebhooksController.prototype.handleCashfreeWebhook,
+        WebhooksController.prototype.handleStripeWebhook,
       ]) {
         expect(reflector.get(THROTTLER_SKIP + 'default', handler)).toBe(true);
         expect(reflector.get(THROTTLER_SKIP + 'short', handler)).toBe(true);

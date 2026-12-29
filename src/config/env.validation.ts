@@ -165,6 +165,18 @@ export const envValidationSchema = Joi.object({
     Joi.string().required(),
     Joi.string().optional(),
   ),
+  STRIPE_PUBLISHABLE_KEY: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
+  STRIPE_SECRET_KEY: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
+  STRIPE_WEBHOOK_SECRET: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
   REVENUECAT_WEBHOOK_SECRET: whenProduction(
     Joi.string().required(),
     Joi.string().optional(),

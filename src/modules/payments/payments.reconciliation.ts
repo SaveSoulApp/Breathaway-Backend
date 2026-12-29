@@ -30,6 +30,7 @@ import {
 } from './gateways/payment-gateway.interface';
 import { CashfreeGateway } from './gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from './gateways/stripe/stripe.gateway';
 
 /** PENDING orders older than this are eligible for reconciliation. */
 const STALE_AFTER_MINUTES = 15;
@@ -72,11 +73,13 @@ export class PaymentsReconciliationService extends BaseService {
     private readonly transactionsService: TransactionsService,
     private readonly razorpayGateway: RazorpayGateway,
     private readonly cashfreeGateway: CashfreeGateway,
+    private readonly stripeGateway: StripeGateway,
   ) {
     super(logger);
     this.gatewayMap = new Map<string, PaymentGatewayAdapter>([
       [razorpayGateway.provider, razorpayGateway],
       [cashfreeGateway.provider, cashfreeGateway],
+      [stripeGateway.provider, stripeGateway],
     ]);
     this.isProduction = isProductionEnvironment(this.configService);
   }

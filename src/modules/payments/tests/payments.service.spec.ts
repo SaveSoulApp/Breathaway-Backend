@@ -39,6 +39,7 @@ import {
 import { GatewayOrderStatus } from '../gateways/payment-gateway.interface';
 import { CashfreeGateway } from '../gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from '../gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from '../gateways/stripe/stripe.gateway';
 import { PaymentsService } from '../payments.service';
 
 describe('PaymentsService', () => {
@@ -52,6 +53,7 @@ describe('PaymentsService', () => {
   >;
   let razorpayGatewayMock: jest.Mocked<RazorpayGateway>;
   let cashfreeGatewayMock: jest.Mocked<CashfreeGateway>;
+  let stripeGatewayMock: jest.Mocked<StripeGateway>;
   let eventEmitterMock: { emit: jest.Mock };
 
   const userId = 'user_01J8VXYZ';
@@ -114,6 +116,25 @@ describe('PaymentsService', () => {
       fetchCapturedPaymentId: jest.fn().mockResolvedValue('pay_cf_456'),
     } as unknown as jest.Mocked<CashfreeGateway>;
 
+    stripeGatewayMock = {
+      provider: PaymentGateway.STRIPE,
+      createOrder: jest.fn().mockResolvedValue({
+        gatewayOrderId: 'cs_test_123',
+        gatewayCreatedAt: DateUtil.now(),
+        action: {
+          type: 'sdk',
+          keyId: 'pk_test_123',
+          gatewayOrderId: 'cs_test_123',
+          clientSecret: 'cs_test_123_secret_abc',
+        },
+      }),
+      fetchOrderStatus: jest
+        .fn()
+        .mockResolvedValue(GatewayOrderStatus.CAPTURED),
+      verifySignature: jest.fn().mockReturnValue(false),
+      fetchCapturedPaymentId: jest.fn().mockResolvedValue('pi_stripe_456'),
+    } as unknown as jest.Mocked<StripeGateway>;
+
     eventEmitterMock = {
       emit: jest.fn(),
     };
@@ -165,6 +186,7 @@ describe('PaymentsService', () => {
         { provide: IdentitiesService, useValue: identitiesServiceMock },
         { provide: RazorpayGateway, useValue: razorpayGatewayMock },
         { provide: CashfreeGateway, useValue: cashfreeGatewayMock },
+        { provide: StripeGateway, useValue: stripeGatewayMock },
         { provide: EventEmitter2, useValue: eventEmitterMock },
         { provide: LoggerService, useValue: loggerServiceMock },
         {
@@ -1371,6 +1393,50 @@ describe('PaymentsService', () => {
         expect.objectContaining({
           gateway: PaymentGateway.CASHFREE,
           gatewayTransactionId: 'pay_cf_456',
+        }),
+        prisma,
+      );
+    });
+
+    it('should verify Stripe order on-demand via fetchOrderStatus and fulfill', async () => {
+      // Arrange
+      (prisma.paymentOrder.findFirst as jest.Mock).mockResolvedValue({
+        id: orderId,
+        userId,
+        planId,
+        amount: 999,
+        currency: 'USD',
+        countryCode: 'US',
+        gateway: PaymentGateway.STRIPE,
+        gatewayOrderId: 'cs_test_123',
+        status: PaymentOrderStatus.PENDING,
+        plan: { id: planId, creditsGranted: 10, validityDays: 30 },
+        transaction: null,
+      });
+
+      stripeGatewayMock.fetchOrderStatus.mockResolvedValueOnce(
+        GatewayOrderStatus.CAPTURED,
+      );
+      stripeGatewayMock.fetchCapturedPaymentId.mockResolvedValueOnce(
+        'pi_stripe_456',
+      );
+      (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
+
+      // Act
+      const result = await service.verifyPayment(userId, orderId, {});
+
+      // Assert
+      expect(result).toEqual({
+        status: PaymentOrderStatus.PAID,
+        creditsGranted: 10,
+      });
+      expect(stripeGatewayMock.fetchOrderStatus).toHaveBeenCalledWith(
+        'cs_test_123',
+      );
+      expect(transactionsServiceMock.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gateway: PaymentGateway.STRIPE,
+          gatewayTransactionId: 'pi_stripe_456',
         }),
         prisma,
       );
