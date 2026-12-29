@@ -100,15 +100,12 @@ export class StripePaymentHandler extends BaseHandler {
       return;
     }
 
-    if (!paymentIntentId) {
-      this.logger.warn('Stripe capture webhook missing payment_intent ID', ctx);
-      return;
-    }
+    const gatewayPaymentId = paymentIntentId || sessionId;
 
     // 1. Cheap idempotency pre-check.
     const existing = await this.transactionsService.findByGatewayTransaction(
       PaymentGateway.STRIPE,
-      paymentIntentId,
+      gatewayPaymentId,
     );
 
     if (existing) {
@@ -128,15 +125,17 @@ export class StripePaymentHandler extends BaseHandler {
       return;
     }
 
-    // 2. Resolve PaymentOrder by Checkout Session ID.
-    const order = await this.prisma.paymentOrder.findFirst({
+    // 2. Resolve PaymentOrder by unique (gateway, gatewayOrderId) index.
+    const order = await this.prisma.paymentOrder.findUnique({
       where: {
-        gatewayOrderId: sessionId,
-        gateway: PaymentGateway.STRIPE,
+        gateway_gatewayOrderId: {
+          gateway: PaymentGateway.STRIPE,
+          gatewayOrderId: sessionId,
+        },
       },
       include: {
         plan: {
-          select: { id: true, creditsGranted: true, validityDays: true },
+          select: { id: true, creditsGranted: true },
         },
       },
     });
@@ -157,6 +156,18 @@ export class StripePaymentHandler extends BaseHandler {
       return;
     }
 
+    if (order.status !== PaymentOrderStatus.PENDING) {
+      this.logger.error(
+        'Stripe webhook: paid session received for non-PENDING order',
+        {
+          ...ctx,
+          orderId: order.id,
+          orderStatus: order.status,
+        },
+      );
+      return;
+    }
+
     // 3. Fulfil atomically via shared PaymentsService method.
     try {
       await this.paymentsService.fulfil({
@@ -170,7 +181,7 @@ export class StripePaymentHandler extends BaseHandler {
           countryCode: order.countryCode,
           gateway: order.gateway,
         },
-        gatewayPaymentId: paymentIntentId,
+        gatewayPaymentId,
         gatewayOrderId: sessionId,
         ctx,
         rawPayload: dto as unknown as Record<string, unknown>,

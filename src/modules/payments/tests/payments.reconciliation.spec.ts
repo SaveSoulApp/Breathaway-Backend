@@ -69,6 +69,10 @@ describe('PaymentsReconciliationService', () => {
     stripeGatewayMock = {
       provider: PaymentGateway.STRIPE,
       createOrder: jest.fn(),
+      fetchOrderSummary: jest.fn().mockResolvedValue({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_stripe_rec_456',
+      }),
       fetchOrderStatus: jest.fn(),
       verifySignature: jest.fn(),
       fetchCapturedPaymentId: jest.fn().mockResolvedValue('pi_stripe_rec_456'),

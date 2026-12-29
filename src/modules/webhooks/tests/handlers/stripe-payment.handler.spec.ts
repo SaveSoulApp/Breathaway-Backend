@@ -192,22 +192,24 @@ describe('StripePaymentHandler', () => {
         countryCode: 'IN',
         gateway: PaymentGateway.STRIPE,
         status: PaymentOrderStatus.PENDING,
-        plan: { id: 'plan_ulid_123', creditsGranted: 10, validityDays: 30 },
+        plan: { id: 'plan_ulid_123', creditsGranted: 10 },
       };
-      prisma.paymentOrder.findFirst.mockResolvedValueOnce(mockOrder as any);
+      prisma.paymentOrder.findUnique.mockResolvedValueOnce(mockOrder as any);
 
       const dto = mockWebhookDto('checkout.session.completed');
 
       await handler.handle(dto);
 
-      expect(prisma.paymentOrder.findFirst).toHaveBeenCalledWith({
+      expect(prisma.paymentOrder.findUnique).toHaveBeenCalledWith({
         where: {
-          gatewayOrderId: 'cs_test_123',
-          gateway: PaymentGateway.STRIPE,
+          gateway_gatewayOrderId: {
+            gateway: PaymentGateway.STRIPE,
+            gatewayOrderId: 'cs_test_123',
+          },
         },
         include: {
           plan: {
-            select: { id: true, creditsGranted: true, validityDays: true },
+            select: { id: true, creditsGranted: true },
           },
         },
       });
@@ -220,8 +222,54 @@ describe('StripePaymentHandler', () => {
       );
     });
 
+    it('should fall back to sessionId when paid session has null payment_intent', async () => {
+      prisma.paymentOrder.findUnique.mockResolvedValueOnce({
+        id: 'order_ulid_zero',
+        userId: 'user_ulid_123',
+        planId: 'plan_ulid_123',
+        amount: 0,
+        currency: 'USD',
+        countryCode: 'US',
+        gateway: PaymentGateway.STRIPE,
+        status: PaymentOrderStatus.PENDING,
+        plan: { id: 'plan_ulid_123', creditsGranted: 10 },
+      } as any);
+
+      const dto = mockWebhookDto('checkout.session.completed', {
+        payment_intent: null,
+        payment_status: 'paid',
+      });
+
+      await handler.handle(dto);
+
+      expect(paymentsService.fulfil).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayPaymentId: 'cs_test_123',
+          gatewayOrderId: 'cs_test_123',
+        }),
+      );
+    });
+
+    it('should skip fulfillment and log error when paid session targets a non-PENDING order', async () => {
+      prisma.paymentOrder.findUnique.mockResolvedValueOnce({
+        id: 'order_ulid_expired',
+        userId: 'user_ulid_123',
+        planId: 'plan_ulid_123',
+        amount: 39900,
+        currency: 'INR',
+        countryCode: 'IN',
+        gateway: PaymentGateway.STRIPE,
+        status: PaymentOrderStatus.EXPIRED,
+        plan: { id: 'plan_ulid_123', creditsGranted: 10 },
+      } as any);
+
+      await handler.handle(mockWebhookDto('checkout.session.completed'));
+
+      expect(paymentsService.fulfil).not.toHaveBeenCalled();
+    });
+
     it('should swallow P2002 duplicate errors on concurrent webhook deliveries', async () => {
-      prisma.paymentOrder.findFirst.mockResolvedValueOnce({
+      prisma.paymentOrder.findUnique.mockResolvedValueOnce({
         id: 'order_ulid_123',
         userId: 'user_ulid_123',
         planId: 'plan_ulid_123',
@@ -230,7 +278,7 @@ describe('StripePaymentHandler', () => {
         countryCode: 'IN',
         gateway: PaymentGateway.STRIPE,
         status: PaymentOrderStatus.PENDING,
-        plan: { id: 'plan_ulid_123', creditsGranted: 10, validityDays: 30 },
+        plan: { id: 'plan_ulid_123', creditsGranted: 10 },
       } as any);
 
       const p2002Error = new Prisma.PrismaClientKnownRequestError(

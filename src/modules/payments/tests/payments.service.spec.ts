@@ -128,6 +128,10 @@ describe('PaymentsService', () => {
           clientSecret: 'cs_test_123_secret_abc',
         },
       }),
+      fetchOrderSummary: jest.fn().mockResolvedValue({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_stripe_456',
+      }),
       fetchOrderStatus: jest
         .fn()
         .mockResolvedValue(GatewayOrderStatus.CAPTURED),
@@ -1414,12 +1418,10 @@ describe('PaymentsService', () => {
         transaction: null,
       });
 
-      stripeGatewayMock.fetchOrderStatus.mockResolvedValueOnce(
-        GatewayOrderStatus.CAPTURED,
-      );
-      stripeGatewayMock.fetchCapturedPaymentId.mockResolvedValueOnce(
-        'pi_stripe_456',
-      );
+      stripeGatewayMock.fetchOrderSummary.mockResolvedValueOnce({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_stripe_456',
+      });
       (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
 
       // Act
@@ -1430,9 +1432,11 @@ describe('PaymentsService', () => {
         status: PaymentOrderStatus.PAID,
         creditsGranted: 10,
       });
-      expect(stripeGatewayMock.fetchOrderStatus).toHaveBeenCalledWith(
+      expect(stripeGatewayMock.fetchOrderSummary).toHaveBeenCalledWith(
         'cs_test_123',
       );
+      expect(stripeGatewayMock.fetchOrderStatus).not.toHaveBeenCalled();
+      expect(stripeGatewayMock.fetchCapturedPaymentId).not.toHaveBeenCalled();
       expect(transactionsServiceMock.record).toHaveBeenCalledWith(
         expect.objectContaining({
           gateway: PaymentGateway.STRIPE,

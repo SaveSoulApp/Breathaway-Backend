@@ -49,6 +49,7 @@ import {
   CreateOrderRequestDto,
   CreateOrderResponseDto,
   OrderStatusResponseDto,
+  VerifyOrderRequestDto,
   VerifyOrderResponseDto,
 } from './dto';
 import {
@@ -56,13 +57,12 @@ import {
   PaymentCompletedEvent,
 } from './events/payment-completed.event';
 import { CashfreeGateway } from './gateways/cashfree/cashfree.gateway';
-import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
-import { StripeGateway } from './gateways/stripe/stripe.gateway';
 import {
   GatewayOrderStatus,
   PaymentGatewayAdapter,
 } from './gateways/payment-gateway.interface';
-import { VerifyOrderRequestDto } from './dto/request/verify-order.request.dto';
+import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from './gateways/stripe/stripe.gateway';
 
 /** Grace period and cooldown (in seconds) between gateway self-heal polls. */
 const SELF_HEAL_COOLDOWN_SECONDS = 15;
@@ -345,13 +345,17 @@ export class PaymentsService extends BaseService {
     }
 
     try {
-      const gatewayStatus = await adapter.fetchOrderStatus(
-        order.gatewayOrderId,
-      );
+      const summary = adapter.fetchOrderSummary
+        ? await adapter.fetchOrderSummary(order.gatewayOrderId)
+        : {
+            status: await adapter.fetchOrderStatus(order.gatewayOrderId),
+            capturedPaymentId: null,
+          };
 
-      if (gatewayStatus === GatewayOrderStatus.CAPTURED) {
+      if (summary.status === GatewayOrderStatus.CAPTURED) {
         const capturedPaymentId =
-          (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ||
+          summary.capturedPaymentId ??
+          (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ??
           order.gatewayOrderId;
 
         const creditsGranted = await this.fulfil({
@@ -374,8 +378,8 @@ export class PaymentsService extends BaseService {
       }
 
       if (
-        gatewayStatus === GatewayOrderStatus.FAILED ||
-        gatewayStatus === GatewayOrderStatus.CANCELLED
+        summary.status === GatewayOrderStatus.FAILED ||
+        summary.status === GatewayOrderStatus.CANCELLED
       ) {
         await this.prisma.paymentOrder.updateMany({
           where: { id: order.id, status: PaymentOrderStatus.PENDING },
@@ -385,7 +389,7 @@ export class PaymentsService extends BaseService {
           userId: order.userId,
           orderId: order.id,
           gateway: order.gateway,
-          gatewayStatus,
+          gatewayStatus: summary.status,
           step: 'self_heal_order_failed',
         });
         return { status: PaymentOrderStatus.FAILED, creditsGranted: null };
@@ -474,12 +478,18 @@ export class PaymentsService extends BaseService {
       order.gateway === PaymentGateway.CASHFREE ||
       order.gateway === PaymentGateway.STRIPE
     ) {
-      const orderStatus = await adapter.fetchOrderStatus(order.gatewayOrderId);
-      if (orderStatus !== GatewayOrderStatus.CAPTURED) {
+      const summary = adapter.fetchOrderSummary
+        ? await adapter.fetchOrderSummary(order.gatewayOrderId)
+        : {
+            status: await adapter.fetchOrderStatus(order.gatewayOrderId),
+            capturedPaymentId: null,
+          };
+
+      if (summary.status !== GatewayOrderStatus.CAPTURED) {
         this.logger.warn('Verify payment: gateway order not captured', {
           ...ctx,
           gateway: order.gateway,
-          orderStatus,
+          orderStatus: summary.status,
           step: 'verify_gateway_status',
         });
         throw new UnauthorizedException(
@@ -488,7 +498,8 @@ export class PaymentsService extends BaseService {
       }
 
       const capturedPaymentId =
-        (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ||
+        summary.capturedPaymentId ??
+        (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ??
         order.gatewayOrderId;
 
       const creditsGranted = await this.fulfil({

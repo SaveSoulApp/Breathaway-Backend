@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PaymentGateway } from '@prisma/client';
+import Stripe from 'stripe';
 
 import { DateUtil } from '@common/utils/date.utils';
 
@@ -158,6 +159,68 @@ describe('StripeGateway', () => {
       );
     });
 
+    it('should keep UGX as two-decimal per Stripe special-case currency rules', async () => {
+      const client = (gateway as any).client;
+      const createSpy = jest
+        .spyOn(client.checkout.sessions, 'create')
+        .mockResolvedValue({
+          id: 'cs_test_ugx',
+          created: 1767000000,
+          client_secret: 'cs_test_ugx_secret',
+        } as any);
+
+      await gateway.createOrder({
+        amount: 500, // 5 UGX * 100
+        currency: 'UGX',
+        receipt: 'rcpt_ugx_1',
+      });
+
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          line_items: [
+            expect.objectContaining({
+              price_data: expect.objectContaining({
+                currency: 'ugx',
+                unit_amount: 500,
+              }),
+            }),
+          ],
+        }),
+        { idempotencyKey: 'rcpt_ugx_1' },
+      );
+    });
+
+    it('should scale three-decimal currencies like KWD to thousandths', async () => {
+      const client = (gateway as any).client;
+      const createSpy = jest
+        .spyOn(client.checkout.sessions, 'create')
+        .mockResolvedValue({
+          id: 'cs_test_kwd',
+          created: 1767000000,
+          client_secret: 'cs_test_kwd_secret',
+        } as any);
+
+      await gateway.createOrder({
+        amount: 512, // 5.12 KWD * 100
+        currency: 'KWD',
+        receipt: 'rcpt_kwd_1',
+      });
+
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          line_items: [
+            expect.objectContaining({
+              price_data: expect.objectContaining({
+                currency: 'kwd',
+                unit_amount: 5120,
+              }),
+            }),
+          ],
+        }),
+        { idempotencyKey: 'rcpt_kwd_1' },
+      );
+    });
+
     it('should throw GatewayOrderCreationException when Stripe credentials are missing', async () => {
       // Arrange
       const unconfiguredConfig = {
@@ -275,16 +338,55 @@ describe('StripeGateway', () => {
     });
   });
 
-  describe('constructWebhookEvent', () => {
-    it('should delegate to stripe.webhooks.constructEvent with configured secret', () => {
+  describe('fetchOrderSummary', () => {
+    it('should fetch status and capturedPaymentId in a single retrieve call', async () => {
       const client = (gateway as any).client;
+      const retrieveSpy = jest
+        .spyOn(client.checkout.sessions, 'retrieve')
+        .mockResolvedValueOnce({
+          id: 'cs_test_123',
+          payment_status: 'paid',
+          status: 'complete',
+          payment_intent: 'pi_single_call_123',
+        } as any);
+
+      const summary = await gateway.fetchOrderSummary('cs_test_123');
+
+      expect(retrieveSpy).toHaveBeenCalledTimes(1);
+      expect(summary).toEqual({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_single_call_123',
+      });
+    });
+  });
+
+  describe('constructWebhookEvent', () => {
+    it('should verify webhooks via Stripe.webhooks.constructEvent even when STRIPE_SECRET_KEY is unset', async () => {
+      const webhookOnlyConfig = {
+        get: jest.fn().mockImplementation((key: string) => {
+          if (key === 'STRIPE_WEBHOOK_SECRET') return mockWebhookSecret;
+          return undefined;
+        }),
+      } as unknown as jest.Mocked<ConfigService>;
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          StripeGateway,
+          { provide: ConfigService, useValue: webhookOnlyConfig },
+        ],
+      }).compile();
+      const webhookOnlyGateway = module.get<StripeGateway>(StripeGateway);
+
       const mockEvent = { id: 'evt_123', type: 'checkout.session.completed' };
       const spy = jest
-        .spyOn(client.webhooks, 'constructEvent')
+        .spyOn(Stripe.webhooks, 'constructEvent')
         .mockReturnValueOnce(mockEvent as any);
 
       const rawBody = Buffer.from('{}', 'utf8');
-      const result = gateway.constructWebhookEvent(rawBody, 't=1,v1=abc');
+      const result = webhookOnlyGateway.constructWebhookEvent(
+        rawBody,
+        't=1,v1=abc',
+      );
 
       expect(spy).toHaveBeenCalledWith(
         rawBody,

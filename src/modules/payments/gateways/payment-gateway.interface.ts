@@ -80,6 +80,15 @@ export enum GatewayOrderStatus {
 }
 
 /**
+ * Combined gateway status and captured payment ID returned by a single
+ * upstream read when supported by the adapter.
+ */
+export interface GatewayOrderSummary {
+  status: GatewayOrderStatus;
+  capturedPaymentId: string | null;
+}
+
+/**
  * Parameters for server-side signature verification after checkout closes.
  */
 export interface GatewayVerifyParams {
@@ -120,6 +129,12 @@ export interface PaymentGatewayAdapter {
    * Used by reconciliation to populate the canonical Transaction.gatewayTransactionId.
    */
   fetchCapturedPaymentId?(gatewayOrderId: string): Promise<string | null>;
+
+  /**
+   * Optional single-call helper returning both order status and captured payment ID
+   * to avoid duplicate upstream API requests during verification and reconciliation.
+   */
+  fetchOrderSummary?(gatewayOrderId: string): Promise<GatewayOrderSummary>;
 
   /**
    * Verify the client-side signature provided by the gateway after checkout.

@@ -10,6 +10,7 @@ import {
   GatewayCreateOrderParams,
   GatewayOrderResult,
   GatewayOrderStatus,
+  GatewayOrderSummary,
   GatewayVerifyParams,
   PaymentGatewayAdapter,
 } from '../payment-gateway.interface';
@@ -18,6 +19,9 @@ import {
  * Currencies that Stripe treats as zero-decimal (e.g. ¥500 is passed as 500, not 50000).
  * Breathaway's internal pricing utility multiplies all prices by 100, so these currencies
  * must be scaled back to whole units before sending `unit_amount` to Stripe.
+ *
+ * Note: `UGX` and `ISK` are excluded because Stripe requires two-decimal representation
+ * ending in `00` for backward compatibility.
  */
 const STRIPE_ZERO_DECIMAL_CURRENCIES = new Set([
   'BIF',
@@ -30,12 +34,23 @@ const STRIPE_ZERO_DECIMAL_CURRENCIES = new Set([
   'MGA',
   'PYG',
   'RWF',
-  'UGX',
   'VND',
   'VUV',
   'XAF',
   'XOF',
   'XPF',
+]);
+
+/**
+ * Currencies that Stripe represents in thousandths of a unit (trailing `0`).
+ * Since `computePromotionalPricing` multiplies prices by 100, these require `* 10`.
+ */
+const STRIPE_THREE_DECIMAL_CURRENCIES = new Set([
+  'BHD',
+  'JOD',
+  'KWD',
+  'OMR',
+  'TND',
 ]);
 
 /**
@@ -162,13 +177,14 @@ export class StripeGateway implements PaymentGatewayAdapter {
   }
 
   /**
-   * Polls Stripe for the current status of a Checkout Session.
-   *
-   * Used by client-side `verifyPayment` and the reconciliation cron for stale PENDING orders.
+   * Fetches both the normalized order status and captured PaymentIntent ID (`pi_...`)
+   * in a single Stripe API call.
    */
-  async fetchOrderStatus(gatewayOrderId: string): Promise<GatewayOrderStatus> {
+  async fetchOrderSummary(
+    gatewayOrderId: string,
+  ): Promise<GatewayOrderSummary> {
     if (!this.client) {
-      return GatewayOrderStatus.PENDING;
+      return { status: GatewayOrderStatus.PENDING, capturedPaymentId: null };
     }
 
     try {
@@ -176,17 +192,39 @@ export class StripeGateway implements PaymentGatewayAdapter {
         await this.client.checkout.sessions.retrieve(gatewayOrderId);
 
       if (session.payment_status === 'paid') {
-        return GatewayOrderStatus.CAPTURED;
+        const capturedPaymentId = session.payment_intent
+          ? typeof session.payment_intent === 'string'
+            ? session.payment_intent
+            : session.payment_intent.id
+          : null;
+
+        return {
+          status: GatewayOrderStatus.CAPTURED,
+          capturedPaymentId,
+        };
       }
 
       if (session.status === 'expired') {
-        return GatewayOrderStatus.CANCELLED;
+        return {
+          status: GatewayOrderStatus.CANCELLED,
+          capturedPaymentId: null,
+        };
       }
 
-      return GatewayOrderStatus.PENDING;
+      return { status: GatewayOrderStatus.PENDING, capturedPaymentId: null };
     } catch {
-      return GatewayOrderStatus.PENDING;
+      return { status: GatewayOrderStatus.PENDING, capturedPaymentId: null };
     }
+  }
+
+  /**
+   * Polls Stripe for the current status of a Checkout Session.
+   *
+   * Used by client-side `verifyPayment` and the reconciliation cron for stale PENDING orders.
+   */
+  async fetchOrderStatus(gatewayOrderId: string): Promise<GatewayOrderStatus> {
+    const summary = await this.fetchOrderSummary(gatewayOrderId);
+    return summary.status;
   }
 
   /**
@@ -195,29 +233,13 @@ export class StripeGateway implements PaymentGatewayAdapter {
    * exact same `Transaction.gatewayTransactionId`.
    */
   async fetchCapturedPaymentId(gatewayOrderId: string): Promise<string | null> {
-    if (!this.client) {
-      return null;
-    }
-
-    try {
-      const session =
-        await this.client.checkout.sessions.retrieve(gatewayOrderId);
-
-      if (session.payment_status !== 'paid' || !session.payment_intent) {
-        return null;
-      }
-
-      return typeof session.payment_intent === 'string'
-        ? session.payment_intent
-        : session.payment_intent.id;
-    } catch {
-      return null;
-    }
+    const summary = await this.fetchOrderSummary(gatewayOrderId);
+    return summary.capturedPaymentId;
   }
 
   /**
    * Stripe Checkout does not use client-side HMAC signatures.
-   * Client-side verification polls the Stripe Checkout Session directly via `fetchOrderStatus`.
+   * Client-side verification polls the Stripe Checkout Session directly via `fetchOrderSummary`.
    */
   verifySignature(_params: GatewayVerifyParams): boolean {
     return false;
@@ -227,20 +249,23 @@ export class StripeGateway implements PaymentGatewayAdapter {
    * Verifies a Stripe webhook signature against the raw body bytes and constructs
    * the typed `Stripe.Event`. Enforces Stripe's default 300-second replay window.
    *
-   * @throws {InternalServerErrorException} When Stripe or `STRIPE_WEBHOOK_SECRET` is not configured.
+   * Uses `Stripe.webhooks.constructEvent` directly so webhook verification works
+   * independently of `STRIPE_SECRET_KEY`.
+   *
+   * @throws {InternalServerErrorException} When `STRIPE_WEBHOOK_SECRET` is not configured.
    * @throws {Stripe.errors.StripeSignatureVerificationError} When the signature is invalid.
    */
   constructWebhookEvent(
     rawBody: Buffer | string,
     signatureHeader: string,
   ): Stripe.Event {
-    if (!this.client || !this.webhookSecret) {
+    if (!this.webhookSecret) {
       throw new InternalServerErrorException(
         'STRIPE_WEBHOOK_SECRET configuration is empty',
       );
     }
 
-    return this.client.webhooks.constructEvent(
+    return Stripe.webhooks.constructEvent(
       rawBody,
       signatureHeader,
       this.webhookSecret,
@@ -248,8 +273,12 @@ export class StripeGateway implements PaymentGatewayAdapter {
   }
 
   private toStripeUnitAmount(amount: number, currency: string): number {
-    if (STRIPE_ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase())) {
+    const code = currency.toUpperCase();
+    if (STRIPE_ZERO_DECIMAL_CURRENCIES.has(code)) {
       return Math.round(amount / 100);
+    }
+    if (STRIPE_THREE_DECIMAL_CURRENCIES.has(code)) {
+      return Math.round(amount) * 10;
     }
     return amount;
   }
