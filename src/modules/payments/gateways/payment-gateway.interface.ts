@@ -18,6 +18,10 @@ export interface GatewayCreateOrderParams {
   userName?: string;
   /** Optional user email for prefill. */
   userEmail?: string;
+  /** Human-readable plan name shown in hosted/embedded checkout UIs. */
+  planName?: string;
+  /** Optional plan description used for checkout line items and export compliance. */
+  planDescription?: string;
 }
 
 /**
@@ -35,6 +39,8 @@ export type GatewayOrderAction =
       prefill?: { contact?: string; name?: string };
       /** Cashfree payment session ID required by Cashfree Web Checkout SDK. */
       paymentSessionId?: string;
+      /** Stripe Checkout Session client secret required by Stripe Embedded Checkout. */
+      clientSecret?: string;
     }
   | {
       type: 'redirect';
@@ -71,6 +77,15 @@ export enum GatewayOrderStatus {
   FAILED = 'FAILED',
   CANCELLED = 'CANCELLED',
   PENDING = 'PENDING',
+}
+
+/**
+ * Combined gateway status and captured payment ID returned by a single
+ * upstream read when supported by the adapter.
+ */
+export interface GatewayOrderSummary {
+  status: GatewayOrderStatus;
+  capturedPaymentId: string | null;
 }
 
 /**
@@ -114,6 +129,12 @@ export interface PaymentGatewayAdapter {
    * Used by reconciliation to populate the canonical Transaction.gatewayTransactionId.
    */
   fetchCapturedPaymentId?(gatewayOrderId: string): Promise<string | null>;
+
+  /**
+   * Optional single-call helper returning both order status and captured payment ID
+   * to avoid duplicate upstream API requests during verification and reconciliation.
+   */
+  fetchOrderSummary?(gatewayOrderId: string): Promise<GatewayOrderSummary>;
 
   /**
    * Verify the client-side signature provided by the gateway after checkout.

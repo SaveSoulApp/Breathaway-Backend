@@ -5,8 +5,8 @@ import { IsOptional, IsString } from 'class-validator';
  * Request body for `POST /payments/orders/:orderId/verify`.
  *
  * For Razorpay orders, contains the three identifiers returned by the Razorpay checkout SDK.
- * For Cashfree orders, these fields are optional as Cashfree verification is validated
- * against Cashfree servers or incoming webhook events.
+ * For Cashfree and Stripe orders, these fields are optional as verification is validated
+ * server-side against the gateway API or incoming webhook events.
  */
 export class VerifyOrderRequestDto {
   @ApiPropertyOptional({

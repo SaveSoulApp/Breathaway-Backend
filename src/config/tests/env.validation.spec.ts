@@ -467,6 +467,23 @@ describe('envValidationSchema', () => {
       expect(value.CASHFREE_SECRET_KEY).toBe('cf_sec_test_67890');
     });
 
+    it('should validate and accept Stripe payment gateway credentials when provided', () => {
+      const { error, value } = envValidationSchema.validate(
+        {
+          ...baseValidEnv,
+          STRIPE_PUBLISHABLE_KEY: 'pk_test_12345',
+          STRIPE_SECRET_KEY: 'sk_test_67890',
+          STRIPE_WEBHOOK_SECRET: 'whsec_test_abcde',
+        },
+        envValidationOptions,
+      );
+
+      expect(error).toBeUndefined();
+      expect(value.STRIPE_PUBLISHABLE_KEY).toBe('pk_test_12345');
+      expect(value.STRIPE_SECRET_KEY).toBe('sk_test_67890');
+      expect(value.STRIPE_WEBHOOK_SECRET).toBe('whsec_test_abcde');
+    });
+
     it('should validate and accept Supabase credentials when provided', () => {
       const { error, value } = envValidationSchema.validate(
         {
@@ -518,6 +535,9 @@ describe('envValidationSchema', () => {
       expect(messages).toContain('"RAZORPAY_WEBHOOK_SECRET" is required');
       expect(messages).toContain('"CASHFREE_APP_ID" is required');
       expect(messages).toContain('"CASHFREE_SECRET_KEY" is required');
+      expect(messages).toContain('"STRIPE_PUBLISHABLE_KEY" is required');
+      expect(messages).toContain('"STRIPE_SECRET_KEY" is required');
+      expect(messages).toContain('"STRIPE_WEBHOOK_SECRET" is required');
       expect(messages).toContain('"REVENUECAT_WEBHOOK_SECRET" is required');
     });
 
@@ -534,6 +554,9 @@ describe('envValidationSchema', () => {
           RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',
           CASHFREE_APP_ID: 'cf_app_live_123',
           CASHFREE_SECRET_KEY: 'cf_sec_live_456',
+          STRIPE_PUBLISHABLE_KEY: 'pk_live_123',
+          STRIPE_SECRET_KEY: 'sk_live_456',
+          STRIPE_WEBHOOK_SECRET: 'whsec_live_789',
           REVENUECAT_WEBHOOK_SECRET: 'rc_whsec_live_789',
         },
         envValidationOptions,
@@ -545,6 +568,7 @@ describe('envValidationSchema', () => {
       expect(value.JWT_SECRET).toBe('prod-jwt-secret-key-1234567890ab');
       expect(value.RAZORPAY_KEY_ID).toBe('rzp_live_test_123');
       expect(value.CASHFREE_APP_ID).toBe('cf_app_live_123');
+      expect(value.STRIPE_PUBLISHABLE_KEY).toBe('pk_live_123');
       expect(value.REVENUECAT_WEBHOOK_SECRET).toBe('rc_whsec_live_789');
     });
 
@@ -560,6 +584,9 @@ describe('envValidationSchema', () => {
           RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',
           CASHFREE_APP_ID: 'cf_app_live_123',
           CASHFREE_SECRET_KEY: 'cf_sec_live_456',
+          STRIPE_PUBLISHABLE_KEY: 'pk_live_123',
+          STRIPE_SECRET_KEY: 'sk_live_456',
+          STRIPE_WEBHOOK_SECRET: 'whsec_live_789',
           REVENUECAT_WEBHOOK_SECRET: 'rc_whsec_live_789',
         },
         envValidationOptions,
@@ -608,6 +635,9 @@ describe('envValidationSchema', () => {
         RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',
         CASHFREE_APP_ID: 'cf_app_live_123',
         CASHFREE_SECRET_KEY: 'cf_sec_live_456',
+        STRIPE_PUBLISHABLE_KEY: 'pk_live_123',
+        STRIPE_SECRET_KEY: 'sk_live_456',
+        STRIPE_WEBHOOK_SECRET: 'whsec_live_789',
         REVENUECAT_WEBHOOK_SECRET: 'rc_whsec_live_789',
       };
 

@@ -30,6 +30,7 @@ import {
 } from './gateways/payment-gateway.interface';
 import { CashfreeGateway } from './gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from './gateways/stripe/stripe.gateway';
 
 /** PENDING orders older than this are eligible for reconciliation. */
 const STALE_AFTER_MINUTES = 15;
@@ -72,11 +73,13 @@ export class PaymentsReconciliationService extends BaseService {
     private readonly transactionsService: TransactionsService,
     private readonly razorpayGateway: RazorpayGateway,
     private readonly cashfreeGateway: CashfreeGateway,
+    private readonly stripeGateway: StripeGateway,
   ) {
     super(logger);
     this.gatewayMap = new Map<string, PaymentGatewayAdapter>([
       [razorpayGateway.provider, razorpayGateway],
       [cashfreeGateway.provider, cashfreeGateway],
+      [stripeGateway.provider, stripeGateway],
     ]);
     this.isProduction = isProductionEnvironment(this.configService);
   }
@@ -159,16 +162,23 @@ export class PaymentsReconciliationService extends BaseService {
 
             // Always poll the gateway first so a paid order is never expired
             // even if a cron tick was delayed past EXPIRE_AFTER_MINUTES.
-            const gatewayStatus = await adapter.fetchOrderStatus(
-              order.gatewayOrderId,
-            );
+            const summary = adapter.fetchOrderSummary
+              ? await adapter.fetchOrderSummary(order.gatewayOrderId)
+              : {
+                  status: await adapter.fetchOrderStatus(order.gatewayOrderId),
+                  capturedPaymentId: null,
+                };
 
-            if (gatewayStatus === GatewayOrderStatus.CAPTURED) {
-              await this.fulfilFromReconciliation(order, ctx);
+            if (summary.status === GatewayOrderStatus.CAPTURED) {
+              await this.fulfilFromReconciliation(
+                order,
+                ctx,
+                summary.capturedPaymentId,
+              );
               return 'settled' as const;
             } else if (
-              gatewayStatus === GatewayOrderStatus.FAILED ||
-              gatewayStatus === GatewayOrderStatus.CANCELLED
+              summary.status === GatewayOrderStatus.FAILED ||
+              summary.status === GatewayOrderStatus.CANCELLED
             ) {
               await this.prisma.paymentOrder.update({
                 where: { id: order.id, status: PaymentOrderStatus.PENDING },
@@ -258,22 +268,25 @@ export class PaymentsReconciliationService extends BaseService {
       gatewayOrderId: string;
     },
     ctx: Record<string, unknown>,
+    preFetchedPaymentId?: string | null,
   ): Promise<void> {
-    let gatewayPaymentId = `rcn_${order.gatewayOrderId}`;
+    let gatewayPaymentId = preFetchedPaymentId || `rcn_${order.gatewayOrderId}`;
 
-    // Fetch the actual payment ID from the gateway order when supported.
-    try {
-      const adapter = this.gatewayMap.get(order.gateway);
-      if (adapter?.fetchCapturedPaymentId) {
-        const paymentId = await adapter.fetchCapturedPaymentId(
-          order.gatewayOrderId,
-        );
-        if (paymentId) {
-          gatewayPaymentId = paymentId;
+    // Fetch the actual payment ID from the gateway order when not already retrieved.
+    if (!preFetchedPaymentId) {
+      try {
+        const adapter = this.gatewayMap.get(order.gateway);
+        if (adapter?.fetchCapturedPaymentId) {
+          const paymentId = await adapter.fetchCapturedPaymentId(
+            order.gatewayOrderId,
+          );
+          if (paymentId) {
+            gatewayPaymentId = paymentId;
+          }
         }
+      } catch {
+        // Fall through — use the fallback reconciliation ID.
       }
-    } catch {
-      // Fall through — use the fallback reconciliation ID.
     }
 
     const environment = this.isProduction

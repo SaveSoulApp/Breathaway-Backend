@@ -41,6 +41,9 @@ export class GatewayRevenueDto {
 
   @ApiProperty({ description: 'Revenue handled via Decentro' })
   decentro: number;
+
+  @ApiProperty({ description: 'Revenue handled via Stripe' })
+  stripe: number;
 }
 
 export class FinancialRevenueDto {

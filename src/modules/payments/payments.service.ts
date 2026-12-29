@@ -49,6 +49,7 @@ import {
   CreateOrderRequestDto,
   CreateOrderResponseDto,
   OrderStatusResponseDto,
+  VerifyOrderRequestDto,
   VerifyOrderResponseDto,
 } from './dto';
 import {
@@ -56,12 +57,12 @@ import {
   PaymentCompletedEvent,
 } from './events/payment-completed.event';
 import { CashfreeGateway } from './gateways/cashfree/cashfree.gateway';
-import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
 import {
   GatewayOrderStatus,
   PaymentGatewayAdapter,
 } from './gateways/payment-gateway.interface';
-import { VerifyOrderRequestDto } from './dto/request/verify-order.request.dto';
+import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from './gateways/stripe/stripe.gateway';
 
 /** Grace period and cooldown (in seconds) between gateway self-heal polls. */
 const SELF_HEAL_COOLDOWN_SECONDS = 15;
@@ -97,11 +98,13 @@ export class PaymentsService extends BaseService {
     private readonly identityCryptoService: IdentityCryptoService,
     private readonly razorpayGateway: RazorpayGateway,
     private readonly cashfreeGateway: CashfreeGateway,
+    private readonly stripeGateway: StripeGateway,
   ) {
     super(logger);
     this.gatewayMap = new Map<string, PaymentGatewayAdapter>([
       [razorpayGateway.provider, razorpayGateway],
       [cashfreeGateway.provider, cashfreeGateway],
+      [stripeGateway.provider, stripeGateway],
     ]);
     this.isProduction = isProductionEnvironment(this.configService);
   }
@@ -139,7 +142,7 @@ export class PaymentsService extends BaseService {
     const countryCode = await this.resolveCountryCode(userId, clientIp);
 
     // 2. Load active plan and resolve paired price + enabled gateway route.
-    await this.loadActivePlan(dto.planId);
+    const plan = await this.loadActivePlan(dto.planId);
     const {
       planPrice,
       gateway,
@@ -182,6 +185,8 @@ export class PaymentsService extends BaseService {
       userId,
       userContact: userContact?.phone,
       userName: userContact?.name,
+      planName: plan.name,
+      planDescription: plan.description ?? undefined,
     });
 
     // 6. Persist the PaymentOrder.
@@ -340,13 +345,17 @@ export class PaymentsService extends BaseService {
     }
 
     try {
-      const gatewayStatus = await adapter.fetchOrderStatus(
-        order.gatewayOrderId,
-      );
+      const summary = adapter.fetchOrderSummary
+        ? await adapter.fetchOrderSummary(order.gatewayOrderId)
+        : {
+            status: await adapter.fetchOrderStatus(order.gatewayOrderId),
+            capturedPaymentId: null,
+          };
 
-      if (gatewayStatus === GatewayOrderStatus.CAPTURED) {
+      if (summary.status === GatewayOrderStatus.CAPTURED) {
         const capturedPaymentId =
-          (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ||
+          summary.capturedPaymentId ??
+          (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ??
           order.gatewayOrderId;
 
         const creditsGranted = await this.fulfil({
@@ -369,8 +378,8 @@ export class PaymentsService extends BaseService {
       }
 
       if (
-        gatewayStatus === GatewayOrderStatus.FAILED ||
-        gatewayStatus === GatewayOrderStatus.CANCELLED
+        summary.status === GatewayOrderStatus.FAILED ||
+        summary.status === GatewayOrderStatus.CANCELLED
       ) {
         await this.prisma.paymentOrder.updateMany({
           where: { id: order.id, status: PaymentOrderStatus.PENDING },
@@ -380,7 +389,7 @@ export class PaymentsService extends BaseService {
           userId: order.userId,
           orderId: order.id,
           gateway: order.gateway,
-          gatewayStatus,
+          gatewayStatus: summary.status,
           step: 'self_heal_order_failed',
         });
         return { status: PaymentOrderStatus.FAILED, creditsGranted: null };
@@ -465,14 +474,23 @@ export class PaymentsService extends BaseService {
       throw new GatewayNotAvailableException(order.countryCode);
     }
 
-    if (order.gateway === PaymentGateway.CASHFREE) {
-      const orderStatus = await adapter.fetchOrderStatus(order.gatewayOrderId);
-      if (orderStatus !== GatewayOrderStatus.CAPTURED) {
-        this.logger.warn('Verify payment: Cashfree order not captured', {
+    if (
+      order.gateway === PaymentGateway.CASHFREE ||
+      order.gateway === PaymentGateway.STRIPE
+    ) {
+      const summary = adapter.fetchOrderSummary
+        ? await adapter.fetchOrderSummary(order.gatewayOrderId)
+        : {
+            status: await adapter.fetchOrderStatus(order.gatewayOrderId),
+            capturedPaymentId: null,
+          };
+
+      if (summary.status !== GatewayOrderStatus.CAPTURED) {
+        this.logger.warn('Verify payment: gateway order not captured', {
           ...ctx,
           gateway: order.gateway,
-          orderStatus,
-          step: 'verify_cashfree_status',
+          orderStatus: summary.status,
+          step: 'verify_gateway_status',
         });
         throw new UnauthorizedException(
           'Payment has not been completed or verified',
@@ -480,7 +498,8 @@ export class PaymentsService extends BaseService {
       }
 
       const capturedPaymentId =
-        (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ||
+        summary.capturedPaymentId ??
+        (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ??
         order.gatewayOrderId;
 
       const creditsGranted = await this.fulfil({
@@ -488,7 +507,7 @@ export class PaymentsService extends BaseService {
         gatewayPaymentId: capturedPaymentId,
         gatewayOrderId: order.gatewayOrderId,
         ctx,
-        rawPayload: { gateway: 'CASHFREE', method: 'client_verify_poll' },
+        rawPayload: { gateway: order.gateway, method: 'client_verify_poll' },
       });
 
       return { status: PaymentOrderStatus.PAID, creditsGranted };
@@ -720,7 +739,12 @@ export class PaymentsService extends BaseService {
   private async loadActivePlan(planId: string) {
     const plan = await this.prisma.subscriptionPlan.findFirst({
       where: { id: planId, status: SubscriptionPlanStatus.ACTIVE },
-      select: { id: true, creditsGranted: true },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        creditsGranted: true,
+      },
     });
 
     if (!plan) {

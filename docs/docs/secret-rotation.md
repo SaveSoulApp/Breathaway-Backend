@@ -110,7 +110,7 @@ Before touching Secret Manager, determine the secret category and its transition
 | Secret Category                   | Examples                                                                  | Transition Strategy                                                    | Dual-Key Window Required?                        |
 | :-------------------------------- | :------------------------------------------------------------------------ | :--------------------------------------------------------------------- | :----------------------------------------------- |
 | **Third-Party API Keys**          | `BREVO_API_KEY`, `RESEND_API_KEY`, `IPINFO_TOKEN`, `LITEAPP_WHATSAPP_KEY` | Generate new key in provider dashboard alongside existing key          | No (provider supports multiple keys)             |
-| **Webhook HMAC & Verify Secrets** | `RAZORPAY_WEBHOOK_SECRET`, `META_APP_SECRET`, `META_VERIFY_TOKEN`         | Add new secret version, then update webhook secret / token in provider | Yes (or instant transition)                      |
+| **Webhook HMAC & Verify Secrets** | `RAZORPAY_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_SECRET`, `META_APP_SECRET`, `META_VERIFY_TOKEN` | Add new secret version, then update webhook secret / token in provider | Yes (or instant transition)                      |
 | **Database Credentials**          | `DATABASE_URL` (PostgreSQL / Cloud SQL)                                   | Create secondary DB user or update password during maintenance         | Recommended (dual DB users)                      |
 | **Authentication & Tokens**       | `JWT_SECRET`, `SUPABASE_JWT_PRIVATE_KEY`                                  | Deploy new key; consider session rollover                              | Yes (if instant logout is unacceptable)          |
 | **Symmetric Master Keys**         | `GCP_SECRET_MASTER_KEYS`, `GCP_SECRET_CHAT_MASTER_KEYS`                   | Add new key to JSON ring; update active ID pointer                     | Yes (key ring retains older keys for decryption) |
@@ -434,14 +434,14 @@ Chat message encryption uses room-level DEKs wrapped by a dedicated chat master 
 
 ---
 
-### Recipe 3: Webhook Signing Secrets (`RAZORPAY_WEBHOOK_SECRET`, `META_APP_SECRET`)
+### Recipe 3: Webhook Signing Secrets (`RAZORPAY_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_SECRET`, `META_APP_SECRET`)
 
-When third-party providers (Razorpay, Meta) rotate their webhook HMAC signing keys:
+When third-party providers (Razorpay, Stripe, Meta) rotate their webhook HMAC signing keys:
 
-1. **Add New Version in Secret Manager**: Upload the new provider secret to Secret Manager.
+1. **Add New Version in Secret Manager**: For Razorpay/Meta, upload the new self-generated secret first; for Stripe, reveal the newly rolled signing secret (`whsec_...`) in the Stripe Dashboard webhook destination (Stripe supports a dual-secret expiry window during roll).
 2. **Deploy Cloud Run**: Run `./scripts/deploy/deploy.sh --env=prod`. The new container instances boot with the new secret.
-3. **Update Provider Dashboard**: In Meta or Razorpay developer portal, update the Webhook signing secret.
-4. **Monitor Ingestion**: Inspect `POST /api/v1/webhooks/meta` or `POST /api/v1/webhooks/razorpay` logs to confirm signatures pass verification.
+3. **Update Provider Dashboard**: In Meta or Razorpay developer portal, update the Webhook signing secret (for Stripe, wait for the old secret window to expire).
+4. **Monitor Ingestion**: Inspect `POST /api/v1/webhooks/meta`, `POST /api/v1/webhooks/payments/razorpay`, or `POST /api/v1/webhooks/payments/stripe` logs to confirm signatures pass verification.
 
 ---
 

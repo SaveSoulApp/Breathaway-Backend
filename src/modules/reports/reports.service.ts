@@ -912,7 +912,8 @@ export class ReportsService extends BaseService {
       razorpayRev = 0,
       cashfreeRev = 0,
       easebuzzRev = 0,
-      decentroRev = 0;
+      decentroRev = 0,
+      stripeRev = 0;
     for (const group of gatewaySplitGroup) {
       const amt = this.round2(Number(group._sum.amount || 0));
       switch (group.gateway) {
@@ -930,6 +931,9 @@ export class ReportsService extends BaseService {
           break;
         case PaymentGateway.DECENTRO:
           decentroRev = amt;
+          break;
+        case PaymentGateway.STRIPE:
+          stripeRev = amt;
           break;
       }
     }
@@ -1053,6 +1057,7 @@ export class ReportsService extends BaseService {
           cashfree: cashfreeRev,
           easebuzz: easebuzzRev,
           decentro: decentroRev,
+          stripe: stripeRev,
         },
       },
       orders: {

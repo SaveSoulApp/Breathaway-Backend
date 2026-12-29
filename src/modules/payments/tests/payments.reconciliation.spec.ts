@@ -26,6 +26,7 @@ import {
 import { GatewayOrderStatus } from '../gateways/payment-gateway.interface';
 import { CashfreeGateway } from '../gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from '../gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from '../gateways/stripe/stripe.gateway';
 import { PaymentsReconciliationService } from '../payments.reconciliation';
 
 describe('PaymentsReconciliationService', () => {
@@ -35,6 +36,7 @@ describe('PaymentsReconciliationService', () => {
   let transactionsServiceMock: jest.Mocked<TransactionsService>;
   let razorpayGatewayMock: jest.Mocked<RazorpayGateway>;
   let cashfreeGatewayMock: jest.Mocked<CashfreeGateway>;
+  let stripeGatewayMock: jest.Mocked<StripeGateway>;
   let eventEmitterMock: { emit: jest.Mock };
 
   beforeEach(async () => {
@@ -63,6 +65,18 @@ describe('PaymentsReconciliationService', () => {
       verifySignature: jest.fn(),
       fetchCapturedPaymentId: jest.fn().mockResolvedValue('pay_cf_rec_456'),
     } as unknown as jest.Mocked<CashfreeGateway>;
+
+    stripeGatewayMock = {
+      provider: PaymentGateway.STRIPE,
+      createOrder: jest.fn(),
+      fetchOrderSummary: jest.fn().mockResolvedValue({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_stripe_rec_456',
+      }),
+      fetchOrderStatus: jest.fn(),
+      verifySignature: jest.fn(),
+      fetchCapturedPaymentId: jest.fn().mockResolvedValue('pi_stripe_rec_456'),
+    } as unknown as jest.Mocked<StripeGateway>;
 
     eventEmitterMock = {
       emit: jest.fn(),
@@ -98,6 +112,7 @@ describe('PaymentsReconciliationService', () => {
         { provide: TransactionsService, useValue: transactionsServiceMock },
         { provide: RazorpayGateway, useValue: razorpayGatewayMock },
         { provide: CashfreeGateway, useValue: cashfreeGatewayMock },
+        { provide: StripeGateway, useValue: stripeGatewayMock },
         { provide: EventEmitter2, useValue: eventEmitterMock },
         { provide: LoggerService, useValue: loggerServiceMock },
       ],

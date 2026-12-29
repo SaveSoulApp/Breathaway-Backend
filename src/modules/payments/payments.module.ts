@@ -8,6 +8,7 @@ import { TransactionsModule } from '@modules/transactions/transactions.module';
 
 import { CashfreeGateway } from './gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from './gateways/stripe/stripe.gateway';
 import { PaymentRoutesService } from './payment-routes.service';
 import { PaymentsController } from './payments.controller';
 import { PaymentsReconciliationService } from './payments.reconciliation';
@@ -33,7 +34,7 @@ import { PaymentsService } from './payments.service';
  *   Razorpay/Cashfree webhook handlers without duplicating the fulfillment logic.
  * - `PaymentRoutesService`: exported for administrative operations (`AdminModule`) and tests.
  * - `PaymentsReconciliationService`: exported for `MaintenanceModule` Cloud Scheduler jobs.
- * - `CashfreeGateway` & `RazorpayGateway`: exported for gateway verification and webhook/admin consumers.
+ * - `CashfreeGateway`, `RazorpayGateway` & `StripeGateway`: exported for gateway verification and webhook/admin consumers.
  */
 @Module({
   imports: [
@@ -50,6 +51,7 @@ import { PaymentsService } from './payments.service';
     PaymentRoutesService,
     RazorpayGateway,
     CashfreeGateway,
+    StripeGateway,
   ],
   exports: [
     PaymentsService,
@@ -57,6 +59,7 @@ import { PaymentsService } from './payments.service';
     PaymentsReconciliationService,
     CashfreeGateway,
     RazorpayGateway,
+    StripeGateway,
   ],
 })
 export class PaymentsModule {}

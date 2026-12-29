@@ -88,6 +88,7 @@ const PAYMENT_GATEWAY_LABELS: Record<PaymentGateway, string> = {
   [PaymentGateway.CASHFREE]: 'Cashfree',
   [PaymentGateway.EASEBUZZ]: 'Easebuzz',
   [PaymentGateway.DECENTRO]: 'Decentro',
+  [PaymentGateway.STRIPE]: 'Stripe',
 };
 
 const PAYMENT_ORDER_STATUS_LABELS: Record<PaymentOrderStatus, string> = {

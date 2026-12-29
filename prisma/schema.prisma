@@ -498,6 +498,7 @@ enum PaymentGateway {
   CASHFREE
   EASEBUZZ
   DECENTRO
+  STRIPE
 }
 
 enum TransactionChannel {

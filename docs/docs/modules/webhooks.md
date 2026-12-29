@@ -12,7 +12,7 @@ The `WebhooksModule` receives incoming, automated event payloads dispatched from
 
 - **Cryptographic Payload Verification**: Validates signature headers (such as HMAC-SHA256 hashes or secret tokens) using timing-safe comparisons to prevent spoofed or forged webhook requests.
 - **Fast Acknowledgment & Idempotency**: Acknowledges valid deliveries promptly with `200 OK`, absorbing duplicates via database unique constraints and idempotent handlers.
-- **Provider Event Routing**: Dispatches verified events to specialized handlers (`CashfreePaymentHandler`, `RazorpayPaymentHandler`, `RevenueCatPurchaseHandler`, `MetaWebhookHandler`).
+- **Provider Event Routing**: Dispatches verified events to specialized handlers (`CashfreePaymentHandler`, `RazorpayPaymentHandler`, `StripePaymentHandler`, `RevenueCatPurchaseHandler`, `MetaWebhookHandler`).
 
 ---
 
@@ -22,6 +22,7 @@ The `WebhooksModule` receives incoming, automated event payloads dispatched from
 | :------------------------------------------- | :---------- | :---------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
 | `POST /api/v1/webhooks/payments/cashfree`    | Cashfree PG | `CashfreeWebhookGuard` (HMAC-SHA256 Base64)           | `PAYMENT_SUCCESS_WEBHOOK`, `ORDER_PAID`, `PAYMENT_FAILED_WEBHOOK`, `PAYMENT_USER_DROPPED_WEBHOOK` |
 | `POST /api/v1/webhooks/payments/razorpay`    | Razorpay    | `RazorpayWebhookGuard` (HMAC-SHA256 Hex)              | `payment.captured`, `payment.failed` (premature `payment.authorized` is not fulfilled)            |
+| `POST /api/v1/webhooks/payments/stripe`      | Stripe      | `StripeWebhookGuard` (`stripe-signature` + rawBody)   | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired` |
 | `POST /api/v1/webhooks/revenuecat`           | RevenueCat  | `RevenueCatWebhookGuard` (HMAC-SHA256 rawBody)        | `NON_RENEWING_PURCHASE`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION` (sandbox rejected in prod) |
 | `POST /api/v1/subscriptions/webhooks/apple`  | Apple       | `AppleSubscriptionService` (StoreKit 2 JWS + Root CA) | `SUBSCRIBED`, `DID_RENEW`, `DID_CHANGE_RENEWAL_STATUS`, `EXPIRED`, `REFUND`, `REVOKE`             |
 | `POST /api/v1/subscriptions/webhooks/google` | Google Play | `GcpOidcAuthGuard` (Pub/Sub OIDC Bearer Token)        | Google Play RTDN `subscriptionNotification` events (re-verified via Google Play Developer API)    |
@@ -107,10 +108,13 @@ In addition to `/api/v1/webhooks/*`, store billing webhooks are hosted on `Subsc
 - **`MetaWebhookGuard` (`src/modules/webhooks/guards/meta-webhook.guard.ts`)**: Validates `X-Hub-Signature-256` HMAC-SHA256 against `META_APP_SECRET`, with secret trimming and environment-scoped diagnostic logging.
 - **`CashfreeWebhookGuard` (`src/modules/webhooks/guards/cashfree-webhook.guard.ts`)**: Validates `x-webhook-signature` against `timestamp + rawBody` (numeric timestamp + non-empty trimmed secret + `rawBody` required).
 - **`RazorpayWebhookGuard` (`src/modules/webhooks/guards/razorpay-webhook.guard.ts`)**: Validates `X-Razorpay-Signature` against `rawBody` (non-empty trimmed secret + `rawBody` required).
+- **`StripeWebhookGuard` (`src/modules/webhooks/guards/stripe-webhook.guard.ts`)**: Validates `stripe-signature` over `rawBody` via `StripeGateway.constructWebhookEvent` using `STRIPE_WEBHOOK_SECRET` (constant-time comparison + 300-second replay tolerance).
 - **`RevenueCatWebhookGuard` (`src/modules/webhooks/guards/revenuecat-webhook.guard.ts`)**: Validates HMAC signature over `timestamp + "." + rawBody` (non-empty trimmed secret + `rawBody` required); `RevenueCatPurchaseHandler` rejects `SANDBOX` events when `isProductionEnvironment()` is true.
 
 ### Handlers & DTOs
 
 - **`CashfreePaymentHandler` (`src/modules/webhooks/handlers/cashfree-payment.handler.ts`)**: Atomic fulfillment for Cashfree capture events.
 - **`RazorpayPaymentHandler` (`src/modules/webhooks/handlers/razorpay-payment.handler.ts`)**: Atomic fulfillment for Razorpay capture events.
+- **`StripePaymentHandler` (`src/modules/webhooks/handlers/stripe-payment.handler.ts`)**: Atomic fulfillment for paid Stripe Checkout Sessions (keyed by `payment_intent` `pi_...`) and status updates for failed/expired sessions.
 - **`CashfreeWebhookRequestDto` (`src/modules/webhooks/dto/request/cashfree-payment-webhook.request.dto.ts`)**: Resilient DTO decorated with `@AllowNonWhitelisted()`.
+- **`StripeWebhookRequestDto` (`src/modules/webhooks/dto/request/stripe-payment-webhook.request.dto.ts`)**: Resilient Stripe `Event` DTO decorated with `@AllowNonWhitelisted()`.
