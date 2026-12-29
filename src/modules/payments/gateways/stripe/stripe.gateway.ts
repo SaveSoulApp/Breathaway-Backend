@@ -4,6 +4,8 @@ import { PaymentGateway } from '@prisma/client';
 import Stripe from 'stripe';
 
 import { DateUtil } from '@common/utils/date.utils';
+import { serializeError } from '@common/utils/error.utils';
+import { ContextualLogger, LoggerService } from '@core/logger';
 import { GatewayOrderCreationException } from '@modules/payments/application/exceptions';
 
 import {
@@ -53,6 +55,9 @@ const STRIPE_THREE_DECIMAL_CURRENCIES = new Set([
   'TND',
 ]);
 
+/** Bounded HTTP timeout (ms) for Stripe API requests inside Cloud Run request budgets. */
+const STRIPE_REQUEST_TIMEOUT_MS = 15_000;
+
 /**
  * Adapts the official Stripe Node SDK (`stripe`) to `PaymentGatewayAdapter`
  * using Stripe Checkout Sessions in embedded mode (`ui_mode: 'embedded_page'`).
@@ -66,13 +71,18 @@ const STRIPE_THREE_DECIMAL_CURRENCIES = new Set([
 export class StripeGateway implements PaymentGatewayAdapter {
   readonly provider = PaymentGateway.STRIPE;
 
+  private readonly logger: ContextualLogger;
   private readonly client: Stripe | null;
   private readonly publishableKey: string;
   private readonly secretKey: string;
   private readonly webhookSecret: string;
   private readonly appUrl: string;
 
-  constructor(private readonly configService: ConfigService) {
+  constructor(
+    private readonly configService: ConfigService,
+    logger: LoggerService,
+  ) {
+    this.logger = logger.forContext(StripeGateway.name);
     this.publishableKey = (
       this.configService.get<string>('STRIPE_PUBLISHABLE_KEY') ?? ''
     ).trim();
@@ -89,6 +99,7 @@ export class StripeGateway implements PaymentGatewayAdapter {
     this.client = this.secretKey
       ? new Stripe(this.secretKey, {
           apiVersion: '2026-12-16.endive',
+          timeout: STRIPE_REQUEST_TIMEOUT_MS,
         })
       : null;
   }
@@ -106,6 +117,10 @@ export class StripeGateway implements PaymentGatewayAdapter {
     params: GatewayCreateOrderParams,
   ): Promise<GatewayOrderResult> {
     if (!this.client || !this.publishableKey) {
+      this.logger.warn('Stripe API credentials are not configured', {
+        receipt: params.receipt,
+        step: 'stripe_create_session',
+      });
       throw new GatewayOrderCreationException(
         'STRIPE',
         'Stripe API credentials are not configured',
@@ -156,6 +171,13 @@ export class StripeGateway implements PaymentGatewayAdapter {
         },
       );
 
+      this.logger.debug('Stripe Checkout Session created', {
+        receipt: params.receipt,
+        sessionId: session.id,
+        stripeRequestId: session.lastResponse?.requestId,
+        step: 'stripe_create_session',
+      });
+
       return {
         gatewayOrderId: session.id,
         gatewayCreatedAt: DateUtil.parse(session.created * 1000),
@@ -171,8 +193,17 @@ export class StripeGateway implements PaymentGatewayAdapter {
         },
       };
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new GatewayOrderCreationException('STRIPE', message);
+      const stripeMeta = this.extractStripeErrorMeta(error);
+      this.logger.error('Stripe Checkout Session creation failed', {
+        receipt: params.receipt,
+        ...stripeMeta,
+        step: 'stripe_create_session',
+        err: serializeError(error),
+      });
+      throw new GatewayOrderCreationException(
+        'STRIPE',
+        this.toClientSafeErrorMessage(error),
+      );
     }
   }
 
@@ -190,6 +221,14 @@ export class StripeGateway implements PaymentGatewayAdapter {
     try {
       const session =
         await this.client.checkout.sessions.retrieve(gatewayOrderId);
+
+      this.logger.debug('Stripe Checkout Session retrieved', {
+        sessionId: gatewayOrderId,
+        paymentStatus: session.payment_status,
+        status: session.status,
+        stripeRequestId: session.lastResponse?.requestId,
+        step: 'stripe_retrieve_session',
+      });
 
       if (session.payment_status === 'paid') {
         const capturedPaymentId = session.payment_intent
@@ -212,7 +251,14 @@ export class StripeGateway implements PaymentGatewayAdapter {
       }
 
       return { status: GatewayOrderStatus.PENDING, capturedPaymentId: null };
-    } catch {
+    } catch (error: unknown) {
+      const stripeMeta = this.extractStripeErrorMeta(error);
+      this.logger.warn('Stripe Checkout Session retrieval failed', {
+        sessionId: gatewayOrderId,
+        ...stripeMeta,
+        step: 'stripe_retrieve_session',
+        err: serializeError(error),
+      });
       return { status: GatewayOrderStatus.PENDING, capturedPaymentId: null };
     }
   }
@@ -281,5 +327,44 @@ export class StripeGateway implements PaymentGatewayAdapter {
       return Math.round(amount) * 10;
     }
     return amount;
+  }
+
+  /**
+   * Extracts structured diagnostic metadata from typed Stripe SDK errors,
+   * preserving `requestId`, `type`, `code`, and `statusCode` for Cloud Logging.
+   */
+  private extractStripeErrorMeta(error: unknown): Record<string, unknown> {
+    if (!(error instanceof Stripe.errors.StripeError)) {
+      return {};
+    }
+    return {
+      stripeErrorType: error.type,
+      ...(error.code ? { stripeErrorCode: error.code } : {}),
+      ...(error.statusCode !== undefined
+        ? { stripeStatusCode: error.statusCode }
+        : {}),
+      ...(error.requestId ? { stripeRequestId: error.requestId } : {}),
+    };
+  }
+
+  /**
+   * Maps Stripe SDK error types to sanitized client-facing error messages so
+   * internal upstream details are logged server-side without leaking in HTTP 502 responses.
+   */
+  private toClientSafeErrorMessage(error: unknown): string {
+    if (error instanceof Stripe.errors.StripeCardError) {
+      return error.message || 'Payment card was declined';
+    }
+    if (error instanceof Stripe.errors.StripeError) {
+      switch (error.type) {
+        case 'StripeRateLimitError':
+        case 'StripeConnectionError':
+        case 'StripeAPIError':
+          return 'Temporary payment provider error. Please try again.';
+        default:
+          return 'Unable to initialize Stripe checkout session';
+      }
+    }
+    return 'Unable to initialize Stripe checkout session';
   }
 }

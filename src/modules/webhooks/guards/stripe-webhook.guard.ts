@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Request } from 'express';
+import Stripe from 'stripe';
 
 import { StripeGateway } from '@modules/payments/gateways/stripe/stripe.gateway';
 
@@ -59,7 +60,10 @@ export class StripeWebhookGuard implements CanActivate {
       if (error instanceof InternalServerErrorException) {
         throw error;
       }
-      throw new UnauthorizedException('Invalid Stripe webhook signature');
+      if (error instanceof Stripe.errors.StripeSignatureVerificationError) {
+        throw new UnauthorizedException('Invalid Stripe webhook signature');
+      }
+      throw error;
     }
   }
 }

@@ -4,6 +4,7 @@ import { PaymentGateway } from '@prisma/client';
 import Stripe from 'stripe';
 
 import { DateUtil } from '@common/utils/date.utils';
+import { LoggerService } from '@core/logger';
 
 import { GatewayOrderCreationException } from '../application/exceptions';
 import { GatewayOrderStatus } from '../gateways/payment-gateway.interface';
@@ -12,12 +13,31 @@ import { StripeGateway } from '../gateways/stripe/stripe.gateway';
 describe('StripeGateway', () => {
   let gateway: StripeGateway;
   let configServiceMock: jest.Mocked<ConfigService>;
+  let loggerMock: {
+    log: jest.Mock;
+    error: jest.Mock;
+    warn: jest.Mock;
+    debug: jest.Mock;
+    info: jest.Mock;
+  };
+  let loggerServiceMock: jest.Mocked<LoggerService>;
 
   const mockPublishableKey = 'pk_test_123';
   const mockSecretKey = 'sk_test_456';
   const mockWebhookSecret = 'whsec_test_789';
 
   beforeEach(async () => {
+    loggerMock = {
+      log: jest.fn(),
+      error: jest.fn(),
+      warn: jest.fn(),
+      debug: jest.fn(),
+      info: jest.fn(),
+    };
+    loggerServiceMock = {
+      forContext: jest.fn().mockReturnValue(loggerMock),
+    } as unknown as jest.Mocked<LoggerService>;
+
     configServiceMock = {
       get: jest.fn().mockImplementation((key: string) => {
         if (key === 'STRIPE_PUBLISHABLE_KEY') return mockPublishableKey;
@@ -32,15 +52,29 @@ describe('StripeGateway', () => {
       providers: [
         StripeGateway,
         { provide: ConfigService, useValue: configServiceMock },
+        { provide: LoggerService, useValue: loggerServiceMock },
       ],
     }).compile();
 
     gateway = module.get<StripeGateway>(StripeGateway);
   });
 
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
   describe('initialization', () => {
-    it('should set provider to STRIPE', () => {
+    it('should set provider to STRIPE and configure pinned API version and bounded timeout', () => {
+      // Arrange
+      const client = (gateway as unknown as { client: Stripe }).client;
+
+      // Act & Assert
       expect(gateway.provider).toBe(PaymentGateway.STRIPE);
+      expect(loggerServiceMock.forContext).toHaveBeenCalledWith(
+        StripeGateway.name,
+      );
+      expect(client.getApiField('version')).toBe('2026-12-16.endive');
+      expect(client.getApiField('timeout')).toBe(15_000);
     });
   });
 
@@ -54,6 +88,7 @@ describe('StripeGateway', () => {
           id: 'cs_test_123',
           created: 1767000000,
           client_secret: 'cs_test_123_secret_abc',
+          lastResponse: { requestId: 'req_create_123' },
         } as any);
 
       // Act
@@ -70,6 +105,15 @@ describe('StripeGateway', () => {
       });
 
       // Assert
+      expect(loggerMock.debug).toHaveBeenCalledWith(
+        'Stripe Checkout Session created',
+        expect.objectContaining({
+          receipt: 'rcpt_stripe_123',
+          sessionId: 'cs_test_123',
+          stripeRequestId: 'req_create_123',
+          step: 'stripe_create_session',
+        }),
+      );
       expect(createSpy).toHaveBeenCalledWith(
         {
           ui_mode: 'embedded_page',
@@ -231,6 +275,7 @@ describe('StripeGateway', () => {
         providers: [
           StripeGateway,
           { provide: ConfigService, useValue: unconfiguredConfig },
+          { provide: LoggerService, useValue: loggerServiceMock },
         ],
       }).compile();
 
@@ -244,23 +289,85 @@ describe('StripeGateway', () => {
           receipt: 'rcpt_unconf',
         }),
       ).rejects.toThrow(GatewayOrderCreationException);
+      expect(loggerMock.warn).toHaveBeenCalledWith(
+        'Stripe API credentials are not configured',
+        expect.objectContaining({
+          receipt: 'rcpt_unconf',
+          step: 'stripe_create_session',
+        }),
+      );
     });
 
-    it('should wrap Stripe API errors in GatewayOrderCreationException', async () => {
+    it('should log Stripe error metadata including requestId and sanitize non-card errors', async () => {
       // Arrange
       const client = (gateway as any).client;
+      const stripeError = new Stripe.errors.StripeInvalidRequestError({
+        type: 'invalid_request_error',
+        message: 'Invalid currency: xyz on account acct_internal',
+        code: 'parameter_invalid_empty',
+        statusCode: 400,
+        requestId: 'req_err_456',
+      });
       jest
         .spyOn(client.checkout.sessions, 'create')
-        .mockRejectedValueOnce(new Error('Invalid currency'));
+        .mockRejectedValueOnce(stripeError);
+
+      // Act & Assert
+      const promise = gateway.createOrder({
+        amount: 1000,
+        currency: 'USD',
+        receipt: 'rcpt_err',
+      });
+      await expect(promise).rejects.toThrow(GatewayOrderCreationException);
+      await expect(promise).rejects.toThrow(
+        'Unable to initialize Stripe checkout session',
+      );
+      expect(loggerMock.error).toHaveBeenCalledWith(
+        'Stripe Checkout Session creation failed',
+        expect.objectContaining({
+          receipt: 'rcpt_err',
+          stripeErrorType: 'StripeInvalidRequestError',
+          stripeErrorCode: 'parameter_invalid_empty',
+          stripeStatusCode: 400,
+          stripeRequestId: 'req_err_456',
+          step: 'stripe_create_session',
+        }),
+      );
+    });
+
+    it('should surface StripeCardError message safely while logging requestId', async () => {
+      // Arrange
+      const client = (gateway as any).client;
+      const cardError = new Stripe.errors.StripeCardError({
+        type: 'card_error',
+        message: 'Your card was declined.',
+        code: 'card_declined',
+        statusCode: 402,
+        requestId: 'req_card_789',
+      });
+      jest
+        .spyOn(client.checkout.sessions, 'create')
+        .mockRejectedValueOnce(cardError);
 
       // Act & Assert
       await expect(
         gateway.createOrder({
           amount: 1000,
           currency: 'USD',
-          receipt: 'rcpt_err',
+          receipt: 'rcpt_card_err',
         }),
-      ).rejects.toThrow(GatewayOrderCreationException);
+      ).rejects.toThrow('Your card was declined.');
+      expect(loggerMock.error).toHaveBeenCalledWith(
+        'Stripe Checkout Session creation failed',
+        expect.objectContaining({
+          receipt: 'rcpt_card_err',
+          stripeErrorType: 'StripeCardError',
+          stripeErrorCode: 'card_declined',
+          stripeStatusCode: 402,
+          stripeRequestId: 'req_card_789',
+          step: 'stripe_create_session',
+        }),
+      );
     });
   });
 
@@ -289,14 +396,34 @@ describe('StripeGateway', () => {
       expect(status).toBe(GatewayOrderStatus.CANCELLED);
     });
 
-    it('should return PENDING when session is open or retrieval fails', async () => {
+    it('should return PENDING and log warn when session retrieval fails', async () => {
+      // Arrange
       const client = (gateway as any).client;
+      const stripeError = new Stripe.errors.StripeAPIError({
+        type: 'api_error',
+        message: 'Upstream Stripe error',
+        statusCode: 500,
+        requestId: 'req_retrieve_err_1',
+      });
       jest
         .spyOn(client.checkout.sessions, 'retrieve')
-        .mockRejectedValueOnce(new Error('Network error'));
+        .mockRejectedValueOnce(stripeError);
 
+      // Act
       const status = await gateway.fetchOrderStatus('cs_test_123');
+
+      // Assert
       expect(status).toBe(GatewayOrderStatus.PENDING);
+      expect(loggerMock.warn).toHaveBeenCalledWith(
+        'Stripe Checkout Session retrieval failed',
+        expect.objectContaining({
+          sessionId: 'cs_test_123',
+          stripeErrorType: 'StripeAPIError',
+          stripeStatusCode: 500,
+          stripeRequestId: 'req_retrieve_err_1',
+          step: 'stripe_retrieve_session',
+        }),
+      );
     });
   });
 
@@ -339,7 +466,8 @@ describe('StripeGateway', () => {
   });
 
   describe('fetchOrderSummary', () => {
-    it('should fetch status and capturedPaymentId in a single retrieve call', async () => {
+    it('should fetch status and capturedPaymentId in a single retrieve call and log requestId', async () => {
+      // Arrange
       const client = (gateway as any).client;
       const retrieveSpy = jest
         .spyOn(client.checkout.sessions, 'retrieve')
@@ -348,11 +476,24 @@ describe('StripeGateway', () => {
           payment_status: 'paid',
           status: 'complete',
           payment_intent: 'pi_single_call_123',
+          lastResponse: { requestId: 'req_retrieve_ok_1' },
         } as any);
 
+      // Act
       const summary = await gateway.fetchOrderSummary('cs_test_123');
 
+      // Assert
       expect(retrieveSpy).toHaveBeenCalledTimes(1);
+      expect(loggerMock.debug).toHaveBeenCalledWith(
+        'Stripe Checkout Session retrieved',
+        expect.objectContaining({
+          sessionId: 'cs_test_123',
+          paymentStatus: 'paid',
+          status: 'complete',
+          stripeRequestId: 'req_retrieve_ok_1',
+          step: 'stripe_retrieve_session',
+        }),
+      );
       expect(summary).toEqual({
         status: GatewayOrderStatus.CAPTURED,
         capturedPaymentId: 'pi_single_call_123',
@@ -362,6 +503,7 @@ describe('StripeGateway', () => {
 
   describe('constructWebhookEvent', () => {
     it('should verify webhooks via Stripe.webhooks.constructEvent even when STRIPE_SECRET_KEY is unset', async () => {
+      // Arrange
       const webhookOnlyConfig = {
         get: jest.fn().mockImplementation((key: string) => {
           if (key === 'STRIPE_WEBHOOK_SECRET') return mockWebhookSecret;
@@ -373,6 +515,7 @@ describe('StripeGateway', () => {
         providers: [
           StripeGateway,
           { provide: ConfigService, useValue: webhookOnlyConfig },
+          { provide: LoggerService, useValue: loggerServiceMock },
         ],
       }).compile();
       const webhookOnlyGateway = module.get<StripeGateway>(StripeGateway);
