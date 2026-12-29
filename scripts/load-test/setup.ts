@@ -281,14 +281,14 @@ async function runSetup(): Promise<void> {
         identityId = identity.id;
       }
 
-      // 3. Mint 15-minute JWT access token
+      // 3. Mint 60-minute JWT access token
       const token = jwtService.sign(
         { sub: userId },
         {
           secret: jwtSecret,
           audience: jwtAudience,
           issuer: jwtIssuer,
-          expiresIn: '15m',
+          expiresIn: '60m',
         },
       );
 
@@ -305,7 +305,7 @@ async function runSetup(): Promise<void> {
 
     const manifest: SessionManifest = {
       createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       count: createdSessions.length,
       clientHeaders,
       users: createdSessions,

@@ -178,11 +178,11 @@ All cron jobs are managed declaratively in `terraform/modules/backend/scheduler.
 
 ### 1. Scale Analysis & The Unbounded Growth Trap
 
-In the dual-token model, access tokens expire every 15 minutes, prompting active mobile clients to call `/api/v1/auth/refresh`. Under normal usage:
+In the dual-token model, access tokens expire every 60 minutes, prompting active mobile clients to call `/api/v1/auth/refresh`. Under normal usage:
 
-- An actively interacting user triggers approximately **4 token rotations per hour**.
-- A daily active user generates **~96 `UserSession` records per day**.
-- Across an initial cohort of **10,000 daily active users**, the system generates **~960,000 records daily** (~6.7 million rows per week).
+- An actively interacting user triggers approximately **1 token rotation per hour**.
+- A daily active user generates **~24 `UserSession` records per day**.
+- Across an initial cohort of **10,000 daily active users**, the system generates **~240,000 records daily** (~1.7 million rows per week).
 - Without a rigorous automated data hygiene policy, the table would rapidly scale to tens of millions of rows within months.
 
 ### 2. Database Index Impact & Performance Degradation

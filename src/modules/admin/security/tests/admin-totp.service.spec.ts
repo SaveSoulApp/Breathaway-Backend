@@ -293,7 +293,7 @@ describe('AdminTotpService', () => {
         key === 'NODE_ENV' ? 'development' : undefined,
       );
       const devStart = await service.startEnrollment(principal);
-      expect(devStart.issuer).toBe('Breathaway admin-dev');
+      expect(devStart.issuer).toBe('Breathaway Admin-dev');
       expect(devStart.otpauthUri).toContain(
         'otpauth://totp/Breathaway%20Admin-dev:',
       );
