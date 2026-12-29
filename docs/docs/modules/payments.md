@@ -60,6 +60,8 @@ src/modules/payments/
 │   ├── payment-gateway.interface.ts               # Core PaymentGatewayAdapter contract
 │   ├── razorpay/
 │   │   └── razorpay.gateway.ts                    # Razorpay Node SDK implementation
+│   ├── stripe/
+│   │   └── stripe.gateway.ts                      # Stripe Node SDK (Embedded Checkout)
 │   └── index.ts
 ├── tests/
 │   ├── cashfree.gateway.spec.ts                   # Cashfree adapter & session creation tests
@@ -68,7 +70,8 @@ src/modules/payments/
 │   ├── payments.controller.spec.ts                # HTTP endpoint & controller unit tests
 │   ├── payments.service.spec.ts                   # Core business logic & transaction tests
 │   ├── payments.reconciliation.spec.ts            # Cron polling & stale order sweep tests
-│   └── razorpay.gateway.spec.ts                   # Gateway adapter & signature tests
+│   ├── razorpay.gateway.spec.ts                   # Gateway adapter & signature tests
+│   └── stripe.gateway.spec.ts                     # Stripe Embedded Checkout & webhook event tests
 ├── payment-routes-admin.controller.ts             # REST controller for route administration
 ├── payment-routes.service.ts                      # Route management & atomic priority engine
 ├── payments.controller.ts                         # REST controller exposing public endpoints
@@ -99,6 +102,7 @@ Supported gateway providers:
 
 - **`RAZORPAY`**: Primary web checkout adapter for Indian and international cards/UPI.
 - **`CASHFREE`**: Alternative Indian checkout provider for cards/UPI/NetBanking (Cashfree PG v2).
+- **`STRIPE`**: Stripe Embedded Checkout (`ui_mode: 'embedded_page'`) for Indian (`INR`) and international (`USD`, `EUR`, etc.) payments.
 - **`DECENTRO`**: Direct bank UPI collection gateway (planned).
 - **`EASEBUZZ`**: Alternate Indian merchant aggregator (planned).
 - **`REVENUECAT`**: Mobile in-app purchase aggregator (iOS App Store / Google Play).
@@ -166,6 +170,28 @@ Initializes a payment order for the requested subscription plan. The backend det
 }
 ```
 
+**Stripe Embedded Checkout Example:**
+
+```json
+{
+  "orderId": "01J90ABC1234DEF5678GHI90JK",
+  "provider": "STRIPE",
+  "status": "PENDING",
+  "amount": 999,
+  "currency": "USD",
+  "action": {
+    "type": "sdk",
+    "keyId": "pk_test_51...",
+    "gatewayOrderId": "cs_test_a1b2c3...",
+    "clientSecret": "cs_test_a1b2c3..._secret_xyz...",
+    "prefill": {
+      "name": "Jane",
+      "contact": "+14155551234"
+    }
+  }
+}
+```
+
 ---
 
 ### 2. Get Order Status (Polling)
@@ -196,7 +222,7 @@ Returns the current status of an order. The web app polls this endpoint after th
 Submits payment completion to trigger immediate verification and fulfillment:
 
 - **For Razorpay**: Submits the signature payload returned by Razorpay checkout SDK (`razorpay_payment_id`, `razorpay_order_id`, `razorpay_signature`). `PaymentsService.verifyPayment` rejects non-`PENDING` orders (`400 Bad Request`) and asserts `dto.razorpay_order_id === order.gatewayOrderId` (`401 Unauthorized` on mismatch) before verifying the HMAC-SHA256 signature against `order.gatewayOrderId`.
-- **For Cashfree**: Submits an empty JSON body `{}` (the backend queries Cashfree's server status directly and resolves the captured transaction ID).
+- **For Cashfree and Stripe**: Submits an empty JSON body `{}` (the backend queries Cashfree/Stripe server status directly via `fetchOrderStatus` and resolves the captured transaction ID via `fetchCapturedPaymentId`).
 
 - **Endpoint**: `POST /api/v1/payments/orders/:orderId/verify`
 - **Authentication**: Bearer JWT
@@ -213,7 +239,7 @@ Submits payment completion to trigger immediate verification and fulfillment:
 }
 ```
 
-**For Cashfree:**
+**For Cashfree / Stripe:**
 
 ```json
 {}
@@ -472,7 +498,7 @@ The frontend branches solely on `action.type`, keeping checkout UI decoupled:
 
 | Action Type     | Typical Gateways         | Frontend Handling                                         | Action Payload Fields                                    |
 | :-------------- | :----------------------- | :-------------------------------------------------------- | :------------------------------------------------------- |
-| **`sdk`**       | Razorpay, Cashfree       | Opens client SDK modal with publishable key or session ID | `keyId`, `gatewayOrderId`, `prefill`, `paymentSessionId` |
+| **`sdk`**       | Razorpay, Cashfree, Stripe | Opens client SDK / Embedded Checkout using key or session secret | `keyId`, `gatewayOrderId`, `prefill`, `paymentSessionId`, `clientSecret` |
 | **`redirect`**  | Decentro, UPI Intent     | Redirects browser window to hosted checkout               | `url`                                                    |
 | **`form_post`** | NetBanking / Legacy Bank | Injects and submits a hidden HTML form                    | `url`, `fields: Record<string, string>`                  |
 
@@ -552,6 +578,9 @@ All runtime secrets and parameters are retrieved via NestJS `ConfigService` and 
 | `RAZORPAY_WEBHOOK_SECRET` | Sandbox / Prod | Shared secret for validating inbound webhook HMAC.                  | **Required**             |
 | `CASHFREE_APP_ID`         | Sandbox / Prod | Cashfree App ID / Client ID for PG orders API.                      | **Required**             |
 | `CASHFREE_SECRET_KEY`     | Sandbox / Prod | Cashfree Secret Key for PG API and webhook HMAC verification.       | **Required**             |
+| `STRIPE_PUBLISHABLE_KEY`  | Sandbox / Prod | Stripe Publishable Key (`pk_...`) for Embedded Checkout SDK.        | **Required**             |
+| `STRIPE_SECRET_KEY`       | Sandbox / Prod | Stripe Restricted/Secret Key (`rk_...` / `sk_...`) for Checkout API.| **Required**             |
+| `STRIPE_WEBHOOK_SECRET`   | Sandbox / Prod | Stripe destination signing secret (`whsec_...`) for webhooks.       | **Required**             |
 | `DEFAULT_COUNTRY_CODE`    | All            | Fallback ISO-3166-1 alpha-2 code when geolocation or routing fails. | Optional (default: `US`) |
 | `CREDIT_EXPIRY_DAYS`      | All            | Default validity duration for granted credits if plan specifies 0.  | Optional (default: `90`) |
 
@@ -566,5 +595,6 @@ The module ships with comprehensive unit tests for all components:
 - **`payments.reconciliation.spec.ts`**: Tests stale order polling (>15 min), auto-expiration of orders (>60 min), gateway status synchronization, and concurrent race-condition absorption.
 - **`razorpay.gateway.spec.ts`**: Tests Razorpay SDK parameter construction, order translation, HMAC-SHA256 signature verification, and gateway status normalization.
 - **`cashfree.gateway.spec.ts`**: Tests Cashfree SDK initialization, `order_meta.return_url` derivation from `APP_URL`, decimal currency translation (`params.amount / 100`), payment session ID generation, order status mapping (`PAID` -> `CAPTURED`), and captured payment ID resolution.
+- **`stripe.gateway.spec.ts`**: Tests Stripe Embedded Checkout (`ui_mode: 'embedded_page'`) session creation with `idempotencyKey`, `billing_address_collection: 'required'`, zero-decimal currency scaling (`JPY`), order status mapping, `payment_intent` resolution, and `constructWebhookEvent` signature verification.
 - **Cashfree Return Redirect (`order_meta.return_url`)**: `CashfreeGateway.createOrder()` attaches `order_meta.return_url = ${APP_URL}/pay/return?order_id={order_id}` (derived from `APP_URL`, defaulting to `https://breathaway.app/app` with trailing slashes stripped) so hosted/redirect checkouts land on the web return handler.
 - **Reconciliation Gateway Polling & 60-Minute Expiry**: `PaymentsReconciliationService` always polls the gateway (`fetchOrderStatus`) before expiring stale `PENDING` orders (even if a cron tick was delayed), preventing a paid order from being prematurely marked `EXPIRED`, with a 60-minute soft expiry and hard-expiry fallback if gateway polling fails.

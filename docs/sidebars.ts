@@ -102,6 +102,17 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
+      label: 'Payments',
+      collapsed: false,
+      items: [
+        'payments/setup-overview',
+        'payments/stripe-setup',
+        'payments/razorpay-setup',
+        'payments/cashfree-setup',
+      ],
+    },
+    {
+      type: 'category',
       label: 'API Reference',
       collapsed: true,
       items: [

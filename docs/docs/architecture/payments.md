@@ -13,7 +13,9 @@ This document details the system-wide architecture, security model, and executio
 The payments engine is architected around four core pillars:
 
 1. **The "Dumb Web App" Model**: The web frontend never decides which gateway to use, never calculates prices, and never sends payable monetary amounts to the backend. It only sends purchase intent (`planId`). The backend acts as the single source of truth for routing, currency selection, regional pricing, and checkout mechanics.
-2. **Provider-Agnostic Gateway Routing**: The checkout layer is decoupled from concrete payment providers (Razorpay, Cashfree, Decentro, RevenueCat) through the **Adapter Pattern** and database-backed dynamic routing (`PaymentGatewayRoute`). Gateways can be enabled, disabled, or reprioritized per country without deploying code.
+2. **Provider-Agnostic Gateway Routing**: The checkout layer is decoupled from concrete payment providers (Stripe, Razorpay, Cashfree, Decentro, RevenueCat) through the **Adapter Pattern** and database-backed dynamic routing (`PaymentGatewayRoute`). Gateways can be enabled, disabled, or reprioritized per country without deploying code.
+
+> **Provider Setup Runbooks:** For step-by-step instructions on configuring API keys, permissions, webhooks, and GCP secrets across `dev` and `prod`, see [Payment Gateways Setup Overview](../payments/setup-overview.md).
 3. **Defense-in-Depth & Zero-Trust Security**: Browser callbacks are treated strictly as UI hints, never as proof of payment. Fulfillment occurs only after server-side cryptographic signature validation (HMAC-SHA256 with constant-time equality checks) or verified webhook ingestion with raw-body validation.
 4. **Resilient At-Least-Once Idempotency**: Distributed payment systems inherently deliver duplicate events across webhooks, client callbacks, and background sweepers. The database guarantees atomicity through conditional state transitions and unique financial ledger constraints.
 
@@ -34,8 +36,8 @@ flowchart TD
         PC["PaymentsController"]
         PS["PaymentsService"]
         DRE["Dynamic Routing Engine<br/>(PaymentGatewayRoute)"]
-        GA["Gateway Adapter Layer<br/>(RazorpayGateway / CashfreeGateway)"]
-        WH["WebhooksController<br/>(Razorpay / Cashfree Handlers)"]
+        GA["Gateway Adapter Layer<br/>(Razorpay / Cashfree / Stripe)"]
+        WH["WebhooksController<br/>(Razorpay / Cashfree / Stripe Handlers)"]
         REC["PaymentsReconciliationService<br/>(@Cron Safety Net)"]
         EE["EventEmitter2<br/>(Decoupled Domain Events)"]
     end
@@ -52,6 +54,8 @@ flowchart TD
         RZP_HOOK["Razorpay Webhook Delivery"]
         CF_API["Cashfree Orders API"]
         CF_HOOK["Cashfree Webhook Delivery"]
+        ST_API["Stripe Checkout Sessions API"]
+        ST_HOOK["Stripe Webhook Delivery"]
         POLL_API["Gateway Status Polling APIs"]
     end
 
@@ -68,12 +72,14 @@ flowchart TD
     PS -->|"Initialize order"| GA
     GA -->|"Create gateway order"| RZP_API
     GA -->|"Create order & session"| CF_API
+    GA -->|"Create embedded session"| ST_API
     PS -->|"Insert PENDING order"| PO
     PS -->|"Return action (SDK config / session)"| UI
 
     UI -->|"2. Open modal"| SDK
     SDK -->|"User completes payment"| RZP_API
     SDK -->|"User completes payment"| CF_API
+    SDK -->|"User completes payment"| ST_API
 
     %% Dual path fulfillment
     SDK -->|"3a. Callback with signature"| UI
@@ -82,7 +88,8 @@ flowchart TD
 
     RZP_HOOK -->|"3b. payment.captured webhook"| WH
     CF_HOOK -->|"3b. PAYMENT_SUCCESS_WEBHOOK"| WH
-    WH -->|"Verify HMAC & fulfil"| PS
+    ST_HOOK -->|"3b. checkout.session.completed"| WH
+    WH -->|"Verify signature & fulfil"| PS
 
     REC -->|"3c. Sweep stale orders (>15m)"| POLL_API
     REC -->|"Auto-settle"| PS
