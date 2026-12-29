@@ -346,12 +346,17 @@ deploy_cloud_run_service() {
         --concurrency="${concurrency}"
         --timeout="${request_timeout}"
         --startup-probe="httpGet.path=/ready,httpGet.port=8080,initialDelaySeconds=2,timeoutSeconds=2,periodSeconds=3,failureThreshold=10"
-        --liveness-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=15,timeoutSeconds=5,periodSeconds=30,failureThreshold=3"
         --cpu-boost
         --service-account="${service_account}"
         --ingress="${ingress}"
         --quiet
     )
+
+    if [[ "${ENABLE_LIVENESS_PROBE:-false}" == "true" ]]; then
+        gcloud_run_args+=(--liveness-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=15,timeoutSeconds=5,periodSeconds=30,failureThreshold=3")
+    else
+        gcloud_run_args+=(--liveness-probe="")
+    fi
 
     if [[ "${allow_unauthenticated}" == "true" ]]; then
         gcloud_run_args+=(--allow-unauthenticated)

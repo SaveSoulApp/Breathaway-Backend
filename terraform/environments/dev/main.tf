@@ -14,5 +14,6 @@ module "backend" {
   region                          = var.region
   service_name                    = var.service_name
   maintenance_service_name        = var.maintenance_service_name
+  enable_health_uptime_check      = var.enable_health_uptime_check
   legal_archive_retention_seconds = 0
 }

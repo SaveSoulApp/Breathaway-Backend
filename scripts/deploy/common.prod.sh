@@ -28,6 +28,9 @@ export SWAGGER_ENABLED='false'
 # Distributed Redis Rate Limiting
 export IS_THROTTLING_ENABLED_VIA_REDIS='true'
 
+# Cloud Run periodic /health liveness probe (set to 'true' to re-enable)
+export ENABLE_LIVENESS_PROBE='false'
+
 # Cloud Run Scaling Limits (Public Backend Service)
 export BACKEND_MAX_INSTANCES='20'
 export MAX_INSTANCES="${BACKEND_MAX_INSTANCES}"

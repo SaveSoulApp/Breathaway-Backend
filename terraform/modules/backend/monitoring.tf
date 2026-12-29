@@ -40,7 +40,7 @@ resource "google_monitoring_notification_channel" "email_alerts" {
 
 # 3. HTTPS Uptime Check probing GET /health
 resource "google_monitoring_uptime_check_config" "backend_health" {
-  count = var.enable_monitoring ? 1 : 0
+  count = var.enable_monitoring && var.enable_health_uptime_check ? 1 : 0
 
   project      = var.project_id
   display_name = "${var.service_name} Liveness (/health)"
@@ -67,7 +67,7 @@ resource "google_monitoring_uptime_check_config" "backend_health" {
 
 # 4. Alert Policy: Uptime Check Failure
 resource "google_monitoring_alert_policy" "uptime_health_failure" {
-  count = var.enable_monitoring ? 1 : 0
+  count = var.enable_monitoring && var.enable_health_uptime_check ? 1 : 0
 
   project      = var.project_id
   display_name = "[${var.service_name}] Liveness Uptime Check Failed"
