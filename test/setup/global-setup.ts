@@ -29,7 +29,13 @@ export default async function globalSetup(): Promise<void> {
   if (fs.existsSync(envTestPath)) {
     loadEnvFile(envTestPath);
   } else {
+    const hadDatabaseUrl = Boolean(process.env.DATABASE_URL);
     loadEnvFile(path.resolve(process.cwd(), '.env'));
+    if (!hadDatabaseUrl && process.env.DATABASE_URL) {
+      console.warn(
+        '⚠️ [globalSetup] .env.test not found; fell back to .env for E2E tests. Ensure this is not a shared development or production database.',
+      );
+    }
   }
 
   // Normalize API_KEYS and CLIENT_IDS into platform-keyed JSON format if configured as JSON arrays

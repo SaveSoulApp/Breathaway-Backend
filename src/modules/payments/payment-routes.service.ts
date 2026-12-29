@@ -61,49 +61,40 @@ export class PaymentRoutesService extends BaseService {
 
     this.validateAmountRange(dto.minAmount, dto.maxAmount);
 
-    const existing = await this.prisma.paymentGatewayRoute.findUnique({
-      where: {
-        countryCode_gateway: { countryCode, gateway },
-      },
-    });
-
-    if (existing) {
-      throw new RouteAlreadyExistsException(countryCode, gateway);
-    }
-
-    const existingCount = await this.prisma.paymentGatewayRoute.count({
-      where: { countryCode },
-    });
-
-    // Rule: Cannot create the first/only gateway for a country as disabled
-    if (existingCount === 0 && dto.enabled === false) {
-      throw new CannotDisableOnlyGatewayException(countryCode);
-    }
-
-    const targetPriority = dto.priority ?? existingCount + 1;
-
-    if (targetPriority < 1 || targetPriority > existingCount + 1) {
-      throw new InvalidPriorityStepException(
-        targetPriority,
-        1,
-        existingCount + 1,
-        countryCode,
-      );
-    }
-
     const created = await this.prisma.$transaction(async (tx) => {
-      // If inserting into an existing step position, shift routes >= targetPriority down by 1
-      if (targetPriority <= existingCount) {
-        await tx.paymentGatewayRoute.updateMany({
-          where: {
-            countryCode,
-            priority: { gte: targetPriority },
-          },
-          data: {
-            priority: { increment: 1 },
-          },
-        });
+      await this.acquireCountryLock(tx, countryCode);
+
+      const existingRoutes = await tx.paymentGatewayRoute.findMany({
+        where: { countryCode },
+        orderBy: [{ priority: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, gateway: true, priority: true },
+      });
+
+      if (existingRoutes.some((r) => r.gateway === gateway)) {
+        throw new RouteAlreadyExistsException(countryCode, gateway);
       }
+
+      const existingCount = existingRoutes.length;
+
+      // Rule: Cannot create the first/only gateway for a country as disabled
+      if (existingCount === 0 && dto.enabled === false) {
+        throw new CannotDisableOnlyGatewayException(countryCode);
+      }
+
+      const targetPriority = dto.priority ?? existingCount + 1;
+
+      if (targetPriority < 1 || targetPriority > existingCount + 1) {
+        throw new InvalidPriorityStepException(
+          targetPriority,
+          1,
+          existingCount + 1,
+          countryCode,
+        );
+      }
+
+      // Re-sequence existing routes contiguously around the insertion slot so any
+      // pre-existing priority gaps (e.g. an orphaned route at step 2) heal atomically.
+      await this.resequenceRoutes(tx, existingRoutes, targetPriority);
 
       const newRoute = await tx.paymentGatewayRoute.create({
         data: {
@@ -191,124 +182,95 @@ export class PaymentRoutesService extends BaseService {
     id: string,
     dto: UpdatePaymentRouteRequestDto,
   ): Promise<PaymentRouteResponseDto> {
-    const route = await this.prisma.paymentGatewayRoute.findUnique({
-      where: { id },
-    });
+    const { updated, oldPriority } = await this.prisma.$transaction(
+      async (tx) => {
+        const initialRoute = await tx.paymentGatewayRoute.findUnique({
+          where: { id },
+          select: { id: true, countryCode: true },
+        });
 
-    if (!route) {
-      throw new RouteNotFoundException(id);
-    }
+        if (!initialRoute) {
+          throw new RouteNotFoundException(id);
+        }
 
-    const effectiveMin =
-      dto.minAmount !== undefined ? dto.minAmount : route.minAmount;
-    const effectiveMax =
-      dto.maxAmount !== undefined ? dto.maxAmount : route.maxAmount;
-    this.validateAmountRange(effectiveMin, effectiveMax);
+        const { countryCode } = initialRoute;
+        await this.acquireCountryLock(tx, countryCode);
 
-    const countryCode = route.countryCode;
+        const countryRoutes = await tx.paymentGatewayRoute.findMany({
+          where: { countryCode },
+          orderBy: [{ priority: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        });
 
-    // Rule: Cannot disable the only gateway for the country
-    if (dto.enabled === false && route.enabled === true) {
-      const enabledCount = await this.prisma.paymentGatewayRoute.count({
-        where: { countryCode, enabled: true },
-      });
-      if (enabledCount <= 1) {
-        throw new CannotDisableOnlyGatewayException(countryCode);
-      }
-    }
+        const route = countryRoutes.find((r) => r.id === id);
+        if (!route) {
+          throw new RouteNotFoundException(id);
+        }
 
-    // Handle priority step shift if priority is changing
-    if (dto.priority !== undefined && dto.priority !== route.priority) {
-      const existingCount = await this.prisma.paymentGatewayRoute.count({
-        where: { countryCode },
-      });
+        const effectiveMin =
+          dto.minAmount !== undefined ? dto.minAmount : route.minAmount;
+        const effectiveMax =
+          dto.maxAmount !== undefined ? dto.maxAmount : route.maxAmount;
+        this.validateAmountRange(effectiveMin, effectiveMax);
 
-      const targetPriority = dto.priority;
-      if (targetPriority < 1 || targetPriority > existingCount) {
-        throw new InvalidPriorityStepException(
-          targetPriority,
-          1,
-          existingCount,
-          countryCode,
-        );
-      }
+        // Rule: Cannot disable the only enabled gateway for the country
+        if (dto.enabled === false && route.enabled === true) {
+          const enabledCount = countryRoutes.filter((r) => r.enabled).length;
+          if (enabledCount <= 1) {
+            throw new CannotDisableOnlyGatewayException(countryCode);
+          }
+        }
 
-      const updated = await this.prisma.$transaction(async (tx) => {
-        if (targetPriority < route.priority) {
-          // Moving up in preference (e.g. from Step 3 to Step 1)
-          // Increment priorities in [targetPriority, route.priority - 1]
-          await tx.paymentGatewayRoute.updateMany({
-            where: {
+        const mutableFields: Prisma.PaymentGatewayRouteUpdateInput = {
+          ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
+          ...(dto.minAmount !== undefined ? { minAmount: dto.minAmount } : {}),
+          ...(dto.maxAmount !== undefined ? { maxAmount: dto.maxAmount } : {}),
+        };
+
+        if (dto.priority !== undefined) {
+          const existingCount = countryRoutes.length;
+          const targetPriority = dto.priority;
+
+          if (targetPriority < 1 || targetPriority > existingCount) {
+            throw new InvalidPriorityStepException(
+              targetPriority,
+              1,
+              existingCount,
               countryCode,
-              priority: { gte: targetPriority, lt: route.priority },
-              id: { not: route.id },
-            },
+            );
+          }
+
+          const otherRoutes = countryRoutes.filter((r) => r.id !== route.id);
+          await this.resequenceRoutes(tx, otherRoutes, targetPriority);
+
+          const res = await tx.paymentGatewayRoute.update({
+            where: { id: route.id },
             data: {
-              priority: { increment: 1 },
+              priority: targetPriority,
+              ...mutableFields,
             },
           });
-        } else {
-          // Moving down in preference (e.g. from Step 1 to Step 3)
-          // Decrement priorities in [route.priority + 1, targetPriority]
-          await tx.paymentGatewayRoute.updateMany({
-            where: {
-              countryCode,
-              priority: { gt: route.priority, lte: targetPriority },
-              id: { not: route.id },
-            },
-            data: {
-              priority: { decrement: 1 },
-            },
-          });
+
+          await this.verifyUniquePriorities(tx, countryCode);
+
+          return { updated: res, oldPriority: route.priority };
         }
 
         const res = await tx.paymentGatewayRoute.update({
           where: { id: route.id },
-          data: {
-            priority: targetPriority,
-            ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
-            ...(dto.minAmount !== undefined
-              ? { minAmount: dto.minAmount }
-              : {}),
-            ...(dto.maxAmount !== undefined
-              ? { maxAmount: dto.maxAmount }
-              : {}),
-          },
+          data: mutableFields,
         });
 
-        // Strict priority verification: ensure no duplicate priorities exist
-        await this.verifyUniquePriorities(tx, countryCode);
-
-        return res;
-      });
-
-      this.logger.event(LOG_EVENT.PAYMENT_ROUTE_UPDATED, {
-        routeId: updated.id,
-        countryCode,
-        gateway: updated.gateway,
-        oldPriority: route.priority,
-        newPriority: updated.priority,
-        enabled: updated.enabled,
-      });
-
-      return updated;
-    }
-
-    // Priority is unchanged — execute simple update
-    const updated = await this.prisma.paymentGatewayRoute.update({
-      where: { id },
-      data: {
-        ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
-        ...(dto.minAmount !== undefined ? { minAmount: dto.minAmount } : {}),
-        ...(dto.maxAmount !== undefined ? { maxAmount: dto.maxAmount } : {}),
+        return { updated: res, oldPriority: route.priority };
       },
-    });
+    );
 
     this.logger.event(LOG_EVENT.PAYMENT_ROUTE_UPDATED, {
       routeId: updated.id,
-      countryCode,
+      countryCode: updated.countryCode,
       gateway: updated.gateway,
-      priority: updated.priority,
+      ...(dto.priority !== undefined
+        ? { oldPriority, newPriority: updated.priority }
+        : { priority: updated.priority }),
       enabled: updated.enabled,
     });
 
@@ -323,33 +285,46 @@ export class PaymentRoutesService extends BaseService {
    * @throws {RouteNotFoundException} If the route does not exist.
    */
   async toggleRoute(id: string): Promise<PaymentRouteResponseDto> {
-    const route = await this.prisma.paymentGatewayRoute.findUnique({
-      where: { id },
-    });
-
-    if (!route) {
-      throw new RouteNotFoundException(id);
-    }
-
-    // Rule: Cannot disable the only gateway for the country
-    if (route.enabled === true) {
-      const enabledCount = await this.prisma.paymentGatewayRoute.count({
-        where: { countryCode: route.countryCode, enabled: true },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const initialRoute = await tx.paymentGatewayRoute.findUnique({
+        where: { id },
+        select: { id: true, countryCode: true },
       });
-      if (enabledCount <= 1) {
-        throw new CannotDisableOnlyGatewayException(route.countryCode);
-      }
-    }
 
-    const updated = await this.prisma.paymentGatewayRoute.update({
-      where: { id },
-      data: { enabled: !route.enabled },
+      if (!initialRoute) {
+        throw new RouteNotFoundException(id);
+      }
+
+      await this.acquireCountryLock(tx, initialRoute.countryCode);
+
+      const route = await tx.paymentGatewayRoute.findUnique({
+        where: { id },
+      });
+
+      if (!route) {
+        throw new RouteNotFoundException(id);
+      }
+
+      // Rule: Cannot disable the only gateway for the country
+      if (route.enabled === true) {
+        const enabledCount = await tx.paymentGatewayRoute.count({
+          where: { countryCode: route.countryCode, enabled: true },
+        });
+        if (enabledCount <= 1) {
+          throw new CannotDisableOnlyGatewayException(route.countryCode);
+        }
+      }
+
+      return tx.paymentGatewayRoute.update({
+        where: { id },
+        data: { enabled: !route.enabled },
+      });
     });
 
     this.logger.event(LOG_EVENT.PAYMENT_ROUTE_TOGGLED, {
       routeId: id,
-      countryCode: route.countryCode,
-      gateway: route.gateway,
+      countryCode: updated.countryCode,
+      gateway: updated.gateway,
       enabled: updated.enabled,
     });
 
@@ -368,45 +343,52 @@ export class PaymentRoutesService extends BaseService {
     dto: ReorderPaymentRoutesRequestDto,
   ): Promise<PaymentRouteResponseDto[]> {
     const countryCode = dto.countryCode.toUpperCase().trim();
-    const existingRoutes = await this.prisma.paymentGatewayRoute.findMany({
-      where: { countryCode },
-      select: { id: true },
-    });
 
-    const existingIds = new Set(existingRoutes.map((r) => r.id));
+    const reordered = await this.prisma.$transaction(async (tx) => {
+      await this.acquireCountryLock(tx, countryCode);
 
-    if (
-      dto.routeIds.length !== existingRoutes.length ||
-      new Set(dto.routeIds).size !== existingRoutes.length ||
-      !dto.routeIds.every((id) => existingIds.has(id))
-    ) {
-      throw new InvalidReorderPayloadException(
-        `The routeIds array must contain all ${existingRoutes.length} route IDs for country '${countryCode}' without omissions or duplicates.`,
-      );
-    }
+      const existingRoutes = await tx.paymentGatewayRoute.findMany({
+        where: { countryCode },
+        select: { id: true },
+      });
 
-    await this.prisma.$transaction(
-      dto.routeIds.map((id, index) =>
-        this.prisma.paymentGatewayRoute.update({
-          where: { id },
+      const existingIds = new Set(existingRoutes.map((r) => r.id));
+
+      if (
+        dto.routeIds.length !== existingRoutes.length ||
+        new Set(dto.routeIds).size !== existingRoutes.length ||
+        !dto.routeIds.every((id) => existingIds.has(id))
+      ) {
+        throw new InvalidReorderPayloadException(
+          `The routeIds array must contain all ${existingRoutes.length} route IDs for country '${countryCode}' without omissions or duplicates.`,
+        );
+      }
+
+      for (let index = 0; index < dto.routeIds.length; index++) {
+        await tx.paymentGatewayRoute.update({
+          where: { id: dto.routeIds[index] },
           data: { priority: index + 1 },
-        }),
-      ),
-    );
+        });
+      }
+
+      await this.verifyUniquePriorities(tx, countryCode);
+
+      return tx.paymentGatewayRoute.findMany({
+        where: { countryCode },
+        orderBy: { priority: 'asc' },
+      });
+    });
 
     this.logger.event(LOG_EVENT.PAYMENT_ROUTE_REORDERED, {
       countryCode,
       routeOrder: dto.routeIds,
     });
 
-    return this.prisma.paymentGatewayRoute.findMany({
-      where: { countryCode },
-      orderBy: { priority: 'asc' },
-    });
+    return reordered;
   }
 
   /**
-   * Deletes a payment gateway route and atomically decrements priority steps
+   * Deletes a payment gateway route and atomically compacts priority steps
    * for remaining routes in that country to maintain a contiguous sequence.
    *
    * @param id - Route ULID.
@@ -414,46 +396,91 @@ export class PaymentRoutesService extends BaseService {
    * @throws {CannotDeleteOnlyGatewayException} If attempting to delete the only gateway for the country.
    */
   async deleteRoute(id: string): Promise<void> {
-    const route = await this.prisma.paymentGatewayRoute.findUnique({
-      where: { id },
-    });
-
-    if (!route) {
-      throw new RouteNotFoundException(id);
-    }
-
-    // Rule: Cannot delete the only gateway for the country
-    const totalCount = await this.prisma.paymentGatewayRoute.count({
-      where: { countryCode: route.countryCode },
-    });
-
-    if (totalCount <= 1) {
-      throw new CannotDeleteOnlyGatewayException(route.countryCode);
-    }
-
-    await this.prisma.$transaction(async (tx) => {
-      await tx.paymentGatewayRoute.delete({ where: { id } });
-
-      await tx.paymentGatewayRoute.updateMany({
-        where: {
-          countryCode: route.countryCode,
-          priority: { gt: route.priority },
-        },
-        data: {
-          priority: { decrement: 1 },
-        },
+    const deletedRoute = await this.prisma.$transaction(async (tx) => {
+      const initialRoute = await tx.paymentGatewayRoute.findUnique({
+        where: { id },
+        select: { id: true, countryCode: true },
       });
 
+      if (!initialRoute) {
+        throw new RouteNotFoundException(id);
+      }
+
+      await this.acquireCountryLock(tx, initialRoute.countryCode);
+
+      const countryRoutes = await tx.paymentGatewayRoute.findMany({
+        where: { countryCode: initialRoute.countryCode },
+        orderBy: [{ priority: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, gateway: true, priority: true },
+      });
+
+      const route = countryRoutes.find((r) => r.id === id);
+      if (!route) {
+        throw new RouteNotFoundException(id);
+      }
+
+      // Rule: Cannot delete the only gateway for the country
+      if (countryRoutes.length <= 1) {
+        throw new CannotDeleteOnlyGatewayException(initialRoute.countryCode);
+      }
+
+      await tx.paymentGatewayRoute.delete({ where: { id } });
+
+      const remainingRoutes = countryRoutes.filter((r) => r.id !== id);
+      await this.resequenceRoutes(tx, remainingRoutes);
+
       // Strict priority verification: ensure no duplicate priorities exist
-      await this.verifyUniquePriorities(tx, route.countryCode);
+      await this.verifyUniquePriorities(tx, initialRoute.countryCode);
+
+      return {
+        countryCode: initialRoute.countryCode,
+        gateway: route.gateway,
+        priority: route.priority,
+      };
     });
 
     this.logger.event(LOG_EVENT.PAYMENT_ROUTE_DELETED, {
       routeId: id,
-      countryCode: route.countryCode,
-      gateway: route.gateway,
-      deletedPriority: route.priority,
+      countryCode: deletedRoute.countryCode,
+      gateway: deletedRoute.gateway,
+      deletedPriority: deletedRoute.priority,
     });
+  }
+
+  /**
+   * Acquires a transaction-scoped PostgreSQL advisory lock keyed by countryCode so
+   * concurrent route mutations for the same country serialize cleanly.
+   */
+  private async acquireCountryLock(
+    tx: Prisma.TransactionClient,
+    countryCode: string,
+  ): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`payment_gateway_route:${countryCode}`}))`;
+  }
+
+  /**
+   * Re-sequences an ordered list of routes to contiguous steps `1..N`, optionally
+   * reserving `reservedStep` for a newly inserted or repositioned route.
+   */
+  private async resequenceRoutes(
+    tx: Prisma.TransactionClient,
+    orderedRoutes: ReadonlyArray<{ id: string; priority: number }>,
+    reservedStep?: number,
+  ): Promise<void> {
+    for (let index = 0; index < orderedRoutes.length; index++) {
+      const route = orderedRoutes[index];
+      const desiredPriority =
+        reservedStep !== undefined && index + 1 >= reservedStep
+          ? index + 2
+          : index + 1;
+
+      if (route.priority !== desiredPriority) {
+        await tx.paymentGatewayRoute.update({
+          where: { id: route.id },
+          data: { priority: desiredPriority },
+        });
+      }
+    }
   }
 
   /**
