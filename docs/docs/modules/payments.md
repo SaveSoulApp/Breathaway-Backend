@@ -234,7 +234,7 @@ Submits payment completion to trigger immediate verification and fulfillment:
 
 The administrative surface (`/api/v1/admin/payments/routes`) allows human administrators and autonomous health-monitoring systems to manage gateway configurations, amount limits, kill-switches, and step-based priorities in real time.
 
-All administrative endpoints are protected by **Google Cloud OIDC Authentication** (`AdminOidcAuthGuard`, `@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`). Human route mutations (`POST`, `PATCH`, `PATCH /toggle`, `PUT /reorder`, `DELETE`) additionally enforce `@RequireAdminTotp('action')` (`x-admin-totp` header); read endpoints remain Tier 1 OIDC-only. *(When autonomous health balancers are introduced later, they should use dedicated service-account endpoints guarded by `GcpOidcAuthGuard`.)*
+All administrative endpoints are protected by **Google Cloud OIDC Authentication** (`AdminOidcAuthGuard`, `@SkipClientIdentity()`, `@ApiBearerAuth('gcp-oidc')`). Human route mutations (`POST`, `PATCH`, `PATCH /toggle`, `PUT /reorder`, `DELETE`) additionally enforce `@RequireAdminTotp('action')` (`x-admin-totp` header); read endpoints remain Tier 1 OIDC-only. _(When autonomous health balancers are introduced later, they should use dedicated service-account endpoints guarded by `GcpOidcAuthGuard`.)_
 
 ### 1. Priority Step Architecture (Strict Ordinal Ranking)
 
@@ -372,7 +372,7 @@ The Payment Gateway Route engine enforces 4 strict business rules across all adm
 4. **Strict Priority Separation & Uniqueness** (`DuplicatePriorityException` → `409 Conflict`):
    - No two gateways for the same country can share a priority step.
    - Priority steps are strictly contiguous `1, 2, ... N`.
-   - Atomic shifting runs within Prisma database transactions and verifies post-shift uniqueness to eliminate any race condition or duplicate assignment.
+   - All mutating operations (`create`, `update`, `toggle`, `reorder`, `delete`) acquire a per-country PostgreSQL transaction-scoped advisory lock (`pg_advisory_xact_lock`), re-sequence surrounding priorities contiguously inside `$transaction` (healing any pre-existing gaps), and verify post-shift uniqueness.
 
 ---
 
@@ -397,20 +397,16 @@ sequenceDiagram
     Svc ->> Prisma: Query User for existing countryCode
     alt User countryCode missing
         Svc ->> Geo: getCountryCodeByIp(clientIp)
-        Geo -->> Svc: Resolved countryCode (e.g., "IN")
+        Geo -->> Svc: Resolved countryCode (e.g., "IN", "SG", or fallback "US")
     end
 
     Svc ->> Prisma: loadActivePlan(planId) [where status: ACTIVE]
-    Svc ->> Prisma: loadPlanPrice(planId, countryCode)
-    Note over Svc,Prisma: Fallback: If country price missing, load defaultCountryCode price
-    Svc ->> Svc: Compute effectivePrice, originalAmount, discountAmount
-    Svc ->> Prisma: selectGateway(countryCode, amount) [PaymentGatewayRoute query]
-    Note over Svc,Prisma: Fallback: If country route missing, load defaultCountryCode route
-
+    Svc ->> Prisma: resolvePriceAndGateway(planId, countryCode)
+    Note over Svc,Prisma: Parallel queries for [countryCode, US] prices & enabled routes.<br/>Uses country price only if an amount-eligible enabled route also exists; else US (USD).
     Svc ->> Gateway: createOrder({ amount, currency, receipt, userName })
     Gateway -->> Svc: GatewayOrderResult { gatewayOrderId, action }
 
-    Svc ->> Prisma: paymentOrder.create(data: { userId, planId, amount, originalAmount, discountAmount, gateway, status: PENDING })
+    Svc ->> Prisma: paymentOrder.create(data: { userId, planId, amount, originalAmount, discountAmount, currency, countryCode, gateway, status: PENDING })
     Svc -->> Ctrl: CreateOrderResponseDto
     deactivate Svc
     Ctrl -->> Client: 201 Created { orderId, provider, status, action }
@@ -418,24 +414,19 @@ sequenceDiagram
 
 ### 🛡️ The Graceful Checkout Fallback Matrix
 
-To guarantee maximum checkout conversion and prevent international customer drop-off:
+To guarantee maximum checkout conversion and prevent currency/gateway mismatches across international regions:
 
 1. **Country Resolution Fallback**:
    - Priority 1: User's profile `countryCode` (from verified phone registration).
-   - Priority 2: Public client IP geolocation via `IpGeolocationService` (IPinfo Lite).
-   - Priority 3: System-level fallback to `DEFAULT_COUNTRY_CODE` (`'IN'`).
+   - Priority 2: Public client IP geolocation via `IpGeolocationService` (IPinfo Lite, Redis-cached for 30 days with 5-minute negative caching).
+   - Priority 3: System-level fallback to `DEFAULT_COUNTRY_CODE` (`'US'`).
 
-2. **Plan Price Regional Fallback (Single Round-Trip)**:
-   - If a customer visits from a region (e.g., `DE` or `CA`) that does not yet have an explicit `SubscriptionPlanPrice` row configured in the catalog, `PaymentsService.loadPlanPrice()` automatically falls back to the `defaultCountryCode` (`'IN'`) price row.
-   - To eliminate sequential DB round-trips, `loadPlanPrice()` queries both target country and default country in a single unified `findMany({ where: { planId, countryCode: { in: targetCodes } } })` query, prioritizing the user's specific regional price and falling back to default in-memory.
-   - The user is billed in the default currency rather than receiving a `404 SubscriptionPlanPriceNotFoundException`.
+2. **Paired Price & Gateway Selection (`resolvePriceAndGateway`)**:
+   - `resolvePriceAndGateway()` fetches both `SubscriptionPlanPrice` rows and enabled `PaymentGatewayRoute` rows for `[candidateCountryCode, defaultCountryCode]` in two parallel queries.
+   - Regional pricing (`candidateCountryCode`) is used **only** when **both** an explicit `SubscriptionPlanPrice` row exists for that country **and** an enabled `PaymentGatewayRoute` matches the computed payable amount (`minAmount <= amount <= maxAmount`).
+   - If either the regional price or an eligible regional route is missing (for example, a user in `SG` when `SG` has pricing configured but no active `SG` route, or vice versa), checkout cleanly falls back to `DEFAULT_COUNTRY_CODE` (`'US'`) for **both** pricing (`USD`) and gateway routing (`US` routes) — never charging a local currency against a `US` gateway or `USD` against a mismatched regional route.
 
-3. **Payment Gateway Route Regional Fallback (Single Round-Trip)**:
-   - If no active, enabled `PaymentGatewayRoute` matches the resolved country and order amount, `PaymentsService.selectGateway()` automatically falls back to the active gateway routes configured for `defaultCountryCode` (`'IN'`).
-   - To eliminate sequential round-trips, `selectGateway()` queries matching enabled routes for both target and default countries in a single unified `findMany({ where: { countryCode: { in: targetCodes }, enabled: true, ... }, orderBy: { priority: 'asc' } })` query, selecting the highest-priority country route or default fallback in O(1).
-   - This prevents `GatewayNotAvailableException` and allows global users to complete checkout via international-capable default gateways (such as Razorpay).
-
-4. **Financial Snapshot & Non-Repudiation**:
+3. **Financial Snapshot & Non-Repudiation**:
    - When creating `PaymentOrder`, the backend freezes three monetary figures in integer smallest currency units (paise/cents):
      - `amount`: Final net payable amount submitted to the payment gateway.
      - `originalAmount`: Regular retail anchor price.
@@ -443,7 +434,7 @@ To guarantee maximum checkout conversion and prevent international customer drop
    - This permanent record guarantees ledger reconciliation and accounting transparency even if marketing changes the plan price later.
    - `PaymentOrder` is optimized with composite index `@@index([status, createdAt])` alongside `@@unique([gateway, gatewayOrderId])`, ensuring `PaymentReconciliationService` sweeps stale `PENDING` orders with high efficiency without table scans.
 
-5. **Cryptographically Secure Receipt Identifiers (CSPRNG)**:
+4. **Cryptographically Secure Receipt Identifiers (CSPRNG)**:
    - Gateway order receipts are generated using Node's `crypto.randomBytes(8)` (`rcpt_<timestamp_ms>_<16_hex_chars>`).
    - With 64 bits of entropy ($2^{64} \approx 1.84 \times 10^{19}$ combinations per millisecond), this eliminates predictable pseudo-random sequences (`Math.random()`) and guarantees collision-free tracking.
    - Total length is 35 characters, strictly adhering to Razorpay's 40-character maximum and Cashfree's 50-character maximum receipt constraints.
@@ -554,15 +545,15 @@ To safeguard upstream payment gateway quotas (Razorpay and Cashfree API limits),
 
 All runtime secrets and parameters are retrieved via NestJS `ConfigService` and validated against `envValidationSchema` (`src/config/env.validation.ts`). When running in `NODE_ENV === 'production'`, all primary payment gateway credentials are strictly **required at startup**, failing fast during container boot if any secret is missing from Secret Manager:
 
-| Variable Name             | Environment    | Description                                                        | Production Requirement   |
-| :------------------------ | :------------- | :----------------------------------------------------------------- | :----------------------- |
-| `RAZORPAY_KEY_ID`         | Sandbox / Prod | Publishable key surfaced to client SDK.                            | **Required**             |
-| `RAZORPAY_KEY_SECRET`     | Sandbox / Prod | Secret key for order creation & signature verification.            | **Required**             |
-| `RAZORPAY_WEBHOOK_SECRET` | Sandbox / Prod | Shared secret for validating inbound webhook HMAC.                 | **Required**             |
-| `CASHFREE_APP_ID`         | Sandbox / Prod | Cashfree App ID / Client ID for PG orders API.                     | **Required**             |
-| `CASHFREE_SECRET_KEY`     | Sandbox / Prod | Cashfree Secret Key for PG API and webhook HMAC verification.      | **Required**             |
-| `DEFAULT_COUNTRY_CODE`    | All            | Fallback ISO-3166-1 alpha-2 code when geolocation fails.           | Optional (default: `IN`) |
-| `CREDIT_EXPIRY_DAYS`      | All            | Default validity duration for granted credits if plan specifies 0. | Optional (default: `90`) |
+| Variable Name             | Environment    | Description                                                         | Production Requirement   |
+| :------------------------ | :------------- | :------------------------------------------------------------------ | :----------------------- |
+| `RAZORPAY_KEY_ID`         | Sandbox / Prod | Publishable key surfaced to client SDK.                             | **Required**             |
+| `RAZORPAY_KEY_SECRET`     | Sandbox / Prod | Secret key for order creation & signature verification.             | **Required**             |
+| `RAZORPAY_WEBHOOK_SECRET` | Sandbox / Prod | Shared secret for validating inbound webhook HMAC.                  | **Required**             |
+| `CASHFREE_APP_ID`         | Sandbox / Prod | Cashfree App ID / Client ID for PG orders API.                      | **Required**             |
+| `CASHFREE_SECRET_KEY`     | Sandbox / Prod | Cashfree Secret Key for PG API and webhook HMAC verification.       | **Required**             |
+| `DEFAULT_COUNTRY_CODE`    | All            | Fallback ISO-3166-1 alpha-2 code when geolocation or routing fails. | Optional (default: `US`) |
+| `CREDIT_EXPIRY_DAYS`      | All            | Default validity duration for granted credits if plan specifies 0.  | Optional (default: `90`) |
 
 ---
 
