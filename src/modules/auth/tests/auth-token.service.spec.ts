@@ -76,7 +76,7 @@ describe('AuthTokenService', () => {
       get: jest.fn((key: string, defaultVal?: unknown) => {
         if (key === 'JWT_ISSUER') return 'breathaway-issuer';
         if (key === 'JWT_AUDIENCE') return 'breathaway-client';
-        if (key === 'JWT_EXPIRES_IN') return '15m';
+        if (key === 'JWT_EXPIRES_IN') return '60m';
         if (key === 'JWT_REFRESH_EXPIRES_IN') return '14d';
         return defaultVal;
       }),
@@ -144,7 +144,7 @@ describe('AuthTokenService', () => {
         userId: 'user-auth-123',
         tokenType: 'Bearer',
         accessToken: 'mock-jwt-token',
-        expiresIn: 900,
+        expiresIn: 3600,
         refreshToken: 'mock-jwt-token',
         refreshTokenExpiresAt: expect.any(String),
       });

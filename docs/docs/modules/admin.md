@@ -126,7 +126,7 @@ Registered as a `@Global()` NestJS module (`src/modules/admin/security/admin-sec
 | :------------------------- | :-------------------------------------------------------- | :-------------------------------------------------------------------------------- |
 | **Authentication Source**  | Firebase Auth (Phone OTP, Apple, Google)                  | Google Accounts (`@gmail.com` or `@mycompany.com`)                                |
 | **Token Issued By**        | BreathAway Backend (Custom JWT Access/Refresh)            | Google Accounts (`accounts.google.com` OIDC token)                                |
-| **Token Lifetime**         | 15 minutes (Access) / 14 days (Refresh Token)             | 1 hour (Google standard OIDC token)                                               |
+| **Token Lifetime**         | 60 minutes (Access) / 14 days (Refresh Token)             | 1 hour (Google standard OIDC token)                                               |
 | **Client Ingress Headers** | `x-api-key`, `x-client-id`, `x-user-agent`, `x-device-id` | `@SkipClientIdentity()` applied (No client headers required)                      |
 | **Authorization Source**   | PostgreSQL database (`User`, `UserRole`)                  | GCP Project IAM Policy (`roles/owner`, `roles/resourcemanager.organizationAdmin`) |
 | **Revocation**             | Deleting session from DB / token rotation                 | Removing user from GCP Project IAM in GCP Console                                 |

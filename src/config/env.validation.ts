@@ -110,8 +110,22 @@ export const envValidationSchema = Joi.object({
     Joi.string().min(32).required(),
     Joi.string().optional(),
   ),
-  JWT_EXPIRES_IN: Joi.string().default('15m'),
-  JWT_REFRESH_EXPIRES_IN: Joi.string().default('14d'),
+  JWT_EXPIRES_IN: Joi.string()
+    .trim()
+    .pattern(/^[1-9]\d*[smhdwy]?$/)
+    .default('60m')
+    .messages({
+      'string.pattern.base':
+        '"JWT_EXPIRES_IN" must be a positive duration string (e.g. "60m", "1h", "14d", or "3600")',
+    }),
+  JWT_REFRESH_EXPIRES_IN: Joi.string()
+    .trim()
+    .pattern(/^[1-9]\d*[smhdwy]?$/)
+    .default('14d')
+    .messages({
+      'string.pattern.base':
+        '"JWT_REFRESH_EXPIRES_IN" must be a positive duration string (e.g. "14d", "24h", or "3600")',
+    }),
   JWT_AUDIENCE: Joi.string().default('breathaway-mobile-app'),
   JWT_ISSUER: Joi.string().default('https://breathaway.app'),
   JWT_CACHE_ENABLED: Joi.boolean().default(true),

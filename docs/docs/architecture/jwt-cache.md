@@ -335,7 +335,7 @@ To quantify the operational benefits, benchmarks were executed comparing 30 cons
 | **PostgreSQL Queries (30 req)**  |            30 queries            |             1 query              | **96.7% Database Query Drop**       |
 | **Pool Connections Checked Out** |           30 checkouts           |            1 checkout            | **Prevents Connection Contention**  |
 | **Multi-Device Support**         |               Yes                |               Yes                | **Non-destructive Set storage**     |
-| **Granular Device Revocation**   |             Partial              |            Full O(1)             | **SREM + 15m Blacklist Protection** |
+| **Granular Device Revocation**   |             Partial              |            Full O(1)             | **SREM + 60m Blacklist Protection** |
 
 ### Latency Comparison Breakdown
 
@@ -366,9 +366,9 @@ The initial cold request pays the standard 11.5 ms PostgreSQL lookup cost to ver
 
 1. **TTL Alignment & Active Session Window**:
    - `JWT_CACHE_TTL_SECONDS` (default: `300`s / 5 minutes) represents the sliding active-session window during which positive status is served directly from Redis without checking PostgreSQL.
-   - Even though access tokens have a 15-minute validity (`JWT_EXPIRES_IN = 15m`), the 5-minute cache TTL deliberately bounds the detection window for out-of-band administrative actions (such as direct database deactivations or status modifications) to at most 5 minutes.
-   - Active users make at most 3 database verification checks across their token's entire 15-minute lifetime (saving >96% of repetitive queries).
-   - If zero intermediate database lookups are desired, operators can align `JWT_CACHE_TTL_SECONDS=900` to match `JWT_EXPIRES_IN`.
+   - Even though access tokens have a 60-minute validity (`JWT_EXPIRES_IN = 60m`), the 5-minute cache TTL deliberately bounds the detection window for out-of-band administrative actions (such as direct database deactivations or status modifications) to at most 5 minutes.
+   - Active users make at most 12 database verification checks across their token's entire 60-minute lifetime (saving >96% of repetitive queries).
+   - If zero intermediate database lookups are desired, operators can align `JWT_CACHE_TTL_SECONDS=3600` to match `JWT_EXPIRES_IN`.
 
 2. **Redis Memory Eviction Policy (`maxmemory-policy`)**:
    - Because active tokens are stored as Sets with TTLs, ensure your Redis instance (Cloud Memorystore or Upstash) is configured with an LRU eviction policy:

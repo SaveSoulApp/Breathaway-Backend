@@ -6,7 +6,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Prisma, User, UserSession } from '@prisma/client';
 import { nanoid } from 'nanoid';
 
-import { DateUtil } from '@common/utils/date.utils';
+import { DateUtil, parseDurationToSeconds } from '@common/utils/date.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -88,18 +88,15 @@ export class AuthTokenService extends BaseService {
 
     const accessExpiresIn = this.configService.get<string>(
       'JWT_EXPIRES_IN',
-      '15m',
+      '60m',
     );
     const refreshExpiresIn = this.configService.get<string>(
       'JWT_REFRESH_EXPIRES_IN',
       '14d',
     );
 
-    this.accessExpiresInSeconds = this.parseDurationToSeconds(
-      accessExpiresIn,
-      900,
-    );
-    this.refreshExpiresInSeconds = this.parseDurationToSeconds(
+    this.accessExpiresInSeconds = parseDurationToSeconds(accessExpiresIn, 3600);
+    this.refreshExpiresInSeconds = parseDurationToSeconds(
       refreshExpiresIn,
       14 * 86400,
     );
@@ -737,42 +734,6 @@ export class AuthTokenService extends BaseService {
           }
         }
       }
-    }
-  }
-
-  /**
-   * Parses time duration strings (e.g. '15m', '14d', '30d') into equivalent seconds.
-   *
-   * @param duration - Time string with optional unit suffix (s, m, h, d, w, y).
-   * @param defaultSeconds - Fallback duration in seconds.
-   * @returns Converted duration in seconds.
-   */
-  private parseDurationToSeconds(
-    duration: string,
-    defaultSeconds: number,
-  ): number {
-    if (!duration) return defaultSeconds;
-    const match = /^(\d+)([smhdwy]?)$/.exec(duration.trim());
-    if (!match) return defaultSeconds;
-
-    const value = parseInt(match[1], 10);
-    const unit = match[2];
-
-    switch (unit) {
-      case 's':
-        return value;
-      case 'm':
-        return value * 60;
-      case 'h':
-        return value * 3600;
-      case 'd':
-        return value * 86400;
-      case 'w':
-        return value * 604800;
-      case 'y':
-        return value * 31536000;
-      default:
-        return value;
     }
   }
 }

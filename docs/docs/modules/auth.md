@@ -46,7 +46,7 @@ When users interact with social profiles (e.g., liking someone's Instagram handl
 
 BreathAway implements a dual-token architecture designed to balance low API latency with strict device security:
 
-- **Access Token**: Short-lived (15 minutes by default via `JWT_EXPIRES_IN`), signed JWT used in the `Authorization: Bearer <token>` header to authenticate API requests. Because it is short-lived, compromised access tokens have an inherently limited window of misuse.
+- **Access Token**: Short-lived (60 minutes by default via `JWT_EXPIRES_IN`), signed JWT used in the `Authorization: Bearer <token>` header to authenticate API requests. Because it is short-lived, compromised access tokens have an inherently limited window of misuse.
 - **Refresh Token**: Long-lived (14 days by default via `JWT_REFRESH_EXPIRES_IN`), signed JWT with a dedicated audience (`${JWT_AUDIENCE}:refresh`) used exclusively at `/api/v1/auth/refresh` to obtain a fresh token pair.
 
 #### The `UserSession` Entity
@@ -200,7 +200,7 @@ When a user signs out of a specific device, their access token `jti` is removed 
 
 - **Key Pattern**: `auth:revoked:<jti>`
 - **Value**: `'1'`
-- **TTL**: 15 minutes (`REVOKED_TOKEN_TTL_SECONDS = 900`, matching access token lifespan).
+- **TTL**: 60 minutes (`REVOKED_TOKEN_TTL_SECONDS = 3600`, or derived from `JWT_EXPIRES_IN` to match access token lifespan).
 
 If a client attempts to present the signed-out access token again before its expiration:
 
@@ -314,7 +314,7 @@ sequenceDiagram
 
     AuthS ->> TokenS: generateAuthResponse(user, { deviceId, userAgent, ipAddress })
     activate TokenS
-    Note over TokenS: Signs Access Token (15m)<br/>Signs Refresh Token (14d, familyId)<br/>Computes SHA-256 tokenHash
+    Note over TokenS: Signs Access Token (60m)<br/>Signs Refresh Token (14d, familyId)<br/>Computes SHA-256 tokenHash
     TokenS ->> Prisma: Insert UserSession (jti, tokenHash, familyId, expiresAt, deviceId, ipAddress)
     TokenS -->> AuthS: UserAuthResponseDto
     deactivate TokenS

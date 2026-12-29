@@ -57,11 +57,12 @@ describe('AdminTotpService', () => {
     del: jest.Mock;
   };
   let eventEmitter: { emit: jest.Mock };
+  let configGet: jest.Mock;
 
   const principal = {
-    email: 'mohit@breathaway.app',
+    email: 'admin@breathaway.app',
     sub: 'google-sub-123',
-    name: 'Mohit',
+    name: 'Admin',
   };
 
   beforeEach(async () => {
@@ -111,6 +112,7 @@ describe('AdminTotpService', () => {
     };
 
     eventEmitter = { emit: jest.fn() };
+    configGet = jest.fn();
 
     const mockLogger = {
       forContext: jest.fn().mockReturnValue({
@@ -126,7 +128,7 @@ describe('AdminTotpService', () => {
         AdminStepUpStoreService,
         AdminTotpService,
         { provide: LoggerService, useValue: mockLogger },
-        { provide: ConfigService, useValue: { get: jest.fn() } },
+        { provide: ConfigService, useValue: { get: configGet } },
         { provide: EventEmitter2, useValue: eventEmitter },
         {
           provide: ClsService,
@@ -248,6 +250,8 @@ describe('AdminTotpService', () => {
 
       const start = await service.startEnrollment(principal);
       expect(start.manualSecret).toMatch(/^[A-Z2-7]{32}$/);
+      expect(start.issuer).toBe('Breathaway Admin-dev');
+      expect(start.otpauthUri).toContain('Breathaway%20Admin-dev');
       expect(start.otpauthUri).toContain(start.manualSecret);
 
       const currentStep = Math.floor(Date.now() / 1000 / 30);
@@ -274,6 +278,36 @@ describe('AdminTotpService', () => {
           actionType: AuditActionType.ADMIN_TOTP_ENROLLED,
         }),
       );
+    });
+
+    it('uses plain Breathaway Admin issuer in production and -dev suffix in development', async () => {
+      prisma.adminUser.findUnique.mockResolvedValue({
+        id: 'adm_1',
+        email: principal.email,
+        adminSub: principal.sub,
+        isActive: true,
+        totpEnabled: false,
+      });
+
+      configGet.mockImplementation((key: string) =>
+        key === 'NODE_ENV' ? 'development' : undefined,
+      );
+      const devStart = await service.startEnrollment(principal);
+      expect(devStart.issuer).toBe('Breathaway Admin-dev');
+      expect(devStart.otpauthUri).toContain(
+        'otpauth://totp/Breathaway%20Admin-dev:',
+      );
+      expect(devStart.otpauthUri).toContain('issuer=Breathaway%20Admin-dev');
+
+      configGet.mockImplementation((key: string) =>
+        key === 'NODE_ENV' ? 'production' : undefined,
+      );
+      const prodStart = await service.startEnrollment(principal);
+      expect(prodStart.issuer).toBe('Breathaway Admin');
+      expect(prodStart.otpauthUri).toContain(
+        'otpauth://totp/Breathaway%20Admin:',
+      );
+      expect(prodStart.otpauthUri).toContain('issuer=Breathaway%20Admin&');
     });
 
     it('rejects concurrent confirmEnrollment race when updateMany claims 0 rows', async () => {

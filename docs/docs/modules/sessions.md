@@ -27,7 +27,7 @@ The `SessionsModule` provides user-facing APIs to inspect all currently active l
 
 Every authenticated login chain begins with a unique 24-character session lineage identifier (`familyId`, generated via `nanoid(24)`).
 
-- **Access Token**: Carries `{ sub: userId, familyId, jti }` with a 15-minute lifespan (`JWT_EXPIRES_IN`).
+- **Access Token**: Carries `{ sub: userId, familyId, jti }` with a 60-minute lifespan (`JWT_EXPIRES_IN`).
 - **Refresh Token**: Carries `{ sub: userId, familyId, token_type: 'refresh' }` with a 14-day lifespan (`JWT_REFRESH_EXPIRES_IN`).
 - **Rotation Lineage**: When the refresh token rotates, the new access and refresh token pair inherit the existing `familyId`.
 
@@ -37,7 +37,7 @@ This enables the backend to trace all requests from a single device across token
 flowchart TD
     Login["User Logs In (Mobile / Web)"] --> Gen["AuthTokenService.generateAuthResponse()"]
     Gen --> Fam["Generate unique familyId: nanoid(24)"]
-    Fam --> AT["Access Token (15m)<br/>payload: { sub, familyId, jti }"]
+    Fam --> AT["Access Token (60m)<br/>payload: { sub, familyId, jti }"]
     Fam --> RT["Refresh Token (14d)<br/>payload: { sub, familyId, token_type }"]
     Fam --> US[("UserSession Record in DB<br/>familyId, jti, tokenHash, ipAddress, userAgent")]
 

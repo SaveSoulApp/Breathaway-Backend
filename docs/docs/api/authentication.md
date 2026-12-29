@@ -87,7 +87,7 @@ Authorization: Bearer <your_jwt_access_token>
 To balance low latency (stateless authentication) with high security (instant revocability), BreathAway enforces an RFC 6749 and RFC 6819 compliant dual-token architecture:
 
 1. **Access Token (Short-Lived)**:
-   - **Lifespan**: Configured via `JWT_EXPIRES_IN` (Default: `15m`).
+   - **Lifespan**: Configured via `JWT_EXPIRES_IN` (Default: `60m`).
    - **Storage**: In-memory (RAM / secure mobile keystore).
    - **Verification**: Verified via `JwtStrategy` through a dual-layer architecture: cryptographic signature validation coupled with a sub-millisecond in-memory Redis Set lookup (`user:active:<userId>`). Only un-cached or cold tokens fall back to PostgreSQL, reducing warm authorization latency to ~1.16 ms.
    - **Audience**: Verified against `JWT_AUDIENCE` (e.g. `breathaway-api`).
@@ -186,7 +186,7 @@ By invalidating the entire `familyId` lineage, the backend neutralizes the attac
 
 ### ⚡ Race Condition Defense: 10-Second Grace Window & Atomic CAS
 
-In distributed client environments — such as serverless SSR proxy instances, multiple browser tabs, mobile cold starts, `bfcache` restores, and network retries — when a short-lived access token expires after 15 minutes, multiple asynchronous HTTP requests (e.g. fetching user profile, unread notification counts, and discovery cards) may fail with `401 Unauthorized` at the exact same millisecond.
+In distributed client environments — such as serverless SSR proxy instances, multiple browser tabs, mobile cold starts, `bfcache` restores, and network retries — when a short-lived access token expires after 60 minutes, multiple asynchronous HTTP requests (e.g. fetching user profile, unread notification counts, and discovery cards) may fail with `401 Unauthorized` at the exact same millisecond.
 
 If multiple parallel `/refresh` requests land on separate serverless instances carrying the same refresh token, strict zero-tolerance one-time-use RTR would falsely flag the second request as a replay attack and terminate the user's entire session lineage.
 
@@ -341,7 +341,7 @@ When a client breaches any of the configured throttler thresholds, the NestJS `T
 
 ### 🧹 Session Retention & Storage Lifecycle
 
-Because access tokens expire in 15 minutes, an active user generates approximately 4 `UserSession` records per active hour (~96 records/day). Over months across thousands of users, the table accumulates millions of rows, degrading B-tree index performance on `jti` and `userId`.
+Because access tokens expire in 60 minutes, an active user generates approximately 1 `UserSession` record per active hour (~24 records/day). Over months across thousands of users, the table accumulates large volumes of rows, degrading B-tree index performance on `jti` and `userId`.
 
 BreathAway executes an automated, chunked retention cleanup job:
 
@@ -479,7 +479,7 @@ This replaces legacy HTTP Basic Auth and shared static passwords with **Zero-Tru
 | :---------------------------- | :-------------------------------------------------------- | :------------------------------------------------------------------------------------- |
 | **Primary Identity Provider** | Firebase Auth (Phone OTP, Apple, Google Sign-In)          | Google Accounts (`@gmail.com` or `@mycompany.com`)                                     |
 | **Token Type & Issuer**       | BreathAway Custom JWTs (HMAC/RSA issued by Backend)       | Google OIDC ID Token issued by `accounts.google.com`                                   |
-| **Token Lifetime**            | 15 minutes (Access) / 14 days (Refresh Token Family)      | 1 hour (Google standard OIDC lifetime, no refresh flow)                                |
+| **Token Lifetime**            | 60 minutes (Access) / 14 days (Refresh Token Family)      | 1 hour (Google standard OIDC lifetime, no refresh flow)                                |
 | **Client Headers Required**   | `x-api-key`, `x-client-id`, `x-user-agent`, `x-device-id` | `@SkipClientIdentity()` applied (No client app headers required)                       |
 | **Authorization Source**      | PostgreSQL database tables (`User`, `UserRole`, status)   | Live GCP Project IAM Policy (`roles/owner`, `roles/resourcemanager.organizationAdmin`) |
 | **Revocation Mechanism**      | Database session deletion / token blacklist               | Removing developer from GCP Project IAM in Google Cloud Console                        |
