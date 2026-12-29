@@ -59,7 +59,7 @@ export const AUTH_REVOKED_FAMILY_PREFIX = 'auth:revoked:family:';
 export const AUTH_REVOKED_BEFORE_PREFIX = 'auth:revoked:before:';
 
 /**
- * TTL in seconds for keeping revoked access token JTIs blacklisted in Redis (15 minutes).
+ * TTL in seconds for keeping revoked access token JTIs blacklisted in Redis (60 minutes).
  * Covers the natural lifespan of standard access tokens.
  */
-export const REVOKED_TOKEN_TTL_SECONDS = 15 * 60; // 900 seconds
+export const REVOKED_TOKEN_TTL_SECONDS = 60 * 60; // 3600 seconds

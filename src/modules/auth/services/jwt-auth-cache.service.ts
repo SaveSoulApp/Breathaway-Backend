@@ -26,12 +26,12 @@ import {
  * TTL Alignment & Active Session Window:
  * - JWT_CACHE_TTL_SECONDS (default: 300s / 5 minutes) defines the sliding active-session window
  *   during which positive status is served directly from Redis memory without querying PostgreSQL.
- * - Even though JWT_EXPIRES_IN is 15 minutes (900s), a 5-minute cache TTL deliberately bounds
+ * - Even though JWT_EXPIRES_IN is 60 minutes (3600s), a 5-minute cache TTL deliberately bounds
  *   the window for detecting out-of-band administrative actions (such as direct DB edits or manual
  *   deactivations) to at most 5 minutes.
- * - Active users make at most 3 database verification checks across their token's entire 15-minute
+ * - Active users make at most 12 database verification checks across their token's entire 60-minute
  *   lifetime (saving >96% of repetitive queries). Operators wishing to eliminate all intermediate
- *   lookups can set JWT_CACHE_TTL_SECONDS=900 to match JWT_EXPIRES_IN exactly.
+ *   lookups can set JWT_CACHE_TTL_SECONDS=3600 to match JWT_EXPIRES_IN exactly.
  */
 @Injectable()
 export class JwtAuthCacheService {

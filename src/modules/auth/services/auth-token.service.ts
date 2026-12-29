@@ -88,7 +88,7 @@ export class AuthTokenService extends BaseService {
 
     const accessExpiresIn = this.configService.get<string>(
       'JWT_EXPIRES_IN',
-      '15m',
+      '60m',
     );
     const refreshExpiresIn = this.configService.get<string>(
       'JWT_REFRESH_EXPIRES_IN',
@@ -97,7 +97,7 @@ export class AuthTokenService extends BaseService {
 
     this.accessExpiresInSeconds = this.parseDurationToSeconds(
       accessExpiresIn,
-      900,
+      3600,
     );
     this.refreshExpiresInSeconds = this.parseDurationToSeconds(
       refreshExpiresIn,

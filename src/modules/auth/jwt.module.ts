@@ -19,7 +19,7 @@ import { JwtModule } from '@nestjs/jwt';
         secret: configService.get<string>('JWT_SECRET'),
         signOptions: {
           algorithm: 'HS256',
-          expiresIn: configService.get('JWT_EXPIRES_IN', '15m'),
+          expiresIn: configService.get('JWT_EXPIRES_IN', '60m'),
         },
       }),
       inject: [ConfigService],

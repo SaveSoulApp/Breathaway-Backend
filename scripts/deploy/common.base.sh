@@ -42,7 +42,7 @@ export MIN_APP_VERSION="${MIN_APP_VERSION:-1.0.0}"
 export FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-${PROJECT_ID:-breathaway-development}}"
 
 # JWT & Authentication Defaults
-export JWT_EXPIRES_IN="${JWT_EXPIRES_IN:-15m}"
+export JWT_EXPIRES_IN="${JWT_EXPIRES_IN:-60m}"
 export JWT_REFRESH_EXPIRES_IN="${JWT_REFRESH_EXPIRES_IN:-14d}"
 export JWT_AUDIENCE="${JWT_AUDIENCE:-breathaway-mobile-app}"
 export OTP_TTL="${OTP_TTL:-900}"
