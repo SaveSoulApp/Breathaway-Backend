@@ -74,7 +74,7 @@ describe('envValidationSchema', () => {
       expect(value.LIKE_EXPIRY_DAYS).toBe(90);
 
       // Subscriptions & Regional Pricing Defaults
-      expect(value.DEFAULT_COUNTRY_CODE).toBe('IN');
+      expect(value.DEFAULT_COUNTRY_CODE).toBe('US');
       expect(value.IPINFO_TIMEOUT_MS).toBe(1500);
 
       // Email defaults

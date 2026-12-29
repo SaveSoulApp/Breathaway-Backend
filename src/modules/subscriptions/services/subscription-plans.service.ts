@@ -177,7 +177,11 @@ export class SubscriptionPlansService extends BaseService {
    * 1. Authenticated user's profile countryCode from User table.
    * 2. Explicit query parameter `countryCode` if provided.
    * 3. Country resolved from client public IP address via IPinfo Lite.
-   * 4. Config default `DEFAULT_COUNTRY_CODE` (defaults to 'IN').
+   * 4. Config default `DEFAULT_COUNTRY_CODE` (defaults to 'US').
+   *
+   * Regional pricing is served only if an enabled `PaymentGatewayRoute` and
+   * a `SubscriptionPlanPrice` exist for the resolved country; otherwise `'US'`
+   * (`USD`) fallback pricing is returned.
    */
   async listActivePlans(
     userId?: string | null,
@@ -211,19 +215,32 @@ export class SubscriptionPlansService extends BaseService {
       }
     }
 
-    // 3. Fallback: server default country code ('IN')
+    // 3. Fallback: server default country code ('US')
     const defaultCountryCode = (
-      this.configService.get<string>('DEFAULT_COUNTRY_CODE') ?? 'IN'
+      this.configService.get<string>('DEFAULT_COUNTRY_CODE') ?? 'US'
     ).toUpperCase();
 
     if (!resolvedCountryCode) {
       resolvedCountryCode = defaultCountryCode;
     }
 
+    // 4. Gate regional pricing by enabled PaymentGatewayRoute existence:
+    //    if no active payment gateway route exists for the resolved country, fall back to US.
+    let effectiveCountryCode = resolvedCountryCode;
+    if (resolvedCountryCode !== defaultCountryCode) {
+      const enabledRoute = await this.prisma.paymentGatewayRoute.findFirst({
+        where: { countryCode: resolvedCountryCode, enabled: true },
+        select: { id: true },
+      });
+      if (!enabledRoute) {
+        effectiveCountryCode = defaultCountryCode;
+      }
+    }
+
     const targetCountries =
-      resolvedCountryCode === defaultCountryCode
+      effectiveCountryCode === defaultCountryCode
         ? [defaultCountryCode]
-        : [resolvedCountryCode, defaultCountryCode];
+        : [effectiveCountryCode, defaultCountryCode];
 
     const plans = await this.prisma.subscriptionPlan.findMany({
       where: { status: SubscriptionPlanStatus.ACTIVE },
@@ -252,7 +269,7 @@ export class SubscriptionPlansService extends BaseService {
     const now = new Date();
     return plans.map((plan) => {
       const resolvedPrices = plan.prices.filter(
-        (price) => price.countryCode === resolvedCountryCode,
+        (price) => price.countryCode === effectiveCountryCode,
       );
 
       const rawActivePrices =

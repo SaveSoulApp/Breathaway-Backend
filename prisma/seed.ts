@@ -149,6 +149,33 @@ async function seedSubscriptionPlanPrices(
       discountStartsAt: null,
       discountEndsAt: null,
     },
+    {
+      planSlug: 'likes-1',
+      currencyCode: CurrencyCode.USD,
+      countryCode: 'US',
+      originalPrice: 5.99,
+      discountedPrice: null,
+      discountStartsAt: null,
+      discountEndsAt: null,
+    },
+    {
+      planSlug: 'likes-5',
+      currencyCode: CurrencyCode.USD,
+      countryCode: 'US',
+      originalPrice: 19.99,
+      discountedPrice: null,
+      discountStartsAt: null,
+      discountEndsAt: null,
+    },
+    {
+      planSlug: 'likes-10',
+      currencyCode: CurrencyCode.USD,
+      countryCode: 'US',
+      originalPrice: 34.99,
+      discountedPrice: null,
+      discountStartsAt: null,
+      discountEndsAt: null,
+    },
   ];
 
   for (const price of prices) {
@@ -238,6 +265,14 @@ async function seedPaymentGatewayRoutes(client: PrismaClient): Promise<void> {
       countryCode: 'IN',
       gateway: PaymentGateway.CASHFREE,
       priority: 2,
+      enabled: true,
+      minAmount: null,
+      maxAmount: null,
+    },
+    {
+      countryCode: 'US',
+      gateway: PaymentGateway.RAZORPAY,
+      priority: 1,
       enabled: true,
       minAmount: null,
       maxAmount: null,

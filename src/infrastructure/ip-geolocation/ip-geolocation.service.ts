@@ -23,6 +23,11 @@ import {
 const IP_GEO_CACHE_PREFIX = 'ip:geo:';
 
 /**
+ * Cache key prefix for IP country-code lookup entries in Redis.
+ */
+const IP_GEO_COUNTRY_CACHE_PREFIX = 'ip:geo:country:';
+
+/**
  * 30-day TTL for IP geolocation cache in Redis (in seconds).
  * Physical IP geolocations rarely shift within a 30-day window.
  */
@@ -64,7 +69,8 @@ export class IpGeolocationService extends BaseService {
   }
 
   /**
-   * Resolves the ISO 3166-1 alpha-2 country code for a given public IP address.
+   * Resolves the ISO 3166-1 alpha-2 country code for a given public IP address,
+   * with Redis caching (30-day positive TTL, 5-minute negative TTL).
    *
    * Bypasses external network calls for private, loopback, or invalid IP addresses.
    * If IPinfo Lite is unreachable, times out, or returns an error, fails safely by
@@ -82,6 +88,29 @@ export class IpGeolocationService extends BaseService {
 
     if (!cleanIp || isInternalOrLinkLocal(cleanIp)) {
       return null;
+    }
+
+    // 1. Check Redis cache first (sub-millisecond return)
+    const cacheKey = `${IP_GEO_COUNTRY_CACHE_PREFIX}${cleanIp}`;
+    if (this.redisService?.isConfigured) {
+      try {
+        const cached = await this.redisService.get(cacheKey);
+        if (cached) {
+          if (cached === IP_GEO_NEG_CACHE_SENTINEL) {
+            return null;
+          }
+          const normalizedCached = cached.trim().toUpperCase();
+          if (normalizedCached.length === 2) {
+            return normalizedCached;
+          }
+        }
+      } catch (err) {
+        this.logger.warn('Failed to read IP country code from Redis cache', {
+          step: 'read_ip_country_cache_failed',
+          cleanIp,
+          error: serializeError(err),
+        });
+      }
     }
 
     if (!this.token) {
@@ -108,6 +137,22 @@ export class IpGeolocationService extends BaseService {
       const countryCode = response.data?.country_code?.trim().toUpperCase();
 
       if (countryCode && countryCode.length === 2) {
+        if (this.redisService?.isConfigured) {
+          try {
+            await this.redisService.set(
+              cacheKey,
+              countryCode,
+              'EX',
+              IP_GEO_CACHE_TTL_SECONDS,
+            );
+          } catch (err) {
+            this.logger.warn('Failed to cache IP country code in Redis', {
+              step: 'write_ip_country_cache_failed',
+              cleanIp,
+              error: serializeError(err),
+            });
+          }
+        }
         return countryCode;
       }
 
@@ -118,6 +163,7 @@ export class IpGeolocationService extends BaseService {
           durationMs: Date.now() - startTime,
         },
       );
+      await this.cacheNegativeResult(cleanIp, IP_GEO_COUNTRY_CACHE_PREFIX);
       return null;
     } catch (error) {
       this.logger.warn('IPinfo Lite geolocation request failed', {
@@ -125,6 +171,7 @@ export class IpGeolocationService extends BaseService {
         durationMs: Date.now() - startTime,
         err: serializeError(error),
       });
+      await this.cacheNegativeResult(cleanIp, IP_GEO_COUNTRY_CACHE_PREFIX);
       return null;
     }
   }
@@ -252,11 +299,14 @@ export class IpGeolocationService extends BaseService {
   /**
    * Caches a negative lookup sentinel in Redis with a short TTL to guard against repetitive timeouts.
    */
-  private async cacheNegativeResult(cleanIp: string): Promise<void> {
+  private async cacheNegativeResult(
+    cleanIp: string,
+    prefix: string = IP_GEO_CACHE_PREFIX,
+  ): Promise<void> {
     if (this.redisService?.isConfigured) {
       try {
         await this.redisService.set(
-          `${IP_GEO_CACHE_PREFIX}${cleanIp}`,
+          `${prefix}${cleanIp}`,
           IP_GEO_NEG_CACHE_SENTINEL,
           'EX',
           IP_GEO_NEG_CACHE_TTL_SECONDS,
