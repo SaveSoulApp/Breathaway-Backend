@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'crypto';
 
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { AdminUser, Prisma } from '@prisma/client';
 import { Request } from 'express';
 
@@ -9,6 +10,7 @@ import {
   ADMIN_TOTP_HEADER,
   AdminTotpMetadata,
 } from '@common/decorators';
+import { isProductionEnvironment } from '@common/utils/env.utils';
 import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
@@ -60,12 +62,14 @@ export type AdminStepUpRequest = Request & {
 const MAX_FAILED_TOTP_ATTEMPTS = 5;
 const MAX_ENROLLMENT_FAILED_ATTEMPTS = 5;
 const TOTP_LOCKOUT_MS = 15 * 60 * 1000;
-const TOTP_ISSUER = 'BreathAway Admin';
+const TOTP_ISSUER_BASE = 'Breathaway Admin';
+const TOTP_ISSUER_DEV_SUFFIX = '-dev';
 
 @Injectable()
 export class AdminTotpService extends BaseService {
   constructor(
     loggerService: LoggerService,
+    private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
     private readonly identityCryptoService: IdentityCryptoService,
     private readonly stepUpStore: AdminStepUpStoreService,
@@ -229,10 +233,12 @@ export class AdminTotpService extends BaseService {
       failedAttempts: 0,
     });
 
+    const issuer = this.resolveIssuer();
+
     return {
-      otpauthUri: buildOtpAuthUri(TOTP_ISSUER, adminUser.email, secret),
+      otpauthUri: buildOtpAuthUri(issuer, adminUser.email, secret),
       manualSecret: secret,
-      issuer: TOTP_ISSUER,
+      issuer,
       accountName: adminUser.email,
       expiresAt: new Date(expiresAtMs),
     };
@@ -734,5 +740,11 @@ export class AdminTotpService extends BaseService {
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === 'P2002'
     );
+  }
+
+  private resolveIssuer(): string {
+    return isProductionEnvironment(this.configService)
+      ? TOTP_ISSUER_BASE
+      : `${TOTP_ISSUER_BASE}${TOTP_ISSUER_DEV_SUFFIX}`;
   }
 }
