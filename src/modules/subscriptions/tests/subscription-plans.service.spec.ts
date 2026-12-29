@@ -540,6 +540,48 @@ describe('SubscriptionPlansService', () => {
       });
     });
 
+    it('should fall back to US (USD) pricing when regional price exists but the country route is disabled', async () => {
+      // Arrange: SG price exists, but SG route is disabled (enabled: true query returns [])
+      prisma.user.findUnique.mockResolvedValue({ countryCode: 'SG' } as any);
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([]);
+      const sgPrice = {
+        id: 'p-sg',
+        currencyCode: 'SGD',
+        originalPrice: 8.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'SG',
+      };
+      const usPrice = {
+        id: 'p-us',
+        currencyCode: 'USD',
+        originalPrice: 5.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'US',
+      };
+      prisma.subscriptionPlan.findMany.mockResolvedValue([
+        { ...mockPlan, prices: [sgPrice, usPrice] },
+      ] as any);
+
+      // Act
+      const result = await service.listActivePlans('user-sg-1');
+
+      // Assert: Disabled SG route is excluded by enabled: true, so US/USD is returned
+      expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledWith({
+        where: { countryCode: 'SG', enabled: true },
+        select: { minAmount: true, maxAmount: true },
+      });
+      expect(result[0].prices[0]).toMatchObject({
+        id: 'p-us',
+        currencyCode: 'USD',
+        countryCode: 'US',
+        effectivePrice: 5.99,
+      });
+    });
+
     it('should fall back to US (USD) for a plan tier whose amount falls outside enabled route min/max bounds', async () => {
       // Arrange: SG route only supports up to 500 cents (5.00 SGD)
       prisma.paymentGatewayRoute.findMany.mockResolvedValue([

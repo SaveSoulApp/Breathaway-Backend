@@ -92,6 +92,8 @@ describe('PaymentRoutesService', () => {
       // Assert
       expect(result).toEqual(mockRoute);
       expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      const lockCallArgs = (prisma.$executeRaw as jest.Mock).mock.calls[0];
+      expect(lockCallArgs.slice(1)).toEqual([0x50475254, 0x494e]);
       expect(prisma.paymentGatewayRoute.create).toHaveBeenCalledWith({
         data: {
           countryCode: 'IN',

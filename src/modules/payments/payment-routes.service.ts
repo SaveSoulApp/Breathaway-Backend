@@ -24,6 +24,12 @@ import {
 } from './dto';
 
 /**
+ * Fixed 32-bit advisory lock namespace ('PGRT') isolating payment route locks
+ * from other PostgreSQL advisory locks without 32-bit string-hash collisions.
+ */
+const PAYMENT_ROUTE_LOCK_NAMESPACE = 0x50475254;
+
+/**
  * Manages payment gateway routing configurations, availability kill-switches,
  * amount boundaries, and contiguous step-based priority re-ranking.
  *
@@ -454,14 +460,29 @@ export class PaymentRoutesService extends BaseService {
   }
 
   /**
-   * Acquires a transaction-scoped PostgreSQL advisory lock keyed by countryCode so
-   * concurrent route mutations for the same country serialize cleanly.
+   * Acquires a transaction-scoped PostgreSQL advisory lock keyed by `(namespace, countryKey)`
+   * using a deterministic ASCII encoding of `countryCode` (2-letter ISO code) so concurrent
+   * route mutations for the same country serialize without 32-bit hash collisions.
    */
   private async acquireCountryLock(
     tx: Prisma.TransactionClient,
     countryCode: string,
   ): Promise<void> {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`payment_gateway_route:${countryCode}`}))`;
+    const countryLockKey = this.encodeCountryLockKey(countryCode);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYMENT_ROUTE_LOCK_NAMESPACE}, ${countryLockKey})`;
+  }
+
+  /**
+   * Deterministically encodes an uppercase ISO country code (up to 4 ASCII bytes)
+   * into a collision-free signed 32-bit integer for `pg_advisory_xact_lock(int4, int4)`.
+   */
+  private encodeCountryLockKey(countryCode: string): number {
+    const normalized = countryCode.toUpperCase().trim();
+    let encoded = 0;
+    for (let i = 0; i < Math.min(normalized.length, 4); i++) {
+      encoded = (encoded << 8) | (normalized.charCodeAt(i) & 0xff);
+    }
+    return encoded | 0;
   }
 
   /**

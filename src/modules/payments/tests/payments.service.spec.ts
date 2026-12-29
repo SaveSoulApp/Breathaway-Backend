@@ -669,6 +669,75 @@ describe('PaymentsService', () => {
       });
     });
 
+    it('should fall back to US (USD) when regional price exists but the country gateway route is disabled', async () => {
+      // Arrange: SG has an SGD price, but its SG route is disabled (enabled: true filter excludes it)
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        countryCode: 'SG',
+      });
+      (prisma.subscriptionPlan.findFirst as jest.Mock).mockResolvedValue({
+        id: planId,
+        creditsGranted: 10,
+        validityDays: 30,
+      });
+      (prisma.subscriptionPlanPrice.findMany as jest.Mock).mockResolvedValue([
+        {
+          originalPrice: new Prisma.Decimal(8.99),
+          discountedPrice: null,
+          discountStartsAt: null,
+          discountEndsAt: null,
+          currencyCode: 'SGD',
+          countryCode: 'SG',
+        },
+        {
+          originalPrice: new Prisma.Decimal(5.99),
+          discountedPrice: null,
+          discountStartsAt: null,
+          discountEndsAt: null,
+          currencyCode: 'USD',
+          countryCode: 'US',
+        },
+      ]);
+      // Only enabled US route returned (disabled SG route filtered out by enabled: true)
+      (prisma.paymentGatewayRoute.findMany as jest.Mock).mockResolvedValue([
+        {
+          gateway: PaymentGateway.RAZORPAY,
+          priority: 1,
+          countryCode: 'US',
+          minAmount: null,
+          maxAmount: null,
+        },
+      ]);
+      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
+        firstName: 'Wei',
+      });
+      (prisma.paymentOrder.create as jest.Mock).mockResolvedValue({
+        id: orderId,
+      });
+
+      // Act
+      const result = await service.createOrder(userId, { planId });
+
+      // Assert
+      expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            countryCode: { in: ['SG', 'US'] },
+            enabled: true,
+          },
+        }),
+      );
+      expect(result.currency).toBe('USD');
+      expect(result.amount).toBe(599);
+      expect(prisma.paymentOrder.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          currency: 'USD',
+          countryCode: 'US',
+          amount: 599,
+        }),
+        select: { id: true },
+      });
+    });
+
     it('should fall back to US (USD) when local route min/max bounds exclude the local price amount', async () => {
       // Arrange: SG route exists with maxAmount: 500, but SG price is 899 cents
       (prisma.user.findUnique as jest.Mock).mockResolvedValue({
