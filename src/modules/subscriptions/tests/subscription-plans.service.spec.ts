@@ -91,7 +91,7 @@ describe('SubscriptionPlansService', () => {
 
     const mockConfigService = {
       get: jest.fn().mockImplementation((key: string) => {
-        if (key === 'DEFAULT_COUNTRY_CODE') return 'IN';
+        if (key === 'DEFAULT_COUNTRY_CODE') return 'US';
         return undefined;
       }),
     };
@@ -176,9 +176,12 @@ describe('SubscriptionPlansService', () => {
   });
 
   describe('listActivePlans', () => {
-    it('should prioritize User.countryCode as first source of truth when userId is authenticated and country exists', async () => {
+    it('should prioritize User.countryCode as first source of truth when userId is authenticated and route is enabled', async () => {
       // Arrange
       prisma.user.findUnique.mockResolvedValue({ countryCode: 'CA' } as any);
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([
+        { minAmount: null, maxAmount: null } as any,
+      ]);
       prisma.subscriptionPlan.findMany.mockResolvedValue([mockPlan]);
 
       // Act
@@ -195,6 +198,10 @@ describe('SubscriptionPlansService', () => {
       });
       // IP lookup should be bypassed because User table has country
       expect(ipGeolocationService.getCountryCodeByIp).not.toHaveBeenCalled();
+      expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledWith({
+        where: { countryCode: 'CA', enabled: true },
+        select: { minAmount: true, maxAmount: true },
+      });
       expect(prisma.subscriptionPlan.findMany).toHaveBeenCalledWith({
         where: { status: SubscriptionPlanStatus.ACTIVE },
         select: {
@@ -212,7 +219,8 @@ describe('SubscriptionPlansService', () => {
           createdAt: true,
           updatedAt: true,
           prices: {
-            where: { countryCode: { in: ['CA', 'IN'] } },
+            where: { countryCode: { in: ['CA', 'US'] } },
+            orderBy: { createdAt: 'desc' },
             select: {
               id: true,
               currencyCode: true,
@@ -235,6 +243,9 @@ describe('SubscriptionPlansService', () => {
       // Arrange
       prisma.user.findUnique.mockResolvedValue({ countryCode: null } as any);
       ipGeolocationService.getCountryCodeByIp.mockResolvedValue('GB');
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([
+        { minAmount: null, maxAmount: null } as any,
+      ]);
       prisma.subscriptionPlan.findMany.mockResolvedValue([mockPlan]);
 
       // Act
@@ -248,6 +259,10 @@ describe('SubscriptionPlansService', () => {
       expect(ipGeolocationService.getCountryCodeByIp).toHaveBeenCalledWith(
         '81.2.69.142',
       );
+      expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledWith({
+        where: { countryCode: 'GB', enabled: true },
+        select: { minAmount: true, maxAmount: true },
+      });
       expect(prisma.subscriptionPlan.findMany).toHaveBeenCalledWith({
         where: { status: SubscriptionPlanStatus.ACTIVE },
         select: {
@@ -265,7 +280,8 @@ describe('SubscriptionPlansService', () => {
           createdAt: true,
           updatedAt: true,
           prices: {
-            where: { countryCode: { in: ['GB', 'IN'] } },
+            where: { countryCode: { in: ['GB', 'US'] } },
+            orderBy: { createdAt: 'desc' },
             select: {
               id: true,
               currencyCode: true,
@@ -287,6 +303,9 @@ describe('SubscriptionPlansService', () => {
     it('should resolve country from clientIp via ipGeolocationService when unauthenticated (no userId)', async () => {
       // Arrange
       ipGeolocationService.getCountryCodeByIp.mockResolvedValue('GB');
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([
+        { minAmount: null, maxAmount: null } as any,
+      ]);
       prisma.subscriptionPlan.findMany.mockResolvedValue([mockPlan]);
 
       // Act
@@ -314,7 +333,8 @@ describe('SubscriptionPlansService', () => {
           createdAt: true,
           updatedAt: true,
           prices: {
-            where: { countryCode: { in: ['GB', 'IN'] } },
+            where: { countryCode: { in: ['GB', 'US'] } },
+            orderBy: { createdAt: 'desc' },
             select: {
               id: true,
               currencyCode: true,
@@ -333,7 +353,7 @@ describe('SubscriptionPlansService', () => {
       expect(result).toEqual([mockPlan]);
     });
 
-    it('should fall back to default country code ("IN") when both userId and clientIp are omitted', async () => {
+    it('should fall back to default country code ("US") when both userId and clientIp are omitted', async () => {
       // Arrange
       prisma.subscriptionPlan.findMany.mockResolvedValue([mockPlan]);
 
@@ -344,6 +364,7 @@ describe('SubscriptionPlansService', () => {
       expect(prisma.user.findUnique).not.toHaveBeenCalled();
       expect(ipGeolocationService.getCountryCodeByIp).not.toHaveBeenCalled();
       expect(configService.get).toHaveBeenCalledWith('DEFAULT_COUNTRY_CODE');
+      expect(prisma.paymentGatewayRoute.findMany).not.toHaveBeenCalled();
       expect(prisma.subscriptionPlan.findMany).toHaveBeenCalledWith({
         where: { status: SubscriptionPlanStatus.ACTIVE },
         select: {
@@ -361,7 +382,8 @@ describe('SubscriptionPlansService', () => {
           createdAt: true,
           updatedAt: true,
           prices: {
-            where: { countryCode: { in: ['IN'] } },
+            where: { countryCode: { in: ['US'] } },
+            orderBy: { createdAt: 'desc' },
             select: {
               id: true,
               currencyCode: true,
@@ -380,7 +402,7 @@ describe('SubscriptionPlansService', () => {
       expect(result).toEqual([mockPlan]);
     });
 
-    it('should fall back to default country code ("IN") when ipGeolocationService returns null', async () => {
+    it('should fall back to default country code ("US") when ipGeolocationService returns null', async () => {
       // Arrange
       ipGeolocationService.getCountryCodeByIp.mockResolvedValue(null);
       prisma.subscriptionPlan.findMany.mockResolvedValue([mockPlan]);
@@ -410,7 +432,8 @@ describe('SubscriptionPlansService', () => {
           createdAt: true,
           updatedAt: true,
           prices: {
-            where: { countryCode: { in: ['IN'] } },
+            where: { countryCode: { in: ['US'] } },
+            orderBy: { createdAt: 'desc' },
             select: {
               id: true,
               currencyCode: true,
@@ -456,6 +479,7 @@ describe('SubscriptionPlansService', () => {
           updatedAt: true,
           prices: {
             where: { countryCode: { in: ['AE'] } },
+            orderBy: { createdAt: 'desc' },
             select: {
               id: true,
               currencyCode: true,
@@ -474,61 +498,210 @@ describe('SubscriptionPlansService', () => {
       expect(result).toEqual([mockPlan]);
     });
 
-    it('should return detected country price when available, and fallback to default country price when missing', async () => {
-      // Arrange
+    it('should fall back to US (USD) pricing when resolved country has no enabled payment gateway route', async () => {
+      // Arrange: Singapore IP detected, but no enabled SG route exists in PaymentGatewayRoute
+      ipGeolocationService.getCountryCodeByIp.mockResolvedValue('SG');
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([]);
+      const sgPrice = {
+        id: 'p-sg',
+        currencyCode: 'SGD',
+        originalPrice: 8.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'SG',
+      };
       const usPrice = {
         id: 'p-us',
         currencyCode: 'USD',
-        originalPrice: 9.99,
-        price: 9.99,
+        originalPrice: 5.99,
         discountedPrice: null,
         discountStartsAt: null,
         discountEndsAt: null,
         countryCode: 'US',
       };
-      const inPrice = {
-        id: 'p-in',
-        currencyCode: 'INR',
-        originalPrice: 799,
-        price: 799,
-        discountedPrice: null,
-        discountStartsAt: null,
-        discountEndsAt: null,
-        countryCode: 'IN',
-      };
-
-      const planWithUsAndIn = {
-        ...mockPlan,
-        id: 'plan-1',
-        prices: [usPrice, inPrice],
-      };
-      const planWithOnlyIn = {
-        ...mockPlan,
-        id: 'plan-2',
-        prices: [inPrice],
-      };
-
       prisma.subscriptionPlan.findMany.mockResolvedValue([
-        planWithUsAndIn,
-        planWithOnlyIn,
+        { ...mockPlan, prices: [sgPrice, usPrice] },
       ] as any);
 
       // Act
-      const result = await service.listActivePlans(null, undefined, 'US');
+      const result = await service.listActivePlans(null, '203.116.1.1');
+
+      // Assert
+      expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledWith({
+        where: { countryCode: 'SG', enabled: true },
+        select: { minAmount: true, maxAmount: true },
+      });
+      expect(result[0].prices[0]).toMatchObject({
+        id: 'p-us',
+        currencyCode: 'USD',
+        countryCode: 'US',
+        effectivePrice: 5.99,
+      });
+    });
+
+    it('should fall back to US (USD) pricing when regional price exists but the country route is disabled', async () => {
+      // Arrange: SG price exists, but SG route is disabled (enabled: true query returns [])
+      prisma.user.findUnique.mockResolvedValue({ countryCode: 'SG' } as any);
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([]);
+      const sgPrice = {
+        id: 'p-sg',
+        currencyCode: 'SGD',
+        originalPrice: 8.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'SG',
+      };
+      const usPrice = {
+        id: 'p-us',
+        currencyCode: 'USD',
+        originalPrice: 5.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'US',
+      };
+      prisma.subscriptionPlan.findMany.mockResolvedValue([
+        { ...mockPlan, prices: [sgPrice, usPrice] },
+      ] as any);
+
+      // Act
+      const result = await service.listActivePlans('user-sg-1');
+
+      // Assert: Disabled SG route is excluded by enabled: true, so US/USD is returned
+      expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledWith({
+        where: { countryCode: 'SG', enabled: true },
+        select: { minAmount: true, maxAmount: true },
+      });
+      expect(result[0].prices[0]).toMatchObject({
+        id: 'p-us',
+        currencyCode: 'USD',
+        countryCode: 'US',
+        effectivePrice: 5.99,
+      });
+    });
+
+    it('should fall back to US (USD) for a plan tier whose amount falls outside enabled route min/max bounds', async () => {
+      // Arrange: SG route only supports up to 500 cents (5.00 SGD)
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([
+        { minAmount: 100, maxAmount: 500 } as any,
+      ]);
+      const sgCheap = {
+        id: 'p-sg-1',
+        currencyCode: 'SGD',
+        originalPrice: 3.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'SG',
+      };
+      const usCheap = {
+        id: 'p-us-1',
+        currencyCode: 'USD',
+        originalPrice: 2.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'US',
+      };
+      const sgExpensive = {
+        id: 'p-sg-2',
+        currencyCode: 'SGD',
+        originalPrice: 8.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'SG',
+      };
+      const usExpensive = {
+        id: 'p-us-2',
+        currencyCode: 'USD',
+        originalPrice: 5.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'US',
+      };
+      prisma.subscriptionPlan.findMany.mockResolvedValue([
+        { ...mockPlan, id: 'plan-1', prices: [sgCheap, usCheap] },
+        { ...mockPlan, id: 'plan-2', prices: [sgExpensive, usExpensive] },
+      ] as any);
+
+      // Act
+      const result = await service.listActivePlans(null, undefined, 'SG');
+
+      // Assert
+      expect(result[0].prices[0]).toMatchObject({
+        id: 'p-sg-1',
+        countryCode: 'SG',
+        effectivePrice: 3.99,
+      });
+      expect(result[1].prices[0]).toMatchObject({
+        id: 'p-us-2',
+        countryCode: 'US',
+        effectivePrice: 5.99,
+      });
+    });
+
+    it('should return detected country price when route is enabled and price exists, and fallback to US price when missing', async () => {
+      // Arrange: SG route is enabled; plan-1 has SG + US prices, plan-2 only has US price
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([
+        { minAmount: null, maxAmount: null } as any,
+      ]);
+      const sgPrice = {
+        id: 'p-sg',
+        currencyCode: 'SGD',
+        originalPrice: 8.99,
+        price: 8.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'SG',
+      };
+      const usPrice = {
+        id: 'p-us',
+        currencyCode: 'USD',
+        originalPrice: 5.99,
+        price: 5.99,
+        discountedPrice: null,
+        discountStartsAt: null,
+        discountEndsAt: null,
+        countryCode: 'US',
+      };
+
+      const planWithSgAndUs = {
+        ...mockPlan,
+        id: 'plan-1',
+        prices: [sgPrice, usPrice],
+      };
+      const planWithOnlyUs = {
+        ...mockPlan,
+        id: 'plan-2',
+        prices: [usPrice],
+      };
+
+      prisma.subscriptionPlan.findMany.mockResolvedValue([
+        planWithSgAndUs,
+        planWithOnlyUs,
+      ] as any);
+
+      // Act
+      const result = await service.listActivePlans(null, undefined, 'SG');
 
       // Assert
       expect(result).toHaveLength(2);
-      // plan-1 has US price -> returns US price
+      // plan-1 has SG price + enabled SG route -> returns SG price
       expect(result[0].prices[0]).toMatchObject({
-        id: 'p-us',
-        effectivePrice: 9.99,
-        countryCode: 'US',
+        id: 'p-sg',
+        effectivePrice: 8.99,
+        countryCode: 'SG',
       });
-      // plan-2 only has IN price -> falls back to IN default price
+      // plan-2 only has US price -> falls back to US default price
       expect(result[1].prices[0]).toMatchObject({
-        id: 'p-in',
-        effectivePrice: 799,
-        countryCode: 'IN',
+        id: 'p-us',
+        effectivePrice: 5.99,
+        countryCode: 'US',
       });
     });
   });
@@ -1181,6 +1354,9 @@ describe('SubscriptionPlansService', () => {
         prices: [promoPrice],
       };
 
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([
+        { minAmount: null, maxAmount: null } as any,
+      ]);
       prisma.subscriptionPlan.findMany.mockResolvedValue([
         planWithPromo,
       ] as any);
@@ -1218,6 +1394,9 @@ describe('SubscriptionPlansService', () => {
         prices: [expiredPromoPrice],
       };
 
+      prisma.paymentGatewayRoute.findMany.mockResolvedValue([
+        { minAmount: null, maxAmount: null } as any,
+      ]);
       prisma.subscriptionPlan.findMany.mockResolvedValue([
         planWithExpired,
       ] as any);

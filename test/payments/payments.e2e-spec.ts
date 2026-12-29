@@ -33,6 +33,7 @@ describe('PaymentsController (e2e)', () => {
   const allCreatedUserIds: string[] = [];
   const allCreatedPlanIds: string[] = [];
   const allCreatedRouteIds: string[] = [];
+  const testCountryCode = 'ZZ';
 
   let user1Id: string;
   let user1Jwt: string;
@@ -73,8 +74,10 @@ describe('PaymentsController (e2e)', () => {
       configService.get<string>('RAZORPAY_KEY_SECRET') ||
       'rzp_test_mock_key_secret';
 
-    // Seed test users
-    const user1 = await prisma.user.create({ data: {} });
+    // Seed test users bound to an isolated synthetic country code so real 'IN' routes are untouched
+    const user1 = await prisma.user.create({
+      data: { countryCode: testCountryCode },
+    });
     user1Id = user1.id;
     allCreatedUserIds.push(user1.id);
     user1Jwt = await createTestSessionAndToken(
@@ -84,7 +87,9 @@ describe('PaymentsController (e2e)', () => {
       user1.id,
     );
 
-    const user2 = await prisma.user.create({ data: {} });
+    const user2 = await prisma.user.create({
+      data: { countryCode: testCountryCode },
+    });
     user2Id = user2.id;
     allCreatedUserIds.push(user2.id);
     user2Jwt = await createTestSessionAndToken(
@@ -108,36 +113,43 @@ describe('PaymentsController (e2e)', () => {
     seededPlanId = plan.id;
     allCreatedPlanIds.push(plan.id);
 
-    // Seed localized price for default country 'IN'
+    // Seed localized price for the isolated synthetic test country
     await prisma.subscriptionPlanPrice.create({
       data: {
         planId: plan.id,
-        countryCode: 'IN',
+        countryCode: testCountryCode,
         currencyCode: CurrencyCode.INR,
         originalPrice: 499,
       },
     });
 
-    // Seed active payment gateway route for 'IN' -> RAZORPAY
-    const route = await prisma.paymentGatewayRoute.upsert({
+    // Ensure test payment gateway route exists for testCountryCode -> RAZORPAY,
+    // recording it for cleanup only if created by this test run.
+    const existingRoute = await prisma.paymentGatewayRoute.findUnique({
       where: {
         countryCode_gateway: {
-          countryCode: 'IN',
+          countryCode: testCountryCode,
           gateway: PaymentGateway.RAZORPAY,
         },
       },
-      update: {
-        enabled: true,
-        priority: 1,
-      },
-      create: {
-        countryCode: 'IN',
-        gateway: PaymentGateway.RAZORPAY,
-        priority: 1,
-        enabled: true,
-      },
     });
-    allCreatedRouteIds.push(route.id);
+
+    if (!existingRoute) {
+      const route = await prisma.paymentGatewayRoute.create({
+        data: {
+          countryCode: testCountryCode,
+          gateway: PaymentGateway.RAZORPAY,
+          priority: 1,
+          enabled: true,
+        },
+      });
+      allCreatedRouteIds.push(route.id);
+    } else if (!existingRoute.enabled || existingRoute.priority !== 1) {
+      await prisma.paymentGatewayRoute.update({
+        where: { id: existingRoute.id },
+        data: { enabled: true, priority: 1 },
+      });
+    }
   });
 
   afterAll(async () => {

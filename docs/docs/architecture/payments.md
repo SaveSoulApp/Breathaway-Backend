@@ -343,10 +343,8 @@ In traditional routing systems, operators often assign arbitrary priority number
 BreathAway enforces **strict, contiguous ordinal step numbers** within each country:
 
 1. **Contiguity Invariant**: Priorities for a country with `N` configured gateways are always strictly `1, 2, ... N`.
-2. **Deterministic Fallback**: `PaymentsService.selectGateway()` evaluates routes using `WHERE countryCode = :c AND enabled = true ORDER BY priority ASC`. Step 1 is always evaluated first; if disabled or outside amount limits, Step 2 is selected next.
-3. **Atomic Re-ranking**: When moving a route from Step `P_old` to Step `P_new`:
-   - If promoting (`P_new < P_old`), intermediate routes in `[P_new, P_old - 1]` automatically increment by `+1`.
-   - If demoting (`P_new > P_old`), intermediate routes in `[P_old + 1, P_new]` automatically decrement by `-1`.
+2. **Deterministic Fallback & Paired Pricing**: `PaymentsService.resolvePriceAndGateway()` fetches enabled routes (`WHERE countryCode IN (:c, :default) AND enabled = true ORDER BY priority ASC`) alongside `SubscriptionPlanPrice` rows. Regional pricing is used only when an amount-eligible enabled route exists for that country; otherwise checkout falls back cleanly to `'US'` (`USD` pricing + `'US'` gateway route).
+3. **Atomic Per-Country Locking & Re-ranking**: All route mutations (`create`, `update`, `toggle`, `reorder`, `delete`) acquire a per-country `pg_advisory_xact_lock` inside `$transaction` and deterministically re-sequence priorities to `1..N`, healing any pre-existing gaps cleanly.
 4. **Validation Guard**: Requesting a priority step outside `[1, N]` (or `[1, N + 1]` during route creation) is rejected with `400 Bad Request` (`InvalidPriorityStepException`).
 
 ### Dynamic Success-Rate Balancing & Automated Circuit Breaking

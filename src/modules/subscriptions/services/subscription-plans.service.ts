@@ -10,6 +10,10 @@ import {
 import { ClsService } from 'nestjs-cls';
 
 import { serializeError } from '@common/utils/error.utils';
+import {
+  computePromotionalPricing,
+  isRouteEligibleForAmount,
+} from '@common/utils/pricing.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -58,44 +62,19 @@ function formatPriceForDisplay(
   },
   now = new Date(),
 ) {
-  const isDiscountActive = Boolean(
-    price.discountedPrice !== null &&
-    price.discountedPrice !== undefined &&
-    price.discountStartsAt &&
-    price.discountEndsAt &&
-    now >= new Date(price.discountStartsAt) &&
-    now <= new Date(price.discountEndsAt),
-  );
-
-  const originalPrice = Number(price.originalPrice);
-  const effectivePrice = isDiscountActive
-    ? Number(price.discountedPrice)
-    : originalPrice;
-
-  let discountPercentage: number | undefined;
-  let savingsAmount: number | undefined;
-
-  if (isDiscountActive && originalPrice > effectivePrice) {
-    savingsAmount = Math.round((originalPrice - effectivePrice) * 100) / 100;
-    discountPercentage = Math.round(
-      ((originalPrice - effectivePrice) / originalPrice) * 100,
-    );
-  }
+  const computed = computePromotionalPricing(price, now);
 
   return {
     id: price.id,
     currencyCode: price.currencyCode,
     countryCode: price.countryCode,
-    originalPrice,
-    discountedPrice:
-      price.discountedPrice !== null && price.discountedPrice !== undefined
-        ? Number(price.discountedPrice)
-        : null,
-    effectivePrice,
-    price: effectivePrice,
-    isDiscountActive,
-    discountPercentage,
-    savingsAmount,
+    originalPrice: computed.originalPrice,
+    discountedPrice: computed.discountedPrice,
+    effectivePrice: computed.effectivePrice,
+    price: computed.effectivePrice,
+    isDiscountActive: computed.isDiscountActive,
+    discountPercentage: computed.discountPercentage,
+    savingsAmount: computed.savingsAmount,
     discountStartsAt: price.discountStartsAt ?? null,
     discountEndsAt: price.discountEndsAt ?? null,
   };
@@ -177,7 +156,11 @@ export class SubscriptionPlansService extends BaseService {
    * 1. Authenticated user's profile countryCode from User table.
    * 2. Explicit query parameter `countryCode` if provided.
    * 3. Country resolved from client public IP address via IPinfo Lite.
-   * 4. Config default `DEFAULT_COUNTRY_CODE` (defaults to 'IN').
+   * 4. Config default `DEFAULT_COUNTRY_CODE` (defaults to 'US').
+   *
+   * Regional pricing is served only if an enabled `PaymentGatewayRoute` and
+   * a `SubscriptionPlanPrice` exist for the resolved country; otherwise `'US'`
+   * (`USD`) fallback pricing is returned.
    */
   async listActivePlans(
     userId?: string | null,
@@ -211,60 +194,84 @@ export class SubscriptionPlansService extends BaseService {
       }
     }
 
-    // 3. Fallback: server default country code ('IN')
+    // 3. Fallback: server default country code ('US')
     const defaultCountryCode = (
-      this.configService.get<string>('DEFAULT_COUNTRY_CODE') ?? 'IN'
+      this.configService.get<string>('DEFAULT_COUNTRY_CODE') ?? 'US'
     ).toUpperCase();
 
     if (!resolvedCountryCode) {
       resolvedCountryCode = defaultCountryCode;
     }
 
-    const targetCountries =
-      resolvedCountryCode === defaultCountryCode
-        ? [defaultCountryCode]
-        : [resolvedCountryCode, defaultCountryCode];
+    // 4. Fetch active plans and enabled routes in parallel for non-default countries.
+    //    Regional pricing is used only when both a regional price and an amount-eligible
+    //    enabled gateway route exist; otherwise plans fall back to US (USD).
+    const isNonDefaultCountry = resolvedCountryCode !== defaultCountryCode;
+    const targetCountries = isNonDefaultCountry
+      ? [resolvedCountryCode, defaultCountryCode]
+      : [defaultCountryCode];
 
-    const plans = await this.prisma.subscriptionPlan.findMany({
-      where: { status: SubscriptionPlanStatus.ACTIVE },
-      select: {
-        id: true,
-        name: true,
-        slug: true,
-        description: true,
-        appleProductId: true,
-        googleProductId: true,
-        creditsGranted: true,
-        validityDays: true,
-        trialDurationDays: true,
-        sortOrder: true,
-        status: true,
-        createdAt: true,
-        updatedAt: true,
-        prices: {
-          where: { countryCode: { in: targetCountries } },
-          select: PLAN_PRICE_SELECT,
+    const [plans, countryRoutes] = await Promise.all([
+      this.prisma.subscriptionPlan.findMany({
+        where: { status: SubscriptionPlanStatus.ACTIVE },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          description: true,
+          appleProductId: true,
+          googleProductId: true,
+          creditsGranted: true,
+          validityDays: true,
+          trialDurationDays: true,
+          sortOrder: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+          prices: {
+            where: { countryCode: { in: targetCountries } },
+            orderBy: { createdAt: 'desc' },
+            select: PLAN_PRICE_SELECT,
+          },
         },
-      },
-      orderBy: { sortOrder: 'asc' },
-    });
+        orderBy: { sortOrder: 'asc' },
+      }),
+      isNonDefaultCountry
+        ? this.prisma.paymentGatewayRoute.findMany({
+            where: { countryCode: resolvedCountryCode, enabled: true },
+            select: { minAmount: true, maxAmount: true },
+          })
+        : Promise.resolve([]),
+    ]);
 
     const now = new Date();
     return plans.map((plan) => {
-      const resolvedPrices = plan.prices.filter(
-        (price) => price.countryCode === resolvedCountryCode,
-      );
-
-      const rawActivePrices =
-        resolvedPrices.length > 0
-          ? resolvedPrices
-          : plan.prices.filter(
-              (price) => price.countryCode === defaultCountryCode,
+      let selectedPrice = isNonDefaultCountry
+        ? plan.prices.find((price) => {
+            if (price.countryCode.toUpperCase() !== resolvedCountryCode) {
+              return false;
+            }
+            const { amountInSmallestUnit } = computePromotionalPricing(
+              price,
+              now,
             );
+            return countryRoutes.some((route) =>
+              isRouteEligibleForAmount(route, amountInSmallestUnit),
+            );
+          })
+        : undefined;
+
+      if (!selectedPrice) {
+        selectedPrice = plan.prices.find(
+          (price) => price.countryCode.toUpperCase() === defaultCountryCode,
+        );
+      }
 
       return {
         ...plan,
-        prices: rawActivePrices.map((p) => formatPriceForDisplay(p, now)),
+        prices: selectedPrice
+          ? [formatPriceForDisplay(selectedPrice, now)]
+          : [],
       };
     });
   }

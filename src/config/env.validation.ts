@@ -169,7 +169,7 @@ export const envValidationSchema = Joi.object({
     Joi.string().required(),
     Joi.string().optional(),
   ),
-  DEFAULT_COUNTRY_CODE: Joi.string().length(2).uppercase().default('IN'),
+  DEFAULT_COUNTRY_CODE: Joi.string().length(2).uppercase().default('US'),
   APPLE_BUNDLE_ID: Joi.string().default('com.breathaway.app'),
   APPLE_ROOT_CA_PEM: Joi.string().optional(),
   GOOGLE_PACKAGE_NAME: Joi.string().optional(),
