@@ -346,6 +346,38 @@ describe('envValidationSchema', () => {
       expect(error?.message).toContain('"OTP_TTL" must be a positive number');
     });
 
+    it('should accept valid JWT duration strings and reject invalid JWT_EXPIRES_IN or JWT_REFRESH_EXPIRES_IN formats', () => {
+      for (const duration of ['60m', '1h', '3600s', '3600', '14d', '1w']) {
+        const { error, value } = envValidationSchema.validate(
+          {
+            ...baseValidEnv,
+            JWT_EXPIRES_IN: duration,
+            JWT_REFRESH_EXPIRES_IN: duration,
+          },
+          envValidationOptions,
+        );
+        expect(error).toBeUndefined();
+        expect(value.JWT_EXPIRES_IN).toBe(duration);
+        expect(value.JWT_REFRESH_EXPIRES_IN).toBe(duration);
+      }
+
+      for (const invalid of ['15min', '0m', '-5m', 'abc']) {
+        const { error } = envValidationSchema.validate(
+          { ...baseValidEnv, JWT_EXPIRES_IN: invalid },
+          envValidationOptions,
+        );
+        expect(error).toBeDefined();
+        expect(error?.message).toContain('"JWT_EXPIRES_IN"');
+      }
+
+      const { error: refreshError } = envValidationSchema.validate(
+        { ...baseValidEnv, JWT_REFRESH_EXPIRES_IN: '0d' },
+        envValidationOptions,
+      );
+      expect(refreshError).toBeDefined();
+      expect(refreshError?.message).toContain('"JWT_REFRESH_EXPIRES_IN"');
+    });
+
     it('should fail when CREDIT_EXPIRY_DAYS is not positive', () => {
       const { error } = envValidationSchema.validate(
         { ...baseValidEnv, CREDIT_EXPIRY_DAYS: '0' },

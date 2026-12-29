@@ -1,4 +1,8 @@
-import { DateUtil, formatDate } from '../../utils/date.utils';
+import {
+  DateUtil,
+  formatDate,
+  parseDurationToSeconds,
+} from '../../utils/date.utils';
 
 describe('Date Utils', () => {
   describe('formatDate', () => {
@@ -74,6 +78,25 @@ describe('Date Utils', () => {
       const result = DateUtil.subtractDays(initialDate, -7);
 
       expect(result.toISOString()).toBe(expectedDate.toISOString());
+    });
+  });
+
+  describe('parseDurationToSeconds', () => {
+    it('parses all supported duration units into seconds', () => {
+      expect(parseDurationToSeconds('30s', 100)).toBe(30);
+      expect(parseDurationToSeconds('60m', 100)).toBe(3600);
+      expect(parseDurationToSeconds('1h', 100)).toBe(3600);
+      expect(parseDurationToSeconds('14d', 100)).toBe(14 * 86400);
+      expect(parseDurationToSeconds('2w', 100)).toBe(2 * 604800);
+      expect(parseDurationToSeconds('1y', 100)).toBe(31536000);
+      expect(parseDurationToSeconds('900', 100)).toBe(900);
+    });
+
+    it('returns fallback seconds for empty or invalid duration strings', () => {
+      expect(parseDurationToSeconds(undefined, 3600)).toBe(3600);
+      expect(parseDurationToSeconds('', 3600)).toBe(3600);
+      expect(parseDurationToSeconds('15min', 3600)).toBe(3600);
+      expect(parseDurationToSeconds('invalid', 3600)).toBe(3600);
     });
   });
 });
