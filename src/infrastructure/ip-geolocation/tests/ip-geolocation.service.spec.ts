@@ -303,6 +303,22 @@ describe('IpGeolocationService', () => {
         30 * 24 * 60 * 60,
       );
     });
+
+    it('should fall back to cached full-location Redis entry when dedicated country key misses', async () => {
+      // Arrange
+      mockRedisService.get
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(
+          JSON.stringify({ countryCode: 'sg', city: 'Singapore' }),
+        );
+
+      // Act
+      const result = await service.getCountryCodeByIp('1.1.1.1');
+
+      // Assert
+      expect(result).toBe('SG');
+      expect(mockHttpClient.get).not.toHaveBeenCalled();
+    });
   });
 
   describe('getLocationByIp', () => {

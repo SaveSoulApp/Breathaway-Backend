@@ -349,15 +349,17 @@ export class PaymentRoutesService extends BaseService {
 
       const existingRoutes = await tx.paymentGatewayRoute.findMany({
         where: { countryCode },
-        select: { id: true },
+        select: { id: true, priority: true },
       });
 
-      const existingIds = new Set(existingRoutes.map((r) => r.id));
+      const priorityById = new Map(
+        existingRoutes.map((r) => [r.id, r.priority]),
+      );
 
       if (
         dto.routeIds.length !== existingRoutes.length ||
         new Set(dto.routeIds).size !== existingRoutes.length ||
-        !dto.routeIds.every((id) => existingIds.has(id))
+        !dto.routeIds.every((id) => priorityById.has(id))
       ) {
         throw new InvalidReorderPayloadException(
           `The routeIds array must contain all ${existingRoutes.length} route IDs for country '${countryCode}' without omissions or duplicates.`,
@@ -365,10 +367,14 @@ export class PaymentRoutesService extends BaseService {
       }
 
       for (let index = 0; index < dto.routeIds.length; index++) {
-        await tx.paymentGatewayRoute.update({
-          where: { id: dto.routeIds[index] },
-          data: { priority: index + 1 },
-        });
+        const routeId = dto.routeIds[index];
+        const desiredPriority = index + 1;
+        if (priorityById.get(routeId) !== desiredPriority) {
+          await tx.paymentGatewayRoute.update({
+            where: { id: routeId },
+            data: { priority: desiredPriority },
+          });
+        }
       }
 
       await this.verifyUniquePriorities(tx, countryCode);

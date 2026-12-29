@@ -90,7 +90,7 @@ export class IpGeolocationService extends BaseService {
       return null;
     }
 
-    // 1. Check Redis cache first (sub-millisecond return)
+    // 1. Check Redis cache first (dedicated country cache, then full-location cache)
     const cacheKey = `${IP_GEO_COUNTRY_CACHE_PREFIX}${cleanIp}`;
     if (this.redisService?.isConfigured) {
       try {
@@ -102,6 +102,24 @@ export class IpGeolocationService extends BaseService {
           const normalizedCached = cached.trim().toUpperCase();
           if (normalizedCached.length === 2) {
             return normalizedCached;
+          }
+        }
+
+        const cachedLocationRaw = await this.redisService.get(
+          `${IP_GEO_CACHE_PREFIX}${cleanIp}`,
+        );
+        if (cachedLocationRaw) {
+          if (cachedLocationRaw === IP_GEO_NEG_CACHE_SENTINEL) {
+            return null;
+          }
+          const parsedLocation = JSON.parse(
+            cachedLocationRaw,
+          ) as Partial<IpLocation>;
+          const locationCountry = parsedLocation.countryCode
+            ?.trim()
+            .toUpperCase();
+          if (locationCountry && locationCountry.length === 2) {
+            return locationCountry;
           }
         }
       } catch (err) {

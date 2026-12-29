@@ -20,6 +20,10 @@ import {
 import { DateUtil } from '@common/utils/date.utils';
 import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
+import {
+  computePromotionalPricing,
+  isRouteEligibleForAmount,
+} from '@common/utils/pricing.utils';
 import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
@@ -790,14 +794,11 @@ export class PaymentsService extends BaseService {
       );
 
       if (candidatePrice) {
-        const candidateAmounts = this.computePriceAmounts(candidatePrice, now);
+        const candidateAmounts = computePromotionalPricing(candidatePrice, now);
         const candidateRoute = routes.find(
           (r) =>
             r.countryCode.toUpperCase() === normalizedCountryCode &&
-            this.isRouteEligibleForAmount(
-              r,
-              candidateAmounts.amountInSmallestUnit,
-            ),
+            isRouteEligibleForAmount(r, candidateAmounts.amountInSmallestUnit),
         );
 
         if (candidateRoute) {
@@ -825,11 +826,11 @@ export class PaymentsService extends BaseService {
       throw new SubscriptionPlanPriceNotFoundException();
     }
 
-    const defaultAmounts = this.computePriceAmounts(defaultPrice, now);
+    const defaultAmounts = computePromotionalPricing(defaultPrice, now);
     const defaultRoute = routes.find(
       (r) =>
         r.countryCode.toUpperCase() === defaultCountryCode &&
-        this.isRouteEligibleForAmount(r, defaultAmounts.amountInSmallestUnit),
+        isRouteEligibleForAmount(r, defaultAmounts.amountInSmallestUnit),
     );
 
     if (!defaultRoute) {
@@ -848,63 +849,6 @@ export class PaymentsService extends BaseService {
       ...defaultAmounts,
       effectiveCountryCode: defaultPrice.countryCode.toUpperCase(),
     };
-  }
-
-  private computePriceAmounts(
-    planPrice: {
-      originalPrice: Prisma.Decimal | number;
-      discountedPrice: Prisma.Decimal | number | null;
-      discountStartsAt: Date | null;
-      discountEndsAt: Date | null;
-    },
-    now: Date,
-  ) {
-    const isDiscountActive = Boolean(
-      planPrice.discountedPrice !== null &&
-      planPrice.discountStartsAt !== null &&
-      planPrice.discountEndsAt !== null &&
-      now >= planPrice.discountStartsAt &&
-      now <= planPrice.discountEndsAt,
-    );
-
-    const basePrice = planPrice.originalPrice;
-    const effectivePrice = isDiscountActive
-      ? Number(planPrice.discountedPrice)
-      : Number(basePrice);
-
-    const amountInSmallestUnit = Math.round(effectivePrice * 100);
-    const originalAmountInSmallestUnit = Math.round(Number(basePrice) * 100);
-    const discountAmountInSmallestUnit = Math.max(
-      0,
-      originalAmountInSmallestUnit - amountInSmallestUnit,
-    );
-
-    return {
-      amountInSmallestUnit,
-      originalAmountInSmallestUnit,
-      discountAmountInSmallestUnit,
-    };
-  }
-
-  private isRouteEligibleForAmount(
-    route: { minAmount?: number | null; maxAmount?: number | null },
-    amount: number,
-  ): boolean {
-    if (
-      route.minAmount !== undefined &&
-      route.minAmount !== null &&
-      amount < route.minAmount
-    ) {
-      return false;
-    }
-    if (
-      route.maxAmount !== undefined &&
-      route.maxAmount !== null &&
-      amount > route.maxAmount
-    ) {
-      return false;
-    }
-    return true;
   }
 
   private async resolveUserContact(

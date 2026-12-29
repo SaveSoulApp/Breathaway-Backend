@@ -715,7 +715,10 @@ describe('PaymentRoutesService', () => {
       const route1 = { ...mockRoute, id: 'r1', priority: 2 };
       const route2 = { ...mockRoute, id: 'r2', priority: 1 };
       prisma.paymentGatewayRoute.findMany
-        .mockResolvedValueOnce([{ id: 'r1' }, { id: 'r2' }] as any)
+        .mockResolvedValueOnce([
+          { id: 'r1', priority: 2 },
+          { id: 'r2', priority: 1 },
+        ] as any)
         .mockResolvedValueOnce([{ priority: 1 }, { priority: 2 }] as any)
         .mockResolvedValueOnce([
           { ...route1, priority: 1 },
@@ -741,6 +744,29 @@ describe('PaymentRoutesService', () => {
         where: { id: 'r2' },
         data: { priority: 2 },
       });
+    });
+
+    it('should skip updates for routes already at their target priority during reorder', async () => {
+      // Arrange
+      const route1 = { ...mockRoute, id: 'r1', priority: 1 };
+      const route2 = { ...mockRoute, id: 'r2', priority: 2 };
+      prisma.paymentGatewayRoute.findMany
+        .mockResolvedValueOnce([
+          { id: 'r1', priority: 1 },
+          { id: 'r2', priority: 2 },
+        ] as any)
+        .mockResolvedValueOnce([{ priority: 1 }, { priority: 2 }] as any)
+        .mockResolvedValueOnce([route1, route2] as any);
+
+      // Act
+      const result = await service.reorderRoutes({
+        countryCode: 'IN',
+        routeIds: ['r1', 'r2'],
+      });
+
+      // Assert
+      expect(result).toHaveLength(2);
+      expect(prisma.paymentGatewayRoute.update).not.toHaveBeenCalled();
     });
 
     it('should throw InvalidReorderPayloadException if routeIds length or IDs do not match', async () => {
