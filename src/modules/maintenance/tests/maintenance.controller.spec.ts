@@ -26,6 +26,7 @@ describe('MaintenanceController', () => {
       expireSubscriptions: jest.fn(),
       warnExpiringCreditBundles: jest.fn(),
       purgeExpiredUserSessions: jest.fn(),
+      purgeOldNotifications: jest.fn(),
     };
 
     const mockReconciliationService = {
@@ -178,6 +179,22 @@ describe('MaintenanceController', () => {
 
       // Assert
       expect(service.purgeExpiredUserSessions).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('purgeOldNotifications', () => {
+    it('should invoke maintenanceService.purgeOldNotifications', async () => {
+      // Arrange
+      service.purgeOldNotifications.mockResolvedValue({
+        deletedCount: 25,
+        cutoffDate: '2026-09-27T00:00:00.000Z',
+      });
+
+      // Act
+      await controller.purgeOldNotifications();
+
+      // Assert
+      expect(service.purgeOldNotifications).toHaveBeenCalledTimes(1);
     });
   });
 

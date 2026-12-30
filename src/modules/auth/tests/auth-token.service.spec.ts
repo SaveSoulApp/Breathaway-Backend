@@ -7,7 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
-import { User } from '@prisma/client';
+import { User, UserStatus } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
 import { LoggerService } from '@core/logger';
@@ -15,6 +15,10 @@ import { PrismaService } from '@infrastructure/database/prisma.service';
 import { RedisService } from '@infrastructure/redis';
 import { AuditActionType } from '@modules/audit/dto';
 
+import {
+  AccountBannedException,
+  AccountSuspendedException,
+} from '../application/exceptions';
 import {
   AUTH_REFRESH_GRACE_PREFIX,
   ROTATION_GRACE_PERIOD_MS,
@@ -52,6 +56,10 @@ describe('AuthTokenService', () => {
   const mockUser: User = {
     id: 'user-auth-123',
     countryCode: 'US',
+    status: UserStatus.ACTIVE,
+    suspendedUntil: null,
+    bannedAt: null,
+    statusReason: null,
     deletedAt: null,
     createdAt: new Date('2024-01-01T00:00:00.000Z'),
   };
@@ -430,6 +438,61 @@ describe('AuthTokenService', () => {
       await expect(
         service.refreshToken({ refreshToken: 'recent-refresh-token' }),
       ).rejects.toThrow('User account is invalid or has been deactivated');
+    });
+
+    it('should reject refreshToken with AccountBannedException when user is BANNED', async () => {
+      // Arrange
+      jwtService.verify.mockReturnValue({
+        sub: 'user-auth-123',
+        jti: 'active-jti',
+        familyId: 'family-1',
+        token_type: 'refresh',
+      });
+      prisma.userSession.findUnique.mockResolvedValue({
+        id: 'session-1',
+        userId: 'user-auth-123',
+        jti: 'active-jti',
+        familyId: 'family-1',
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 100000),
+      });
+      prisma.user.findFirst.mockResolvedValue({
+        ...mockUser,
+        status: UserStatus.BANNED,
+      });
+
+      // Act & Assert
+      await expect(
+        service.refreshToken({ refreshToken: 'valid-refresh-token' }),
+      ).rejects.toThrow(AccountBannedException);
+    });
+
+    it('should reject refreshToken with AccountSuspendedException when user is actively SUSPENDED', async () => {
+      // Arrange
+      jwtService.verify.mockReturnValue({
+        sub: 'user-auth-123',
+        jti: 'active-jti',
+        familyId: 'family-1',
+        token_type: 'refresh',
+      });
+      prisma.userSession.findUnique.mockResolvedValue({
+        id: 'session-1',
+        userId: 'user-auth-123',
+        jti: 'active-jti',
+        familyId: 'family-1',
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 100000),
+      });
+      prisma.user.findFirst.mockResolvedValue({
+        ...mockUser,
+        status: UserStatus.SUSPENDED,
+        suspendedUntil: new Date(Date.now() + 60000),
+      });
+
+      // Act & Assert
+      await expect(
+        service.refreshToken({ refreshToken: 'valid-refresh-token' }),
+      ).rejects.toThrow(AccountSuspendedException);
     });
 
     it('should trigger reuse detection and revoke family when an already-revoked token is presented after grace window', async () => {

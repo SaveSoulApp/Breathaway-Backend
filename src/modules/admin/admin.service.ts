@@ -33,6 +33,7 @@ export const TRUNCATED_DATABASE_TABLES = [
   'User',
   'UserLegalConsent',
   'UserProfile',
+  'UserReport',
   'UserSession',
   'UserSubscription',
   'WhatsAppDeliveryTracker',
@@ -187,6 +188,7 @@ export class AdminService extends BaseService {
           "User",
           "UserLegalConsent",
           "UserProfile",
+          "UserReport",
           "UserSession",
           "UserSubscription",
           "WhatsAppDeliveryTracker"

@@ -26,6 +26,8 @@ export const DOMAIN_EXCEPTION_HTTP_MAP: Record<string, HttpStatus> = {
   AlreadyBlockedException: HttpStatus.CONFLICT,
   BlockNotFoundException: HttpStatus.NOT_FOUND,
   AccountAlreadyExistsException: HttpStatus.CONFLICT,
+  AccountBannedException: HttpStatus.FORBIDDEN,
+  AccountSuspendedException: HttpStatus.FORBIDDEN,
   RegistrationPendingException: HttpStatus.CONFLICT,
   AccountNotFoundException: HttpStatus.NOT_FOUND,
   UnverifiedAccountException: HttpStatus.UNAUTHORIZED,

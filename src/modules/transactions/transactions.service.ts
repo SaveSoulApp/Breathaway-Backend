@@ -4,6 +4,7 @@ import {
   PaymentGateway,
   Prisma,
   Transaction,
+  TransactionType,
 } from '@prisma/client';
 
 import { SortOrder } from '@common/enums';
@@ -199,12 +200,17 @@ export class TransactionsService extends BaseService {
     gateway: PaymentGateway,
     gatewayTransactionId: string,
     tx?: Prisma.TransactionClient,
+    type: TransactionType = TransactionType.PURCHASE,
   ): Promise<Transaction | null> {
     const client = tx ?? this.prisma;
 
     return client.transaction.findUnique({
       where: {
-        gateway_gatewayTransactionId: { gateway, gatewayTransactionId },
+        gateway_gatewayTransactionId_type: {
+          gateway,
+          gatewayTransactionId,
+          type,
+        },
       },
     });
   }

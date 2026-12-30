@@ -1,11 +1,16 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { UserStatus } from '@prisma/client';
 import { Test, TestingModule } from '@nestjs/testing';
 
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { RedisService } from '@infrastructure/redis';
 
+import {
+  AccountBannedException,
+  AccountSuspendedException,
+} from '../application/exceptions';
 import { JwtAuthCacheService } from '../services/jwt-auth-cache.service';
 import { JwtStrategy } from '../strategies/jwt.strategy';
 
@@ -124,7 +129,67 @@ describe('JwtStrategy', () => {
       });
       expect(prisma.user.findFirst).toHaveBeenCalledWith({
         where: { id: 'user-uuid-1', deletedAt: null },
-        select: { id: true },
+        select: { id: true, status: true, suspendedUntil: true },
+      });
+      expect(jwtAuthCacheService.setUserActive).toHaveBeenCalledWith(
+        'user-uuid-1',
+        'jti-token-xyz',
+      );
+    });
+
+    it('should throw AccountBannedException when user status is BANNED', async () => {
+      // Arrange
+      jwtAuthCacheService.isUserActive.mockResolvedValue(false);
+      jwtAuthCacheService.isTokenRevoked.mockResolvedValue(false);
+      prisma.user.findFirst.mockResolvedValue({
+        id: 'user-uuid-1',
+        status: UserStatus.BANNED,
+        suspendedUntil: null,
+      });
+
+      // Act & Assert
+      await expect(strategy.validate(payload)).rejects.toThrow(
+        AccountBannedException,
+      );
+      expect(jwtAuthCacheService.setUserActive).not.toHaveBeenCalled();
+    });
+
+    it('should throw AccountSuspendedException when user status is SUSPENDED and active', async () => {
+      // Arrange
+      jwtAuthCacheService.isUserActive.mockResolvedValue(false);
+      jwtAuthCacheService.isTokenRevoked.mockResolvedValue(false);
+      prisma.user.findFirst.mockResolvedValue({
+        id: 'user-uuid-1',
+        status: UserStatus.SUSPENDED,
+        suspendedUntil: new Date(Date.now() + 60_000),
+      });
+
+      // Act & Assert
+      await expect(strategy.validate(payload)).rejects.toThrow(
+        AccountSuspendedException,
+      );
+      expect(jwtAuthCacheService.setUserActive).not.toHaveBeenCalled();
+    });
+
+    it('should allow authentication when a SUSPENDED user suspension window has expired', async () => {
+      // Arrange
+      jwtAuthCacheService.isUserActive.mockResolvedValue(false);
+      jwtAuthCacheService.isTokenRevoked.mockResolvedValue(false);
+      prisma.user.findFirst.mockResolvedValue({
+        id: 'user-uuid-1',
+        status: UserStatus.SUSPENDED,
+        suspendedUntil: new Date(Date.now() - 60_000),
+      });
+
+      // Act
+      const result = await strategy.validate(payload);
+
+      // Assert
+      expect(result).toEqual({
+        userId: 'user-uuid-1',
+        email: 'test@example.com',
+        jti: 'jti-token-xyz',
+        familyId: 'family-uuid-1',
       });
       expect(jwtAuthCacheService.setUserActive).toHaveBeenCalledWith(
         'user-uuid-1',
@@ -318,7 +383,7 @@ describe('JwtStrategy', () => {
       });
       expect(integrationPrisma.user.findFirst).toHaveBeenCalledWith({
         where: { id: 'user-uuid-1', deletedAt: null },
-        select: { id: true },
+        select: { id: true, status: true, suspendedUntil: true },
       });
       expect(mockLogger.warn).toHaveBeenCalledWith(
         'Failed to query user active cache in Redis, falling back to database',

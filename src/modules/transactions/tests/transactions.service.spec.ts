@@ -292,9 +292,10 @@ describe('TransactionsService', () => {
       expect(result).toEqual(mockTransaction);
       expect(prisma.transaction.findUnique).toHaveBeenCalledWith({
         where: {
-          gateway_gatewayTransactionId: {
+          gateway_gatewayTransactionId_type: {
             gateway: PaymentGateway.REVENUECAT,
             gatewayTransactionId: 'test_1788885960147_51a83d84',
+            type: TransactionType.PURCHASE,
           },
         },
       });

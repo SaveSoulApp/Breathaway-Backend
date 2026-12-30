@@ -61,6 +61,21 @@ export class ReportsService extends BaseService {
     return Number(value.toFixed(2));
   }
 
+  /**
+   * Counts distinct non-deleted users with a session created since `since`
+   * directly inside PostgreSQL without materializing user IDs in Node heap.
+   */
+  private async countActiveUsersSince(since: Date): Promise<number> {
+    const raw = await this.prisma.$queryRaw<Array<{ count: bigint }>>`
+      SELECT COUNT(DISTINCT s."userId") AS count
+      FROM "UserSession" s
+      INNER JOIN "User" u ON s."userId" = u."id"
+      WHERE s."createdAt" >= ${since}
+        AND u."deletedAt" IS NULL
+    `;
+    return raw.length > 0 ? Number(raw[0].count) : 0;
+  }
+
   // ─────────────────────────────────────────────────────────────
   // 1. DASHBOARD SUMMARY (EXECUTIVE KPI BANNERS)
   // ─────────────────────────────────────────────────────────────
@@ -87,7 +102,7 @@ export class ReportsService extends BaseService {
 
     const [
       totalUsers,
-      activeSessionsUsers,
+      active30d,
       completedProfiles,
       totalGrossRevenueAgg,
       periodRevenueAgg,
@@ -105,14 +120,7 @@ export class ReportsService extends BaseService {
     ] = await Promise.all([
       // Users
       this.prisma.user.count({ where: { deletedAt: null } }),
-      this.prisma.userSession.findMany({
-        where: {
-          createdAt: { gte: thirtyDaysAgo },
-          user: { deletedAt: null },
-        },
-        distinct: ['userId'],
-        select: { userId: true },
-      }),
+      this.countActiveUsersSince(thirtyDaysAgo),
       this.prisma.userProfile.count({
         where: { user: { deletedAt: null } },
       }),
@@ -166,7 +174,6 @@ export class ReportsService extends BaseService {
       `,
     ]);
 
-    const active30d = activeSessionsUsers.length;
     const completionRatePercent =
       totalUsers > 0 ? this.round2((completedProfiles / totalUsers) * 100) : 0;
     const matchConversionRatePercent =
@@ -236,7 +243,7 @@ export class ReportsService extends BaseService {
 
     const [
       totalUsers,
-      activeSessionsUsers,
+      active30d,
       completedProfiles,
       demographicsGroup,
       ageBracketsRaw,
@@ -247,14 +254,7 @@ export class ReportsService extends BaseService {
       appVersionsRaw,
     ] = await Promise.all([
       this.prisma.user.count({ where: { deletedAt: null } }),
-      this.prisma.userSession.findMany({
-        where: {
-          createdAt: { gte: thirtyDaysAgo },
-          user: { deletedAt: null },
-        },
-        distinct: ['userId'],
-        select: { userId: true },
-      }),
+      this.countActiveUsersSince(thirtyDaysAgo),
       this.prisma.userProfile.count({
         where: { user: { deletedAt: null } },
       }),
@@ -404,7 +404,7 @@ export class ReportsService extends BaseService {
 
     return {
       total: totalUsers,
-      active30d: activeSessionsUsers.length,
+      active30d,
       completedProfiles,
       demographics: {
         gender: {

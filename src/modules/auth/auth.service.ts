@@ -55,6 +55,7 @@ import {
   isPhoneAuthMethod,
   sanitizeEmail,
 } from './utils/auth-method.utils';
+import { assertUserStatusActive } from './utils/user-status.utils';
 
 /**
  * Orchestrates the full authentication lifecycle — sign-up, sign-in, social auth,
@@ -317,6 +318,7 @@ export class AuthService extends BaseService {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: credential.userId },
     });
+    this.assertAccountCanAuthenticate(user, ctx);
     this.logger.debug('User record fetched', {
       ...ctx,
       step: 'fetch_user',
@@ -505,6 +507,7 @@ export class AuthService extends BaseService {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: credential.userId },
     });
+    this.assertAccountCanAuthenticate(user, ctx);
 
     this.logger.event(LOG_EVENT.USER_AUTHENTICATED, {
       ...ctx,
@@ -903,6 +906,8 @@ export class AuthService extends BaseService {
       throw new UserNotFoundException();
     }
 
+    this.assertAccountCanAuthenticate(credential.user, ctx);
+
     this.logger.debug('Dev login complete', {
       ...ctx,
       step: 'complete',
@@ -920,6 +925,32 @@ export class AuthService extends BaseService {
     const { authMethod, decodedToken } =
       await this.firebaseAdmin.validateFirebaseToken(uid, uidToken);
     return { authMethod, decodedToken };
+  }
+
+  private assertAccountCanAuthenticate(
+    user: User,
+    ctx: Record<string, unknown>,
+  ): void {
+    if (user.deletedAt) {
+      this.logger.warn('Authentication failed: account is soft-deleted', {
+        ...ctx,
+        userId: user.id,
+        step: 'account_status_check',
+      });
+      throw new AccountNotFoundException();
+    }
+
+    try {
+      assertUserStatusActive(user);
+    } catch (error) {
+      this.logger.warn('Authentication rejected due to account restriction', {
+        ...ctx,
+        userId: user.id,
+        status: user.status,
+        step: 'account_status_check',
+      });
+      throw error;
+    }
   }
 
   private ensurePhoneOrEmail(method: AuthMethod) {

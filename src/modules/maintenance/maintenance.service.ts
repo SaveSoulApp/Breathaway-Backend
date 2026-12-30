@@ -22,6 +22,12 @@ const DEFAULT_USER_SESSION_RETENTION_DAYS = 7;
 /** Maximum number of expired session rows deleted per chunk to prevent long-running table locks. */
 const DEFAULT_USER_SESSION_CLEANUP_BATCH_SIZE = 5000;
 
+/** Default retention period in days for read/dismissed notifications before purging. */
+const DEFAULT_NOTIFICATION_RETENTION_DAYS = 90;
+
+/** Maximum number of old notification rows deleted per chunk to prevent long-running table locks. */
+const DEFAULT_NOTIFICATION_CLEANUP_BATCH_SIZE = 5000;
+
 /**
  * Implements scheduled data-hygiene operations that keep the database clean
  * and consistent with business rules that cannot be enforced at write time.
@@ -34,6 +40,8 @@ export class MaintenanceService extends BaseService {
   private readonly expiryBatchSize: number;
   private readonly sessionCleanupBatchSize: number;
   private readonly sessionRetentionDays: number;
+  private readonly notificationCleanupBatchSize: number;
+  private readonly notificationRetentionDays: number;
 
   constructor(
     logger: LoggerService,
@@ -53,6 +61,12 @@ export class MaintenanceService extends BaseService {
     this.sessionRetentionDays =
       this.configService.get<number>('USER_SESSION_RETENTION_DAYS') ??
       DEFAULT_USER_SESSION_RETENTION_DAYS;
+    this.notificationCleanupBatchSize =
+      this.configService.get<number>('NOTIFICATION_CLEANUP_BATCH_SIZE') ??
+      DEFAULT_NOTIFICATION_CLEANUP_BATCH_SIZE;
+    this.notificationRetentionDays =
+      this.configService.get<number>('NOTIFICATION_RETENTION_DAYS') ??
+      DEFAULT_NOTIFICATION_RETENTION_DAYS;
   }
 
   /**
@@ -363,6 +377,89 @@ export class MaintenanceService extends BaseService {
     } catch (error) {
       this.logger.error('User session retention cleanup failed', {
         step: 'purge_sessions',
+        err: serializeError(error),
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Purges old read or dismissed notifications beyond the retention threshold.
+   *
+   * Preserves unread, undismissed notifications so users never lose unseen alerts,
+   * while bounding long-term table growth via chunked deletes.
+   *
+   * @param retentionDays - Optional retention period in days (defaults to `NOTIFICATION_RETENTION_DAYS`, fallback 90 days).
+   * @returns Summary of purged records and the cutoff timestamp.
+   */
+  async purgeOldNotifications(
+    retentionDays?: number,
+  ): Promise<{ deletedCount: number; cutoffDate: string }> {
+    const daysToRetain = retentionDays ?? this.notificationRetentionDays;
+    const cutoffDate = DateUtil.subtractDays(DateUtil.now(), daysToRetain);
+    const ctx = {
+      step: 'init',
+      retentionDays: daysToRetain,
+      cutoffDate: cutoffDate.toISOString(),
+      batchSize: this.notificationCleanupBatchSize,
+    };
+
+    let totalDeleted = 0;
+    let iteration = 0;
+    let hasMore = true;
+
+    this.logger.log('Notification retention cleanup started', ctx);
+
+    try {
+      while (hasMore) {
+        iteration++;
+        const staleNotifications = await this.prisma.notification.findMany({
+          where: {
+            createdAt: { lt: cutoffDate },
+            OR: [{ isDismissed: true }, { isRead: true }],
+          },
+          select: { id: true },
+          take: this.notificationCleanupBatchSize,
+        });
+
+        if (staleNotifications.length === 0) {
+          hasMore = false;
+          break;
+        }
+
+        const ids = staleNotifications.map((n) => n.id);
+        const deleteResult = await this.prisma.notification.deleteMany({
+          where: { id: { in: ids } },
+        });
+
+        totalDeleted += deleteResult.count;
+
+        this.logger.debug('Purged chunk of old notifications', {
+          step: 'batch_deleted',
+          iteration,
+          batchCount: deleteResult.count,
+          totalDeletedSoFar: totalDeleted,
+        });
+
+        if (staleNotifications.length < this.notificationCleanupBatchSize) {
+          hasMore = false;
+        }
+      }
+
+      this.logger.log('Notification retention cleanup completed', {
+        step: 'complete',
+        totalDeleted,
+        iterations: iteration,
+        cutoffDate: cutoffDate.toISOString(),
+      });
+
+      return {
+        deletedCount: totalDeleted,
+        cutoffDate: cutoffDate.toISOString(),
+      };
+    } catch (error) {
+      this.logger.error('Notification retention cleanup failed', {
+        step: 'purge_notifications',
         err: serializeError(error),
       });
       throw error;

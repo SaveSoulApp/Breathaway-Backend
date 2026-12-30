@@ -244,3 +244,30 @@ resource "google_cloud_scheduler_job" "expire_subscriptions_job" {
     }
   }
 }
+
+# 17. Create the Purge Old Notifications Job (Runs weekly on Sunday at 03:30 AM UTC)
+resource "google_cloud_scheduler_job" "purge_old_notifications_job" {
+  name        = "purge-old-notifications-job"
+  description = "Weekly cleanup of read or dismissed notifications older than 90 days via Maintenance Service"
+  schedule    = "30 3 * * 0"
+  time_zone   = "UTC"
+  region      = var.region
+  project     = var.project_id
+
+  retry_config {
+    retry_count          = 3
+    min_backoff_duration = "10s"
+    max_backoff_duration = "300s"
+    max_doublings        = 2
+  }
+
+  http_target {
+    http_method = "POST"
+    uri         = "${data.google_cloud_run_v2_service.maintenance_service.uri}/api/v1/internal/jobs/purge-old-notifications"
+
+    oidc_token {
+      service_account_email = google_service_account.scheduler_invoker.email
+      audience              = data.google_cloud_run_v2_service.maintenance_service.uri
+    }
+  }
+}

@@ -10,6 +10,7 @@ import {
   LikeStatus,
   Prisma,
   User,
+  UserStatus,
 } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
@@ -31,7 +32,9 @@ import { PubSubPublisherService } from '@modules/pubsub/pubsub-publisher.service
 
 import {
   AccountAlreadyExistsException,
+  AccountBannedException,
   AccountNotFoundException,
+  AccountSuspendedException,
   AuthTypeMismatchException,
   CredentialAlreadyLinkedException,
   SocialAccountAlreadyLinkedException,
@@ -187,6 +190,10 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       createdAt: new Date(),
       deletedAt: null,
       countryCode: null,
+      status: UserStatus.ACTIVE,
+      suspendedUntil: null,
+      bannedAt: null,
+      statusReason: null,
     };
 
     const mockPublicValueData = {
@@ -736,6 +743,10 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       createdAt: new Date(),
       deletedAt: null,
       countryCode: null,
+      status: UserStatus.ACTIVE,
+      suspendedUntil: null,
+      bannedAt: null,
+      statusReason: null,
     };
 
     const mockPublicValueData = {
@@ -913,6 +924,10 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       createdAt: new Date(),
       deletedAt: null,
       countryCode: null,
+      status: UserStatus.ACTIVE,
+      suspendedUntil: null,
+      bannedAt: null,
+      statusReason: null,
     };
 
     const mockPublicValueData = {
@@ -1020,6 +1035,59 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       expect(prisma.identity.update).not.toHaveBeenCalled();
     });
 
+    it('should throw AccountBannedException when signing into a BANNED account', async () => {
+      firebaseService.validateFirebaseToken.mockResolvedValue({
+        decodedToken: {
+          email: 'user@example.com',
+          email_verified: true,
+        } as any,
+        authMethod: {
+          method: AuthMethod.EMAIL,
+          identifier: 'user@example.com',
+          isVerified: true,
+        },
+      });
+      prisma.authCredential.findFirst.mockResolvedValue({
+        userId: mockUser.id,
+        identityId: 'identity-123',
+      } as any);
+      prisma.identity.findUnique.mockResolvedValue({ isVerified: true } as any);
+      prisma.user.findUniqueOrThrow.mockResolvedValue({
+        ...mockUser,
+        status: UserStatus.BANNED,
+      });
+
+      await expect(service.signin(dto)).rejects.toThrow(AccountBannedException);
+    });
+
+    it('should throw AccountSuspendedException when signing into an actively SUSPENDED account', async () => {
+      firebaseService.validateFirebaseToken.mockResolvedValue({
+        decodedToken: {
+          email: 'user@example.com',
+          email_verified: true,
+        } as any,
+        authMethod: {
+          method: AuthMethod.EMAIL,
+          identifier: 'user@example.com',
+          isVerified: true,
+        },
+      });
+      prisma.authCredential.findFirst.mockResolvedValue({
+        userId: mockUser.id,
+        identityId: 'identity-123',
+      } as any);
+      prisma.identity.findUnique.mockResolvedValue({ isVerified: true } as any);
+      prisma.user.findUniqueOrThrow.mockResolvedValue({
+        ...mockUser,
+        status: UserStatus.SUSPENDED,
+        suspendedUntil: new Date(Date.now() + 3600_000),
+      });
+
+      await expect(service.signin(dto)).rejects.toThrow(
+        AccountSuspendedException,
+      );
+    });
+
     it('should auto-verify account and publish IDENTITY_CLAIMED when existing account in DB is unverified but token is verified', async () => {
       firebaseService.validateFirebaseToken.mockResolvedValue({
         decodedToken: {
@@ -1107,6 +1175,10 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       createdAt: new Date(),
       deletedAt: null,
       countryCode: null,
+      status: UserStatus.ACTIVE,
+      suspendedUntil: null,
+      bannedAt: null,
+      statusReason: null,
     };
 
     const mockPublicValueData = {
@@ -1286,6 +1358,10 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       createdAt: new Date(),
       deletedAt: null,
       countryCode: 'US',
+      status: UserStatus.ACTIVE,
+      suspendedUntil: null,
+      bannedAt: null,
+      statusReason: null,
     };
 
     beforeEach(async () => {
