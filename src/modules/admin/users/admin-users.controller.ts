@@ -3,21 +3,38 @@ import {
   Controller,
   HttpCode,
   HttpStatus,
+  Param,
+  Patch,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 
 import {
   ApiPaginatedResponse,
   ApiStandardErrors,
+  CurrentAdminEmail,
   RequireAdminTotp,
 } from '@common/decorators';
+import type { AdminAuthenticatedRequest } from '@common/decorators/current-admin-email.decorator';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard';
+import type { AdminStepUpRequest } from '@modules/admin/security/admin-totp.service';
+import {
+  UpdateUserModerationStatusRequestDto,
+  UserModerationStatusResponseDto,
+} from '@modules/user-reports/dto';
+import { UserReportsService } from '@modules/user-reports/user-reports.service';
 
 import { AdminUsersService } from './admin-users.service';
 import {
@@ -48,6 +65,7 @@ export class AdminUsersController extends BaseController {
   constructor(
     logger: LoggerService,
     private readonly adminUsersService: AdminUsersService,
+    private readonly userReportsService: UserReportsService,
   ) {
     super(logger);
   }
@@ -76,5 +94,52 @@ export class AdminUsersController extends BaseController {
     @Body() query: AdminUsersQueryRequestDto,
   ): Promise<PaginatedAdminUsersResponseDto> {
     return this.adminUsersService.findAll(query);
+  }
+
+  /**
+   * Updates a user account's moderation status (`ACTIVE`, `SUSPENDED`, or `BANNED`).
+   *
+   * @param userId - ULID of the target user account.
+   * @param dto - Target status, optional suspension expiry, and operational reason.
+   * @returns Updated moderation status snapshot.
+   */
+  @Patch(':userId/status')
+  @RequireAdminTotp('action')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Update user moderation status (Admin)',
+    description:
+      'Suspends, permanently bans, or reactivates a user account. Automatically revokes active sessions and Redis JWT cache on suspension or ban.',
+  })
+  @ApiParam({ name: 'userId', description: 'ULID of the target user account' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    type: UserModerationStatusResponseDto,
+  })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: 'Invalid moderation status or suspendedUntil timestamp.',
+  })
+  @ApiResponse({
+    status: HttpStatus.NOT_FOUND,
+    description: 'Target user not found.',
+  })
+  @SerializeExpose(UserModerationStatusResponseDto)
+  async updateModerationStatus(
+    @Param('userId') userId: string,
+    @Body() dto: UpdateUserModerationStatusRequestDto,
+    @Req() request: AdminAuthenticatedRequest & AdminStepUpRequest,
+    @CurrentAdminEmail() adminEmail?: string,
+  ): Promise<UserModerationStatusResponseDto> {
+    const adminIdentifier =
+      request.resolvedAdminUser?.id ??
+      adminEmail ??
+      request.adminUser?.sub ??
+      'system';
+    return this.userReportsService.updateUserModerationStatus(
+      userId,
+      dto,
+      adminIdentifier,
+    );
   }
 }

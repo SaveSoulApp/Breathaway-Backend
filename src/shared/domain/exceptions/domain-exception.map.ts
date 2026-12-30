@@ -90,4 +90,10 @@ export const DOMAIN_EXCEPTION_HTTP_MAP: Record<string, HttpStatus> = {
   AdminSecurityTargetNotFoundException: HttpStatus.NOT_FOUND,
   AdminSelfModificationForbiddenException: HttpStatus.BAD_REQUEST,
   AdminEmailAlreadyExistsException: HttpStatus.CONFLICT,
+  SelfReportException: HttpStatus.BAD_REQUEST,
+  ReportTargetNotFoundException: HttpStatus.NOT_FOUND,
+  AlreadyReportedException: HttpStatus.CONFLICT,
+  UserReportNotFoundException: HttpStatus.NOT_FOUND,
+  InvalidReportContextException: HttpStatus.BAD_REQUEST,
+  InvalidModerationActionException: HttpStatus.BAD_REQUEST,
 };

@@ -153,7 +153,12 @@ export type LogEvent =
 
   // ── Admin ──────────────────────────────────────────────────────────────────
   | 'ADMIN_ACCOUNT_DELETED'
-  | 'ADMIN_DATABASE_TRUNCATED';
+  | 'ADMIN_DATABASE_TRUNCATED'
+
+  // ── User Reports & Moderation ──────────────────────────────────────────────
+  | 'USER_REPORT_CREATED'
+  | 'USER_REPORT_REVIEWED'
+  | 'USER_MODERATION_UPDATED';
 
 /**
  * Constant object providing IDE autocompletion and preventing typos at call-sites.
@@ -305,4 +310,9 @@ export const LOG_EVENT = {
   // Admin
   ADMIN_ACCOUNT_DELETED: 'ADMIN_ACCOUNT_DELETED',
   ADMIN_DATABASE_TRUNCATED: 'ADMIN_DATABASE_TRUNCATED',
+
+  // User Reports & Moderation
+  USER_REPORT_CREATED: 'USER_REPORT_CREATED',
+  USER_REPORT_REVIEWED: 'USER_REPORT_REVIEWED',
+  USER_MODERATION_UPDATED: 'USER_MODERATION_UPDATED',
 } as const satisfies Record<LogEvent, LogEvent>;

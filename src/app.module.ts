@@ -64,6 +64,7 @@ import { SessionsModule } from './modules/sessions/sessions.module';
 import { SocialIdentitiesModule } from './modules/social-identities/social-identities.module';
 import { SubscriptionsModule } from './modules/subscriptions/subscriptions.module';
 import { TransactionsModule } from './modules/transactions/transactions.module';
+import { UserReportsModule } from './modules/user-reports/user-reports.module';
 import { UsersModule } from './modules/users/users.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
 
@@ -198,6 +199,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     SubscriptionsModule,
     TransactionsModule,
     PaymentsModule,
+    UserReportsModule,
     UsersModule,
   ],
   controllers: [AppController],
