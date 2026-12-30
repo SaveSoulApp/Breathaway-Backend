@@ -1,6 +1,11 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
-import { UserReportReason, UserReportStatus, UserStatus } from '@prisma/client';
+import {
+  Prisma,
+  UserReportReason,
+  UserReportStatus,
+  UserStatus,
+} from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
 import { DateUtil } from '@common/utils/date.utils';
@@ -234,6 +239,25 @@ describe('UserReportsService', () => {
         expect.objectContaining({ step: 'persist_report' }),
       );
     });
+
+    it('should translate P2002 unique violation into AlreadyReportedException', async () => {
+      // Arrange
+      const p2002 = new Prisma.PrismaClientKnownRequestError(
+        'Unique constraint failed',
+        { code: 'P2002', clientVersion: 'test' },
+      );
+      prisma.user.findFirst.mockResolvedValue({ id: reportedId } as never);
+      prisma.userReport.findFirst.mockResolvedValue(null);
+      prisma.userReport.create.mockRejectedValue(p2002);
+
+      // Act & Assert
+      await expect(
+        service.create(reporterId, {
+          reportedUserId: reportedId,
+          reason: UserReportReason.SPAM,
+        }),
+      ).rejects.toThrow(AlreadyReportedException);
+    });
   });
 
   describe('findAllForUser', () => {
@@ -291,6 +315,12 @@ describe('UserReportsService', () => {
         id: reportId,
         reportedUserId: reportedId,
         reason: UserReportReason.SCAM_OR_FRAUD,
+        status: UserReportStatus.PENDING,
+        reported: {
+          id: reportedId,
+          deletedAt: null,
+          status: UserStatus.ACTIVE,
+        },
       } as never);
       prisma.userReport.update.mockResolvedValue({
         id: reportId,
@@ -335,6 +365,7 @@ describe('UserReportsService', () => {
           data: expect.objectContaining({
             status: UserStatus.BANNED,
             bannedAt: expect.any(Date),
+            statusReason: null,
           }),
         }),
       );
@@ -384,6 +415,12 @@ describe('UserReportsService', () => {
         id: reportId,
         reportedUserId: reportedId,
         reason: UserReportReason.SPAM,
+        status: UserReportStatus.PENDING,
+        reported: {
+          id: reportedId,
+          deletedAt: null,
+          status: UserStatus.ACTIVE,
+        },
       } as never);
       prisma.userReport.update.mockRejectedValue(dbError);
 
@@ -398,6 +435,118 @@ describe('UserReportsService', () => {
       expect(mockLogger.error).toHaveBeenCalledWith(
         'Failed to review user report',
         expect.objectContaining({ step: 'persist_review' }),
+      );
+    });
+
+    it('should reject modifying an already finalized report', async () => {
+      // Arrange
+      prisma.userReport.findUnique.mockResolvedValue({
+        id: reportId,
+        reportedUserId: reportedId,
+        reason: UserReportReason.SPAM,
+        status: UserReportStatus.DISMISSED,
+        reported: {
+          id: reportedId,
+          deletedAt: null,
+          status: UserStatus.ACTIVE,
+        },
+      } as never);
+
+      // Act & Assert
+      await expect(
+        service.reviewReport(
+          reportId,
+          { status: UserReportStatus.UNDER_REVIEW },
+          'admin-1',
+        ),
+      ).rejects.toThrow(InvalidModerationActionException);
+    });
+
+    it('should reject downgrading an already BANNED user to SUSPENDED', async () => {
+      // Arrange
+      prisma.userReport.findUnique.mockResolvedValue({
+        id: reportId,
+        reportedUserId: reportedId,
+        reason: UserReportReason.HARASSMENT,
+        status: UserReportStatus.UNDER_REVIEW,
+        reported: {
+          id: reportedId,
+          deletedAt: null,
+          status: UserStatus.BANNED,
+        },
+      } as never);
+
+      // Act & Assert
+      await expect(
+        service.reviewReport(
+          reportId,
+          {
+            status: UserReportStatus.RESOLVED_ACTION_TAKEN,
+            moderationAction: UserModerationAction.SUSPEND,
+          },
+          'admin-1',
+        ),
+      ).rejects.toThrow(InvalidModerationActionException);
+    });
+
+    it('should preserve existing reviewNotes when omitted and still call revokeUser if revokeAllBefore fails', async () => {
+      // Arrange
+      const now = DateUtil.now();
+      jwtAuthCacheService.revokeAllBefore.mockRejectedValueOnce(
+        new Error('Redis timeout'),
+      );
+      prisma.userReport.findUnique.mockResolvedValue({
+        id: reportId,
+        reportedUserId: reportedId,
+        reason: UserReportReason.HARASSMENT,
+        status: UserReportStatus.UNDER_REVIEW,
+        reported: {
+          id: reportedId,
+          deletedAt: null,
+          status: UserStatus.ACTIVE,
+        },
+      } as never);
+      prisma.userReport.update.mockResolvedValue({
+        id: reportId,
+        reporterUserId: reporterId,
+        reportedUserId: reportedId,
+        reason: UserReportReason.HARASSMENT,
+        description: null,
+        roomId: null,
+        messageId: null,
+        status: UserReportStatus.RESOLVED_ACTION_TAKEN,
+        reviewedByAdminId: 'admin-1',
+        reviewNotes: 'Previous notes',
+        reviewedAt: now,
+        createdAt: now,
+        updatedAt: now,
+        reported: { status: UserStatus.BANNED },
+      } as never);
+      prisma.user.update.mockResolvedValue({
+        id: reportedId,
+        status: UserStatus.BANNED,
+        suspendedUntil: null,
+        bannedAt: now,
+        statusReason: null,
+      } as never);
+
+      // Act
+      await service.reviewReport(
+        reportId,
+        {
+          status: UserReportStatus.RESOLVED_ACTION_TAKEN,
+          moderationAction: UserModerationAction.BAN,
+        },
+        'admin-1',
+      );
+
+      // Assert
+      const updateCall = prisma.userReport.update.mock.calls[0][0];
+      expect(updateCall.data).not.toHaveProperty('reviewNotes');
+      expect(jwtAuthCacheService.revokeUser).toHaveBeenCalledWith(reportedId);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'Failed to revoke active user JWT cache in Redis',
+        expect.objectContaining({ step: 'revoke_jwt_cache' }),
       );
     });
   });

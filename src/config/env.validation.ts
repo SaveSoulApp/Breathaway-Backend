@@ -311,6 +311,11 @@ export const envValidationSchema = Joi.object({
     .integer()
     .positive()
     .default(500),
+  NOTIFICATION_RETENTION_DAYS: Joi.number().integer().positive().default(90),
+  NOTIFICATION_CLEANUP_BATCH_SIZE: Joi.number()
+    .integer()
+    .positive()
+    .default(5000),
   DSAR_EXPORT_BUCKET_NAME: Joi.string().optional(),
   DSAR_EXPORT_RETENTION_DAYS: Joi.number().integer().min(1).max(30).default(7),
   DSAR_SIGNED_URL_TTL_MINUTES: Joi.number()

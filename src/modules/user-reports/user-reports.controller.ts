@@ -25,6 +25,7 @@ import {
 } from '@common/decorators';
 import { JwtAuthGuard } from '@common/guards';
 import { SerializeExpose } from '@common/interceptors';
+import { ParseUlidPipe } from '@common/pipes';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 
@@ -130,7 +131,7 @@ export class UserReportsController extends BaseController {
   @SerializeExpose(UserReportResponseDto)
   async findOne(
     @CurrentUserId() userId: string,
-    @Param('id') id: string,
+    @Param('id', ParseUlidPipe) id: string,
   ): Promise<UserReportResponseDto> {
     return this.userReportsService.findOneForUser(id, userId);
   }

@@ -136,7 +136,6 @@ model User {
   deletedAt DateTime? @db.Timestamptz
 
   @@index([createdAt])
-  @@index([deletedAt])
   @@index([deletedAt, createdAt])
   @@index([countryCode])
   @@index([status])
@@ -620,7 +619,6 @@ model Transaction {
   updatedAt DateTime @updatedAt @db.Timestamptz
 
   @@unique([gateway, gatewayTransactionId, type])
-  @@index([gateway, gatewayTransactionId])
   @@index([userId, occurredAt(sort: Desc)])
   @@index([userPhoneHash])
   @@index([gateway, gatewayEventId])
@@ -902,7 +900,6 @@ model UserSubscription {
 
   @@unique([storePlatform, storeTransactionId])
   @@index([userId, status, createdAt(sort: Desc)])
-  @@index([status])
   @@index([status, expiresAt])
   @@index([storeTransactionId])
   @@index([expiresAt])

@@ -1160,6 +1160,35 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
       );
       expect(prisma.identity.update).not.toHaveBeenCalled();
     });
+
+    it('should reject BANNED user before auto-verifying identity or publishing IDENTITY_CLAIMED', async () => {
+      firebaseService.validateFirebaseToken.mockResolvedValue({
+        decodedToken: {
+          email: 'user@example.com',
+          email_verified: true,
+        } as any,
+        authMethod: {
+          method: AuthMethod.GOOGLE,
+          identifier: 'user@example.com',
+          isVerified: true,
+        },
+      });
+      prisma.authCredential.findFirst.mockResolvedValue({
+        userId: mockUser.id,
+        identityId: 'identity-123',
+      } as any);
+      prisma.identity.findUnique.mockResolvedValue({
+        isVerified: false,
+      } as any);
+      prisma.user.findUniqueOrThrow.mockResolvedValue({
+        ...mockUser,
+        status: UserStatus.BANNED,
+      });
+
+      await expect(service.signin(dto)).rejects.toThrow(AccountBannedException);
+      expect(prisma.identity.update).not.toHaveBeenCalled();
+      expect(pubSubPublisher.publish).not.toHaveBeenCalled();
+    });
   });
 
   describe('signInOrSignUp', () => {

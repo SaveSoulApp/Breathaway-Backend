@@ -24,9 +24,13 @@ import {
   CurrentAdminEmail,
   RequireAdminTotp,
 } from '@common/decorators';
-import type { AdminAuthenticatedRequest } from '@common/decorators/current-admin-email.decorator';
+import {
+  type AdminAuthenticatedRequest,
+  resolveAdminIdentifier,
+} from '@common/decorators/current-admin-email.decorator';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { SerializeExpose } from '@common/interceptors';
+import { ParseUlidPipe } from '@common/pipes';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard';
@@ -100,7 +104,9 @@ export class UserReportsAdminController extends BaseController {
     description: 'User report not found.',
   })
   @SerializeExpose(AdminUserReportResponseDto)
-  async findOne(@Param('id') id: string): Promise<AdminUserReportResponseDto> {
+  async findOne(
+    @Param('id', ParseUlidPipe) id: string,
+  ): Promise<AdminUserReportResponseDto> {
     return this.userReportsService.findOneForAdmin(id);
   }
 
@@ -130,16 +136,12 @@ export class UserReportsAdminController extends BaseController {
   })
   @SerializeExpose(AdminUserReportResponseDto)
   async review(
-    @Param('id') id: string,
+    @Param('id', ParseUlidPipe) id: string,
     @Body() dto: ReviewUserReportRequestDto,
     @Req() request: AdminAuthenticatedRequest & AdminStepUpRequest,
     @CurrentAdminEmail() adminEmail?: string,
   ): Promise<AdminUserReportResponseDto> {
-    const adminIdentifier =
-      request.resolvedAdminUser?.id ??
-      adminEmail ??
-      request.adminUser?.sub ??
-      'system';
+    const adminIdentifier = resolveAdminIdentifier(request, adminEmail);
     return this.userReportsService.reviewReport(id, dto, adminIdentifier);
   }
 }

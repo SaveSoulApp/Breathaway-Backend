@@ -7,8 +7,11 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   MaxLength,
 } from 'class-validator';
+
+import { ULID_PATTERN } from '@common/pipes';
 
 /**
  * Payload for `POST /user-reports`; identifies the user being reported,
@@ -23,6 +26,9 @@ export class CreateUserReportRequestDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(64)
+  @Matches(ULID_PATTERN, {
+    message: 'reportedUserId must be a valid ULID',
+  })
   reportedUserId: string;
 
   @ApiProperty({

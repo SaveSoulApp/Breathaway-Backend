@@ -6,12 +6,14 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
 } from 'class-validator';
 
 import { SortOrder } from '@common/enums';
+import { ULID_PATTERN } from '@common/pipes';
 
 /**
  * Filter and pagination parameters for `GET /admin/user-reports`.
@@ -70,6 +72,9 @@ export class AdminUserReportQueryRequestDto {
   @IsOptional()
   @IsString()
   @MaxLength(64)
+  @Matches(ULID_PATTERN, {
+    message: 'reporterUserId must be a valid ULID',
+  })
   reporterUserId?: string;
 
   @ApiPropertyOptional({
@@ -79,6 +84,9 @@ export class AdminUserReportQueryRequestDto {
   @IsOptional()
   @IsString()
   @MaxLength(64)
+  @Matches(ULID_PATTERN, {
+    message: 'reportedUserId must be a valid ULID',
+  })
   reportedUserId?: string;
 
   @ApiPropertyOptional({

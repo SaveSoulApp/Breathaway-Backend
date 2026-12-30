@@ -706,6 +706,13 @@ export class CreditsService extends BaseService {
         const ledger = await tx.creditLedger.findMany({
           where: { userId },
           orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            transactionType: true,
+            amount: true,
+            expiresAt: true,
+            createdAt: true,
+          },
         });
 
         let totalDebits = ledger
@@ -761,11 +768,11 @@ export class CreditsService extends BaseService {
         }
 
         try {
-          await tx.creditLedger.createMany({
+          const result = await tx.creditLedger.createMany({
             data: expirationsToInsert,
             skipDuplicates: true,
           });
-          return expirationsToInsert.length;
+          return result?.count ?? expirationsToInsert.length;
         } catch (error) {
           this.logger.error('Failed to expire credits for user', {
             userId,

@@ -23,9 +23,13 @@ import {
   CurrentAdminEmail,
   RequireAdminTotp,
 } from '@common/decorators';
-import type { AdminAuthenticatedRequest } from '@common/decorators/current-admin-email.decorator';
+import {
+  type AdminAuthenticatedRequest,
+  resolveAdminIdentifier,
+} from '@common/decorators/current-admin-email.decorator';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { SerializeExpose } from '@common/interceptors';
+import { ParseUlidPipe } from '@common/pipes';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard';
@@ -126,16 +130,12 @@ export class AdminUsersController extends BaseController {
   })
   @SerializeExpose(UserModerationStatusResponseDto)
   async updateModerationStatus(
-    @Param('userId') userId: string,
+    @Param('userId', ParseUlidPipe) userId: string,
     @Body() dto: UpdateUserModerationStatusRequestDto,
     @Req() request: AdminAuthenticatedRequest & AdminStepUpRequest,
     @CurrentAdminEmail() adminEmail?: string,
   ): Promise<UserModerationStatusResponseDto> {
-    const adminIdentifier =
-      request.resolvedAdminUser?.id ??
-      adminEmail ??
-      request.adminUser?.sub ??
-      'system';
+    const adminIdentifier = resolveAdminIdentifier(request, adminEmail);
     return this.userReportsService.updateUserModerationStatus(
       userId,
       dto,

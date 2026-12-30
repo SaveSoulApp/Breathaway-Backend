@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Prisma, UserReportStatus, UserStatus } from '@prisma/client';
 
 import { SortOrder } from '@common/enums';
@@ -7,7 +7,10 @@ import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
-import { runInTransactionWithPostCommit } from '@infrastructure/database/transaction.utils';
+import {
+  enqueuePostCommit,
+  runInTransactionWithPostCommit,
+} from '@infrastructure/database/transaction.utils';
 import { AuditActionType } from '@modules/audit/dto';
 import { JwtAuthCacheService } from '@modules/auth/services/jwt-auth-cache.service';
 
@@ -32,6 +35,10 @@ import {
   UserReportResponseDto,
 } from './dto';
 import { UserModerationAction } from './enums';
+
+const DEFAULT_REPORT_PAGE_SIZE = 20;
+const MAX_USER_REPORT_PAGE_SIZE = 50;
+const MAX_ADMIN_REPORT_PAGE_SIZE = 100;
 
 const USER_REPORT_SELECT = {
   id: true,
@@ -82,7 +89,7 @@ export class UserReportsService extends BaseService {
   constructor(
     logger: LoggerService,
     private readonly prisma: PrismaService,
-    @Optional() private readonly jwtAuthCacheService?: JwtAuthCacheService,
+    private readonly jwtAuthCacheService: JwtAuthCacheService,
   ) {
     super(logger);
   }
@@ -129,26 +136,6 @@ export class UserReportsService extends BaseService {
       throw new ReportTargetNotFoundException();
     }
 
-    const existingOpenReport = await this.prisma.userReport.findFirst({
-      where: {
-        reporterUserId,
-        reportedUserId,
-        status: {
-          in: [UserReportStatus.PENDING, UserReportStatus.UNDER_REVIEW],
-        },
-      },
-      select: { id: true },
-    });
-
-    if (existingOpenReport) {
-      this.logger.warn('User report rejected: open report already exists', {
-        ...ctx,
-        existingReportId: existingOpenReport.id,
-        step: 'duplicate_check',
-      });
-      throw new AlreadyReportedException();
-    }
-
     const { roomId, messageId } = await this.validateChatEvidenceContext(
       reporterUserId,
       reportedUserId,
@@ -163,19 +150,63 @@ export class UserReportsService extends BaseService {
 
     let report: UserReportResponseDto;
     try {
-      report = await this.prisma.userReport.create({
-        data: {
-          reporterUserId,
-          reportedUserId,
-          reason,
-          description,
-          roomId,
-          messageId,
-          status: UserReportStatus.PENDING,
-        },
-        select: USER_REPORT_SELECT,
+      // Lock reporter row inside the transaction so concurrent submissions for the
+      // same (reporterUserId, reportedUserId) pair serialize before checking open reports.
+      report = await this.prisma.$transaction(async (tx) => {
+        if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${reporterUserId} FOR UPDATE`;
+        }
+
+        const existingOpenReport = await tx.userReport.findFirst({
+          where: {
+            reporterUserId,
+            reportedUserId,
+            status: {
+              in: [UserReportStatus.PENDING, UserReportStatus.UNDER_REVIEW],
+            },
+          },
+          select: { id: true },
+        });
+
+        if (existingOpenReport) {
+          this.logger.warn('User report rejected: open report already exists', {
+            ...ctx,
+            existingReportId: existingOpenReport.id,
+            step: 'duplicate_check',
+          });
+          throw new AlreadyReportedException();
+        }
+
+        return tx.userReport.create({
+          data: {
+            reporterUserId,
+            reportedUserId,
+            reason,
+            description,
+            roomId,
+            messageId,
+            status: UserReportStatus.PENDING,
+          },
+          select: USER_REPORT_SELECT,
+        });
       });
     } catch (error) {
+      if (error instanceof AlreadyReportedException) {
+        throw error;
+      }
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        this.logger.warn(
+          'User report rejected on unique open-report constraint',
+          {
+            ...ctx,
+            step: 'duplicate_check',
+          },
+        );
+        throw new AlreadyReportedException();
+      }
       this.logger.error('Failed to persist user report', {
         ...ctx,
         step: 'persist_report',
@@ -211,8 +242,13 @@ export class UserReportsService extends BaseService {
     reporterUserId: string,
     query: UserReportListQueryRequestDto,
   ): Promise<PaginatedUserReportsResponseDto> {
-    const { page = 1, limit = 20, status, sortOrder = SortOrder.DESC } = query;
-    const safeLimit = Math.min(50, Math.max(1, limit));
+    const {
+      page = 1,
+      limit = DEFAULT_REPORT_PAGE_SIZE,
+      status,
+      sortOrder = SortOrder.DESC,
+    } = query;
+    const safeLimit = Math.min(MAX_USER_REPORT_PAGE_SIZE, Math.max(1, limit));
     const safePage = Math.max(1, page);
     const skip = (safePage - 1) * safeLimit;
 
@@ -279,14 +315,14 @@ export class UserReportsService extends BaseService {
   ): Promise<PaginatedAdminUserReportsResponseDto> {
     const {
       page = 1,
-      limit = 20,
+      limit = DEFAULT_REPORT_PAGE_SIZE,
       status,
       reason,
       reporterUserId,
       reportedUserId,
       sortOrder = SortOrder.ASC,
     } = query;
-    const safeLimit = Math.min(100, Math.max(1, limit));
+    const safeLimit = Math.min(MAX_ADMIN_REPORT_PAGE_SIZE, Math.max(1, limit));
     const safePage = Math.max(1, page);
     const skip = (safePage - 1) * safeLimit;
 
@@ -393,6 +429,14 @@ export class UserReportsService extends BaseService {
         id: true,
         reportedUserId: true,
         reason: true,
+        status: true,
+        reported: {
+          select: {
+            id: true,
+            deletedAt: true,
+            status: true,
+          },
+        },
       },
     });
 
@@ -404,15 +448,66 @@ export class UserReportsService extends BaseService {
       throw new UserReportNotFoundException();
     }
 
+    if (
+      existing.status === UserReportStatus.RESOLVED_ACTION_TAKEN ||
+      existing.status === UserReportStatus.DISMISSED
+    ) {
+      this.logger.warn('Report review rejected: report is already finalized', {
+        ...ctx,
+        currentStatus: existing.status,
+        step: 'validate_transition',
+      });
+      throw new InvalidModerationActionException(
+        'Cannot modify a user report that has already been finalized',
+      );
+    }
+
+    if (moderationAction !== UserModerationAction.NONE) {
+      if (!existing.reported || existing.reported.deletedAt) {
+        this.logger.warn(
+          'Report review rejected: reported user not found or deleted',
+          {
+            ...ctx,
+            reportedUserId: existing.reportedUserId,
+            step: 'validate_target',
+          },
+        );
+        throw new ReportTargetNotFoundException(
+          'Reported user account was not found or has been deleted',
+        );
+      }
+
+      if (
+        existing.reported.status === UserStatus.BANNED &&
+        moderationAction === UserModerationAction.SUSPEND
+      ) {
+        this.logger.warn(
+          'Report review rejected: cannot downgrade banned user to suspended',
+          {
+            ...ctx,
+            reportedUserId: existing.reportedUserId,
+            step: 'validate_target',
+          },
+        );
+        throw new InvalidModerationActionException(
+          'Cannot downgrade a permanently banned user to suspended',
+        );
+      }
+    }
+
     const now = DateUtil.now();
-    const reviewNotes =
-      dto.reviewNotes && dto.reviewNotes.trim().length > 0
-        ? dto.reviewNotes.trim()
-        : null;
+    // Preserve existing reviewNotes when omitted; only overwrite if explicitly supplied.
+    const reviewNotesUpdate =
+      dto.reviewNotes === undefined
+        ? {}
+        : {
+            reviewNotes:
+              dto.reviewNotes.trim().length > 0 ? dto.reviewNotes.trim() : null,
+          };
     const statusReason =
       dto.statusReason && dto.statusReason.trim().length > 0
         ? dto.statusReason.trim()
-        : reviewNotes;
+        : null;
 
     let updatedReport: AdminUserReportRow;
     let appliedTargetStatus: UserStatus | null = null;
@@ -425,7 +520,7 @@ export class UserReportsService extends BaseService {
             where: { id },
             data: {
               status: dto.status,
-              reviewNotes,
+              ...reviewNotesUpdate,
               reviewedByAdminId: adminIdentifier,
               reviewedAt: now,
             },
@@ -454,6 +549,45 @@ export class UserReportsService extends BaseService {
             );
           }
 
+          enqueuePostCommit(tx, () => {
+            this.emitAuditLog({
+              actionType: AuditActionType.USER_REPORT_REVIEWED,
+              userId: existing.reportedUserId,
+              resourceId: id,
+              metadata: {
+                status: dto.status,
+                moderationAction,
+                adminIdentifier,
+              },
+            });
+
+            this.logger.event(LOG_EVENT.USER_REPORT_REVIEWED, {
+              ...ctx,
+              reportedUserId: existing.reportedUserId,
+              moderationAction,
+            });
+
+            if (appliedTargetStatus) {
+              this.emitAuditLog({
+                actionType: AuditActionType.USER_MODERATION_UPDATED,
+                userId: existing.reportedUserId,
+                resourceId: existing.reportedUserId,
+                metadata: {
+                  status: appliedTargetStatus,
+                  reportId: id,
+                  adminIdentifier,
+                },
+              });
+
+              this.logger.event(LOG_EVENT.USER_MODERATION_UPDATED, {
+                userId: existing.reportedUserId,
+                status: appliedTargetStatus,
+                reportId: id,
+                adminIdentifier,
+              });
+            }
+          });
+
           return reportRow;
         },
       );
@@ -468,43 +602,6 @@ export class UserReportsService extends BaseService {
 
     if (appliedTargetStatus) {
       await this.revokeUserAuthCache(existing.reportedUserId, ctx);
-    }
-
-    this.emitAuditLog({
-      actionType: AuditActionType.USER_REPORT_REVIEWED,
-      userId: existing.reportedUserId,
-      resourceId: id,
-      metadata: {
-        status: dto.status,
-        moderationAction,
-        adminIdentifier,
-      },
-    });
-
-    this.logger.event(LOG_EVENT.USER_REPORT_REVIEWED, {
-      ...ctx,
-      reportedUserId: existing.reportedUserId,
-      moderationAction,
-    });
-
-    if (appliedTargetStatus) {
-      this.emitAuditLog({
-        actionType: AuditActionType.USER_MODERATION_UPDATED,
-        userId: existing.reportedUserId,
-        resourceId: existing.reportedUserId,
-        metadata: {
-          status: appliedTargetStatus,
-          reportId: id,
-          adminIdentifier,
-        },
-      });
-
-      this.logger.event(LOG_EVENT.USER_MODERATION_UPDATED, {
-        userId: existing.reportedUserId,
-        status: appliedTargetStatus,
-        reportId: id,
-        adminIdentifier,
-      });
     }
 
     return this.mapAdminReportRow(updatedReport);
@@ -785,20 +882,20 @@ export class UserReportsService extends BaseService {
     userId: string,
     ctx: Record<string, unknown>,
   ): Promise<void> {
-    if (!this.jwtAuthCacheService) {
-      return;
-    }
+    const results = await Promise.allSettled([
+      this.jwtAuthCacheService.revokeAllBefore(userId),
+      this.jwtAuthCacheService.revokeUser(userId),
+    ]);
 
-    try {
-      await this.jwtAuthCacheService.revokeAllBefore?.(userId);
-      await this.jwtAuthCacheService.revokeUser(userId);
-    } catch (cacheErr) {
-      this.logger.warn('Failed to revoke active user JWT cache in Redis', {
-        ...ctx,
-        targetUserId: userId,
-        step: 'revoke_jwt_cache',
-        err: serializeError(cacheErr),
-      });
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        this.logger.warn('Failed to revoke active user JWT cache in Redis', {
+          ...ctx,
+          targetUserId: userId,
+          step: 'revoke_jwt_cache',
+          err: serializeError(result.reason),
+        });
+      }
     }
   }
 

@@ -418,6 +418,7 @@ export class MaintenanceService extends BaseService {
             createdAt: { lt: cutoffDate },
             OR: [{ isDismissed: true }, { isRead: true }],
           },
+          orderBy: { createdAt: 'asc' },
           select: { id: true },
           take: this.notificationCleanupBatchSize,
         });

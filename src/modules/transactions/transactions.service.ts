@@ -58,8 +58,8 @@ const PII_PAYLOAD_KEYS = new Set([
  *
  * A `Transaction` row is the canonical reference for a purchase: its ULID is
  * written to `CreditLedger.referenceId`, while the gateway's own identifiers
- * stay on the transaction. The `@@unique([gateway, gatewayTransactionId])`
- * constraint is what makes webhook processing idempotent — a redelivered event
+ * stay on the transaction. The `@@unique([gateway, gatewayTransactionId, type])`
+ * constraint is what makes webhook processing idempotent per event type — a redelivered event
  * is rejected by the database rather than granting credits twice.
  *
  * Mutating methods accept an optional Prisma transaction client so a caller can
@@ -78,7 +78,7 @@ export class TransactionsService extends BaseService {
    * Persists an inbound gateway transaction.
    *
    * Does not catch unique-constraint violations — a duplicate
-   * `(gateway, gatewayTransactionId)` surfaces as Prisma `P2002` so the caller
+   * `(gateway, gatewayTransactionId, type)` surfaces as Prisma `P2002` so the caller
    * can treat it as an already-processed redelivery and skip the credit grant.
    * Swallowing it here would hide the one signal that makes the flow idempotent.
    *
