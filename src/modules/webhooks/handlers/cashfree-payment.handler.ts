@@ -1,5 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { PaymentGateway, PaymentOrderStatus, Prisma } from '@prisma/client';
+import {
+  DisputeType,
+  PaymentGateway,
+  PaymentOrderEventType,
+  PaymentOrderStatus,
+  PaymentRefundType,
+  Prisma,
+} from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
@@ -7,6 +14,7 @@ import { BaseHandler } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { PaymentsService } from '@modules/payments/payments.service';
+import { fromGatewayUnitAmount } from '@modules/payments/utils/currency-units.utils';
 import { TransactionsService } from '@modules/transactions/transactions.service';
 
 import { CashfreeWebhookRequestDto } from '../dto/request/cashfree-payment-webhook.request.dto';
@@ -21,24 +29,41 @@ const FAILURE_EVENTS = new Set([
 /** Cashfree events that represent a refund status update. */
 const REFUND_EVENTS = new Set(['REFUND_STATUS_WEBHOOK']);
 /** Cashfree events that represent a dispute / chargeback status update. */
-const DISPUTE_EVENTS = new Set(['DISPUTE_STATUS_WEBHOOK']);
+const DISPUTE_EVENTS = new Set([
+  'DISPUTE_CREATED',
+  'DISPUTE_UPDATED',
+  'DISPUTE_CLOSED',
+  'DISPUTE_STATUS_WEBHOOK',
+]);
 
-const CASHFREE_DISPUTE_STATUS_MAP: Record<string, 'OPEN' | 'WON' | 'LOST'> = {
-  DISPUTE_CREATED: 'OPEN',
-  OPEN: 'OPEN',
-  ACTION_REQUIRED: 'OPEN',
-  UNDER_REVIEW: 'OPEN',
-  CHARGEBACK_INITIATED: 'OPEN',
-  DISPUTE_WON: 'WON',
-  WON: 'WON',
-  MERCHANT_WON: 'WON',
-  CLOSED_IN_FAVOR_OF_MERCHANT: 'WON',
-  DISPUTE_LOST: 'LOST',
-  LOST: 'LOST',
-  CUSTOMER_WON: 'LOST',
-  CLOSED_IN_FAVOR_OF_CUSTOMER: 'LOST',
-  CHARGEBACK_DEBITED: 'LOST',
-};
+type CashfreeDisputeAction = 'OPEN' | 'UPDATE' | 'WON' | 'LOST';
+
+const CASHFREE_DISPUTE_STATUS_MAP = new Map<string, CashfreeDisputeAction>([
+  ['DISPUTE_CREATED', 'OPEN'],
+  ['OPEN', 'OPEN'],
+  ['ACTION_REQUIRED', 'OPEN'],
+  ['CHARGEBACK_CREATED', 'OPEN'],
+  ['CHARGEBACK_INITIATED', 'OPEN'],
+  ['DISPUTE_DOCS_RECEIVED', 'UPDATE'],
+  ['DISPUTE_UNDER_REVIEW', 'UPDATE'],
+  ['DISPUTE_INSUFFICIENT_EVIDENCE', 'UPDATE'],
+  ['UNDER_REVIEW', 'UPDATE'],
+  ['CHARGEBACK_UNDER_REVIEW', 'UPDATE'],
+  ['PRE_ARBITRATION', 'UPDATE'],
+  ['ARBITRATION', 'UPDATE'],
+  ['DISPUTE_MERCHANT_WON', 'WON'],
+  ['DISPUTE_WON', 'WON'],
+  ['WON', 'WON'],
+  ['MERCHANT_WON', 'WON'],
+  ['CLOSED_IN_FAVOR_OF_MERCHANT', 'WON'],
+  ['DISPUTE_MERCHANT_LOST', 'LOST'],
+  ['DISPUTE_MERCHANT_ACCEPTED', 'LOST'],
+  ['DISPUTE_LOST', 'LOST'],
+  ['LOST', 'LOST'],
+  ['CUSTOMER_WON', 'LOST'],
+  ['CLOSED_IN_FAVOR_OF_CUSTOMER', 'LOST'],
+  ['CHARGEBACK_DEBITED', 'LOST'],
+]);
 
 /**
  * Processes inbound Cashfree webhook events.
@@ -216,13 +241,41 @@ export class CashfreePaymentHandler extends BaseHandler {
     ctx: Record<string, unknown>,
   ): Promise<void> {
     try {
-      await this.prisma.paymentOrder.updateMany({
-        where: {
-          gatewayOrderId,
-          gateway: PaymentGateway.CASHFREE,
-          status: PaymentOrderStatus.PENDING,
-        },
-        data: { status: PaymentOrderStatus.FAILED },
+      await this.prisma.$transaction(async (tx) => {
+        const pendingOrders = await tx.paymentOrder.findMany({
+          where: {
+            gatewayOrderId,
+            gateway: PaymentGateway.CASHFREE,
+            status: PaymentOrderStatus.PENDING,
+          },
+          select: { id: true, amount: true },
+        });
+
+        const updated = await tx.paymentOrder.updateMany({
+          where: {
+            gatewayOrderId,
+            gateway: PaymentGateway.CASHFREE,
+            status: PaymentOrderStatus.PENDING,
+          },
+          data: { status: PaymentOrderStatus.FAILED },
+        });
+
+        if (updated.count > 0 && pendingOrders.length > 0) {
+          for (const pendingOrder of pendingOrders) {
+            await this.paymentsService.recordOrderEvent(tx, {
+              paymentOrderId: pendingOrder.id,
+              eventType: PaymentOrderEventType.PAYMENT_FAILED,
+              previousStatus: PaymentOrderStatus.PENDING,
+              newStatus: PaymentOrderStatus.FAILED,
+              gatewayEventId: gatewayOrderId,
+              amount: pendingOrder.amount,
+              metadata: {
+                source: 'cashfree_webhook',
+                event: ctx.event ?? null,
+              },
+            });
+          }
+        }
       });
       this.logger.log('Cashfree webhook: order marked FAILED', ctx);
     } catch (error) {
@@ -263,9 +316,17 @@ export class CashfreePaymentHandler extends BaseHandler {
 
     const amountInSmallestUnit =
       typeof refund.refund_amount === 'number'
-        ? Math.round(refund.refund_amount * 100)
+        ? fromGatewayUnitAmount(
+            refund.refund_amount,
+            refund.refund_currency,
+            'decimal',
+          )
         : 0;
     const rawTime = refund.created_at ?? dto.event_time;
+    const refundType =
+      refund.refund_type?.toUpperCase() === 'AUTOMATIC'
+        ? PaymentRefundType.AUTOMATIC
+        : PaymentRefundType.MERCHANT_INITIATED;
 
     await this.paymentsService.processRefund({
       gateway: PaymentGateway.CASHFREE,
@@ -275,7 +336,10 @@ export class CashfreePaymentHandler extends BaseHandler {
       amount: amountInSmallestUnit,
       currency: refund.refund_currency,
       reason: refund.refund_note,
-      occurredAt: rawTime ? DateUtil.parse(rawTime) : DateUtil.now(),
+      refundType,
+      gatewayStatus: refund.refund_status,
+      acquirerRef: refund.refund_arn,
+      occurredAt: this.parseWebhookTimestamp(rawTime) ?? DateUtil.now(),
       rawPayload: dto as unknown as Record<string, unknown>,
     });
 
@@ -287,14 +351,26 @@ export class CashfreePaymentHandler extends BaseHandler {
     eventType: string,
   ): Promise<void> {
     const dispute = dto.data?.dispute;
+    const orderDetails = dto.data?.order_details;
     const normalizedStatus = dispute?.dispute_status?.toUpperCase() ?? '';
-    const action = CASHFREE_DISPUTE_STATUS_MAP[normalizedStatus];
+    const mappedAction = CASHFREE_DISPUTE_STATUS_MAP.get(normalizedStatus);
+    const action: CashfreeDisputeAction | undefined =
+      mappedAction ??
+      (eventType === 'DISPUTE_CREATED'
+        ? 'OPEN'
+        : eventType === 'DISPUTE_UPDATED'
+          ? 'UPDATE'
+          : undefined);
+    const gatewayPaymentId =
+      orderDetails?.cf_payment_id ?? dispute?.cf_payment_id;
+    const gatewayOrderId =
+      orderDetails?.order_id ?? dispute?.order_id ?? dto.data?.order?.order_id;
     const ctx = {
       event: eventType,
       disputeId: dispute?.dispute_id,
       disputeStatus: dispute?.dispute_status,
-      paymentId: dispute?.cf_payment_id,
-      orderId: dispute?.order_id ?? dto.data?.order?.order_id,
+      paymentId: gatewayPaymentId,
+      orderId: gatewayOrderId,
       step: 'cashfree_dispute_handler',
     };
 
@@ -311,9 +387,22 @@ export class CashfreePaymentHandler extends BaseHandler {
       return;
     }
 
+    const rawDisputeType = (
+      dispute.dispute_type ?? normalizedStatus
+    ).toUpperCase();
+    const disputeType = rawDisputeType.includes('PRE_ARB')
+      ? DisputeType.PRE_ARBITRATION
+      : rawDisputeType.includes('ARBITRATION')
+        ? DisputeType.ARBITRATION
+        : DisputeType.CHARGEBACK;
+
     const amountInSmallestUnit =
       typeof dispute.dispute_amount === 'number'
-        ? Math.round(dispute.dispute_amount * 100)
+        ? fromGatewayUnitAmount(
+            dispute.dispute_amount,
+            dispute.dispute_amount_currency,
+            'decimal',
+          )
         : undefined;
     const rawTime = dispute.created_at ?? dto.event_time;
 
@@ -321,16 +410,32 @@ export class CashfreePaymentHandler extends BaseHandler {
       gateway: PaymentGateway.CASHFREE,
       gatewayDisputeId: dispute.dispute_id,
       action,
-      gatewayPaymentId: dispute.cf_payment_id,
-      gatewayOrderId: dispute.order_id ?? dto.data?.order?.order_id,
+      gatewayPaymentId,
+      gatewayOrderId,
       amount: amountInSmallestUnit,
       currency: dispute.dispute_amount_currency,
-      reason: dispute.reason_description,
-      occurredAt: rawTime ? DateUtil.parse(rawTime) : DateUtil.now(),
+      reason: dispute.reason_description ?? dispute.reason_code,
+      disputeType,
+      gatewayStatus: dispute.dispute_status ?? eventType,
+      paymentMethod: orderDetails?.payment_group,
+      respondBy: this.parseWebhookTimestamp(dispute.respond_by),
+      occurredAt: this.parseWebhookTimestamp(rawTime) ?? DateUtil.now(),
       rawPayload: dto as unknown as Record<string, unknown>,
     });
 
     this.logger.log(`Cashfree webhook: dispute ${action} processed`, ctx);
+  }
+
+  private parseWebhookTimestamp(rawTime?: string): Date | undefined {
+    if (!rawTime) {
+      return undefined;
+    }
+    try {
+      const parsed = DateUtil.parse(rawTime);
+      return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+    } catch {
+      return undefined;
+    }
   }
 
   private isDuplicate(error: unknown): boolean {

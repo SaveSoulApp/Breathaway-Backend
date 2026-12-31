@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { PaymentGateway, PaymentOrderStatus, Prisma } from '@prisma/client';
+import {
+  DisputeType,
+  PaymentGateway,
+  PaymentOrderEventType,
+  PaymentOrderStatus,
+  Prisma,
+} from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
@@ -7,6 +13,7 @@ import { BaseHandler } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { PaymentsService } from '@modules/payments/payments.service';
+import { fromGatewayUnitAmount } from '@modules/payments/utils/currency-units.utils';
 import { TransactionsService } from '@modules/transactions/transactions.service';
 
 import { RazorpayWebhookRequestDto } from '../dto/request/razorpay-payment-webhook.request.dto';
@@ -18,11 +25,16 @@ const FAILURE_EVENTS = new Set(['payment.failed']);
 /** Razorpay events that represent a processed refund. */
 const REFUND_EVENTS = new Set(['refund.processed']);
 /** Razorpay dispute lifecycle events. */
-const DISPUTE_ACTION_BY_EVENT: Record<string, 'OPEN' | 'WON' | 'LOST'> = {
-  'payment.dispute.created': 'OPEN',
-  'payment.dispute.won': 'WON',
-  'payment.dispute.lost': 'LOST',
-};
+type RazorpayDisputeAction = 'OPEN' | 'UPDATE' | 'WON' | 'LOST';
+
+const DISPUTE_ACTION_BY_EVENT = new Map<string, RazorpayDisputeAction>([
+  ['payment.dispute.created', 'OPEN'],
+  ['payment.dispute.under_review', 'UPDATE'],
+  ['payment.dispute.action_required', 'UPDATE'],
+  ['payment.dispute.won', 'WON'],
+  ['payment.dispute.lost', 'LOST'],
+  ['payment.dispute.closed', 'UPDATE'],
+]);
 
 /**
  * Processes inbound Razorpay webhook events.
@@ -60,7 +72,7 @@ export class RazorpayPaymentHandler extends BaseHandler {
       CAPTURE_EVENTS.has(dto.event) ||
       FAILURE_EVENTS.has(dto.event) ||
       REFUND_EVENTS.has(dto.event) ||
-      dto.event in DISPUTE_ACTION_BY_EVENT
+      DISPUTE_ACTION_BY_EVENT.has(dto.event)
     );
   }
 
@@ -70,8 +82,9 @@ export class RazorpayPaymentHandler extends BaseHandler {
       return;
     }
 
-    if (dto.event in DISPUTE_ACTION_BY_EVENT) {
-      await this.handleDisputeEvent(dto, DISPUTE_ACTION_BY_EVENT[dto.event]);
+    const disputeAction = DISPUTE_ACTION_BY_EVENT.get(dto.event);
+    if (disputeAction) {
+      await this.handleDisputeEvent(dto, disputeAction);
       return;
     }
 
@@ -195,13 +208,42 @@ export class RazorpayPaymentHandler extends BaseHandler {
     ctx: Record<string, unknown>,
   ): Promise<void> {
     try {
-      await this.prisma.paymentOrder.updateMany({
-        where: {
-          gatewayOrderId,
-          gateway: PaymentGateway.RAZORPAY,
-          status: PaymentOrderStatus.PENDING,
-        },
-        data: { status: PaymentOrderStatus.FAILED },
+      await this.prisma.$transaction(async (tx) => {
+        const pendingOrders = await tx.paymentOrder.findMany({
+          where: {
+            gatewayOrderId,
+            gateway: PaymentGateway.RAZORPAY,
+            status: PaymentOrderStatus.PENDING,
+          },
+          select: { id: true, amount: true },
+        });
+
+        const updated = await tx.paymentOrder.updateMany({
+          where: {
+            gatewayOrderId,
+            gateway: PaymentGateway.RAZORPAY,
+            status: PaymentOrderStatus.PENDING,
+          },
+          data: { status: PaymentOrderStatus.FAILED },
+        });
+
+        if (updated.count > 0 && pendingOrders.length > 0) {
+          for (const pendingOrder of pendingOrders) {
+            await this.paymentsService.recordOrderEvent(tx, {
+              paymentOrderId: pendingOrder.id,
+              eventType: PaymentOrderEventType.PAYMENT_FAILED,
+              previousStatus: PaymentOrderStatus.PENDING,
+              newStatus: PaymentOrderStatus.FAILED,
+              gatewayEventId:
+                typeof ctx.eventId === 'string' ? ctx.eventId : gatewayOrderId,
+              amount: pendingOrder.amount,
+              metadata: {
+                source: 'razorpay_webhook',
+                event: ctx.event ?? null,
+              },
+            });
+          }
+        }
       });
       this.logger.log('Razorpay webhook: order marked FAILED', ctx);
     } catch (error) {
@@ -234,13 +276,24 @@ export class RazorpayPaymentHandler extends BaseHandler {
     }
 
     const createdEpoch = refund.created_at ?? dto.created_at;
+    const rawArn = refund.acquirer_data?.arn;
+    const rawUtr = refund.acquirer_data?.utr;
+    const acquirerRef =
+      typeof rawArn === 'string'
+        ? rawArn
+        : typeof rawUtr === 'string'
+          ? rawUtr
+          : undefined;
+
     await this.paymentsService.processRefund({
       gateway: PaymentGateway.RAZORPAY,
       gatewayRefundId: refund.id,
       gatewayPaymentId: refund.payment_id,
       gatewayEventId: dto.event_id,
-      amount: refund.amount,
+      amount: fromGatewayUnitAmount(refund.amount, refund.currency, 'smallest'),
       currency: refund.currency,
+      gatewayStatus: refund.status,
+      acquirerRef,
       occurredAt: createdEpoch ? new Date(createdEpoch * 1000) : DateUtil.now(),
       rawPayload: dto as unknown as Record<string, unknown>,
     });
@@ -250,9 +303,18 @@ export class RazorpayPaymentHandler extends BaseHandler {
 
   private async handleDisputeEvent(
     dto: RazorpayWebhookRequestDto,
-    action: 'OPEN' | 'WON' | 'LOST',
+    mappedAction: RazorpayDisputeAction,
   ): Promise<void> {
     const dispute = dto.payload?.dispute?.entity;
+    const normalizedStatus = dispute?.status?.toLowerCase();
+    const action: RazorpayDisputeAction =
+      dto.event === 'payment.dispute.closed'
+        ? normalizedStatus === 'won'
+          ? 'WON'
+          : normalizedStatus === 'lost'
+            ? 'LOST'
+            : 'UPDATE'
+        : mappedAction;
     const ctx = {
       event: dto.event,
       eventId: dto.event_id,
@@ -270,16 +332,33 @@ export class RazorpayPaymentHandler extends BaseHandler {
       return;
     }
 
+    const phase = dispute.phase?.toLowerCase() ?? '';
+    const disputeType = phase.includes('pre_arb')
+      ? DisputeType.PRE_ARBITRATION
+      : phase.includes('arb')
+        ? DisputeType.ARBITRATION
+        : DisputeType.CHARGEBACK;
     const createdEpoch = dispute.created_at ?? dto.created_at;
+    const normalizedAmount =
+      typeof dispute.amount === 'number'
+        ? fromGatewayUnitAmount(dispute.amount, dispute.currency, 'smallest')
+        : undefined;
+
     await this.paymentsService.processDispute({
       gateway: PaymentGateway.RAZORPAY,
       gatewayDisputeId: dispute.id,
       action,
       gatewayPaymentId: dispute.payment_id,
       gatewayEventId: dto.event_id,
-      amount: dispute.amount,
+      amount: normalizedAmount,
       currency: dispute.currency,
       reason: dispute.reason_code,
+      disputeType,
+      gatewayStatus: dispute.status ?? dto.event,
+      paymentMethod: dto.payload?.payment?.entity?.method,
+      respondBy: dispute.respond_by
+        ? new Date(dispute.respond_by * 1000)
+        : undefined,
       occurredAt: createdEpoch ? new Date(createdEpoch * 1000) : DateUtil.now(),
       rawPayload: dto as unknown as Record<string, unknown>,
     });

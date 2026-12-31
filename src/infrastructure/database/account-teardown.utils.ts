@@ -113,12 +113,18 @@ export async function teardownSoftDeletedUserAccount(
     });
   }
 
-  // 8. Optionally preserve phone hash on financial transactions
+  // 8. Optionally preserve phone hash on financial records
   if (stampTransactionPhoneHash && primaryPhoneHash) {
     await tx.transaction.updateMany({
       where: { userId, userPhoneHash: null },
       data: { userPhoneHash: primaryPhoneHash },
     });
+    if (typeof tx.paymentOrder?.updateMany === 'function') {
+      await tx.paymentOrder.updateMany({
+        where: { userId, userPhoneHash: null },
+        data: { userPhoneHash: primaryPhoneHash },
+      });
+    }
   }
 
   // 9. Preserve phone-hashed blocks; purge phone-less orphan blocks

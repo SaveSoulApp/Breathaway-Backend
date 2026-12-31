@@ -49,7 +49,7 @@ describe('PaymentLifecycleService', () => {
   let transactionsServiceMock: jest.Mocked<
     Pick<
       TransactionsService,
-      'record' | 'findOrderByGatewayPayment' | 'sanitizePayloadForStorage'
+      'record' | 'findOrderIdByGatewayPayment' | 'sanitizePayloadForStorage'
     >
   >;
   let jwtAuthCacheServiceMock: jest.Mocked<
@@ -80,7 +80,7 @@ describe('PaymentLifecycleService', () => {
 
     transactionsServiceMock = {
       record: jest.fn().mockResolvedValue({ id: 'tx_01J8VXYZ' }),
-      findOrderByGatewayPayment: jest.fn().mockResolvedValue(null),
+      findOrderIdByGatewayPayment: jest.fn().mockResolvedValue(null),
       sanitizePayloadForStorage: jest.fn(
         (payload) => payload as Prisma.InputJsonValue,
       ),
@@ -151,7 +151,7 @@ describe('PaymentLifecycleService', () => {
 
       expect(prisma.paymentRefund.findUnique).not.toHaveBeenCalled();
       expect(
-        transactionsServiceMock.findOrderByGatewayPayment,
+        transactionsServiceMock.findOrderIdByGatewayPayment,
       ).not.toHaveBeenCalled();
     });
 
@@ -168,7 +168,7 @@ describe('PaymentLifecycleService', () => {
       });
 
       expect(
-        transactionsServiceMock.findOrderByGatewayPayment,
+        transactionsServiceMock.findOrderIdByGatewayPayment,
       ).not.toHaveBeenCalled();
     });
 
@@ -190,8 +190,8 @@ describe('PaymentLifecycleService', () => {
       };
 
       (
-        transactionsServiceMock.findOrderByGatewayPayment as jest.Mock
-      ).mockResolvedValue(baseOrder);
+        transactionsServiceMock.findOrderIdByGatewayPayment as jest.Mock
+      ).mockResolvedValue(orderId);
       (prisma.paymentRefund.findUnique as jest.Mock).mockResolvedValue(null);
       (prisma.paymentOrder.findUnique as jest.Mock).mockResolvedValue(
         baseOrder,
@@ -280,8 +280,8 @@ describe('PaymentLifecycleService', () => {
       };
 
       (
-        transactionsServiceMock.findOrderByGatewayPayment as jest.Mock
-      ).mockResolvedValue(disputedOrder);
+        transactionsServiceMock.findOrderIdByGatewayPayment as jest.Mock
+      ).mockResolvedValue(orderId);
       (prisma.paymentRefund.findUnique as jest.Mock).mockResolvedValue(null);
       (prisma.paymentOrder.findUnique as jest.Mock).mockResolvedValue(
         disputedOrder,
@@ -305,6 +305,73 @@ describe('PaymentLifecycleService', () => {
         creditsServiceMock.revokeCreditsForPaymentEvent,
       ).not.toHaveBeenCalled();
       expect(prisma.paymentOrder.update).not.toHaveBeenCalled();
+    });
+
+    it('should revoke exact cumulative credits across sequential partial refunds summing to 100%', async () => {
+      const partialOrderState = {
+        id: orderId,
+        userId,
+        planId,
+        amount: 1000,
+        currency: 'USD',
+        countryCode: 'US',
+        gateway: PaymentGateway.STRIPE,
+        gatewayOrderId: 'cs_partial_sum',
+        status: PaymentOrderStatus.PARTIALLY_REFUNDED,
+        plan: { id: planId, creditsGranted: 5 },
+        refunds: [
+          { id: 'r1', amount: 300, creditsRevoked: 1 },
+          { id: 'r2', amount: 300, creditsRevoked: 2 },
+        ],
+        disputes: [],
+        user: { id: userId, deletedAt: null },
+      };
+
+      (
+        transactionsServiceMock.findOrderIdByGatewayPayment as jest.Mock
+      ).mockResolvedValue(orderId);
+      (prisma.paymentRefund.findUnique as jest.Mock).mockResolvedValue(null);
+      (prisma.paymentOrder.findUnique as jest.Mock).mockResolvedValue(
+        partialOrderState,
+      );
+      (transactionsServiceMock.record as jest.Mock).mockResolvedValue({
+        id: 'tx_refund_3',
+      });
+      (
+        creditsServiceMock.revokeCreditsForPaymentEvent as jest.Mock
+      ).mockResolvedValue({
+        requestedAmount: 2,
+        revokedAmount: 2,
+        shortfall: 0,
+        balanceAfter: 0,
+        candidateVoidLikeIds: [],
+      });
+      (prisma.paymentRefund.create as jest.Mock).mockResolvedValue({
+        id: 'r3',
+        currency: 'USD',
+      });
+
+      await service.processRefund({
+        gateway: PaymentGateway.STRIPE,
+        gatewayRefundId: 're_final_400',
+        gatewayPaymentId: 'pi_1',
+        amount: 400,
+      });
+
+      expect(
+        creditsServiceMock.revokeCreditsForPaymentEvent,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId,
+          maxAmount: 2,
+          source: CreditSource.REFUND,
+        }),
+        prisma,
+      );
+      expect(prisma.paymentOrder.update).toHaveBeenCalledWith({
+        where: { id: orderId },
+        data: { status: PaymentOrderStatus.REFUNDED },
+      });
     });
   });
 
@@ -334,8 +401,8 @@ describe('PaymentLifecycleService', () => {
 
       (prisma.paymentDispute.findUnique as jest.Mock).mockResolvedValue(null);
       (
-        transactionsServiceMock.findOrderByGatewayPayment as jest.Mock
-      ).mockResolvedValue(paidOrder);
+        transactionsServiceMock.findOrderIdByGatewayPayment as jest.Mock
+      ).mockResolvedValue(orderId);
       (prisma.paymentOrder.findUnique as jest.Mock).mockResolvedValue(
         paidOrder,
       );
@@ -380,11 +447,19 @@ describe('PaymentLifecycleService', () => {
       });
 
       expect(prisma.like.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['like_6', 'like_other'] } },
+        where: {
+          id: { in: ['like_6', 'like_other'] },
+          deletedAt: null,
+          status: { in: [LikeStatus.PENDING, LikeStatus.MATCHED] },
+        },
         data: { status: LikeStatus.VOIDED },
       });
       expect(prisma.match.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['match_1'] } },
+        where: {
+          id: { in: ['match_1'] },
+          status: MatchStatus.ACTIVE,
+          deletedAt: null,
+        },
         data: expect.objectContaining({ status: MatchStatus.UNMATCHED }),
       });
       expect(prisma.user.update).toHaveBeenCalledWith({
@@ -494,11 +569,15 @@ describe('PaymentLifecycleService', () => {
         prisma,
       );
       expect(prisma.match.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['match_1'] } },
+        where: { id: { in: ['match_1'] }, status: MatchStatus.UNMATCHED },
         data: { status: MatchStatus.ACTIVE, deletedAt: null },
       });
       expect(prisma.like.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['like_6', 'like_other'] } },
+        where: {
+          id: { in: ['like_6', 'like_other'] },
+          status: LikeStatus.VOIDED,
+          deletedAt: null,
+        },
         data: { status: LikeStatus.MATCHED },
       });
       expect(prisma.user.update).toHaveBeenCalledWith({
@@ -639,6 +718,100 @@ describe('PaymentLifecycleService', () => {
       ).not.toHaveBeenCalled();
     });
 
+    it('should ignore stale close events when dispute is already in terminal WON status', async () => {
+      (prisma.paymentDispute.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'disp_won_terminal',
+        status: DisputeStatus.WON,
+        paymentOrderId: orderId,
+      });
+
+      await service.processDispute({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_won_terminal',
+        action: 'LOST',
+      });
+
+      expect(prisma.paymentDispute.update).not.toHaveBeenCalled();
+      expect(prisma.paymentOrder.update).not.toHaveBeenCalled();
+    });
+
+    it('OPEN: skips inactive recent likes and voids older active likes until shortfall is covered', async () => {
+      const paidOrder = {
+        id: orderId,
+        userId,
+        planId,
+        amount: 5000,
+        currency: 'USD',
+        countryCode: 'US',
+        gateway: PaymentGateway.STRIPE,
+        gatewayOrderId: 'cs_active_shortfall',
+        status: PaymentOrderStatus.PAID,
+        plan: { id: planId, creditsGranted: 5 },
+        refunds: [],
+        disputes: [],
+        user: {
+          id: userId,
+          status: UserStatus.ACTIVE,
+          suspendedUntil: null,
+          statusReason: null,
+          deletedAt: null,
+        },
+      };
+
+      (prisma.paymentDispute.findUnique as jest.Mock).mockResolvedValue(null);
+      (
+        transactionsServiceMock.findOrderIdByGatewayPayment as jest.Mock
+      ).mockResolvedValue(orderId);
+      (prisma.paymentOrder.findUnique as jest.Mock).mockResolvedValue(
+        paidOrder,
+      );
+      (transactionsServiceMock.record as jest.Mock).mockResolvedValue({
+        id: 'tx_cb_shortfall',
+      });
+      (
+        creditsServiceMock.revokeCreditsForPaymentEvent as jest.Mock
+      ).mockResolvedValue({
+        requestedAmount: 5,
+        revokedAmount: 4,
+        shortfall: 1,
+        balanceAfter: 0,
+        candidateVoidLikeIds: ['like_withdrawn'],
+        candidateVoidLikes: [
+          { likeId: 'like_withdrawn', amount: 1 },
+          { likeId: 'like_older_active', amount: 1 },
+        ],
+      });
+      (prisma.like.findMany as jest.Mock).mockResolvedValue([
+        {
+          id: 'like_older_active',
+          status: LikeStatus.PENDING,
+          matchAsLikeOne: null,
+          matchAsLikeTwo: null,
+        },
+      ]);
+      (prisma.paymentDispute.create as jest.Mock).mockResolvedValue({
+        id: 'disp_shortfall',
+        currency: 'USD',
+      });
+
+      await service.processDispute({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_shortfall',
+        action: 'OPEN',
+        gatewayPaymentId: 'pi_shortfall',
+        amount: 5000,
+      });
+
+      expect(prisma.like.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['like_older_active'] },
+          deletedAt: null,
+          status: { in: [LikeStatus.PENDING, LikeStatus.MATCHED] },
+        },
+        data: { status: LikeStatus.VOIDED },
+      });
+    });
+
     it('WON (out-of-order without prior OPEN): records WON dispute directly without suspending user or revoking sessions', async () => {
       const paidOrder = {
         id: orderId,
@@ -656,8 +829,8 @@ describe('PaymentLifecycleService', () => {
         null,
       );
       (
-        transactionsServiceMock.findOrderByGatewayPayment as jest.Mock
-      ).mockResolvedValueOnce(paidOrder);
+        transactionsServiceMock.findOrderIdByGatewayPayment as jest.Mock
+      ).mockResolvedValueOnce(orderId);
       (prisma.paymentOrder.findUnique as jest.Mock).mockResolvedValueOnce(
         paidOrder,
       );
@@ -767,6 +940,246 @@ describe('PaymentLifecycleService', () => {
 
       expect(result.data).toHaveLength(1);
       expect(result.meta.total).toBe(1);
+    });
+  });
+
+  describe('production-readiness hardening regressions', () => {
+    it('should throw PaymentOrderNotReadyException when refund arrives for a recent PENDING order', async () => {
+      const pendingOrder = {
+        id: orderId,
+        userId,
+        planId,
+        amount: 5000,
+        currency: 'USD',
+        countryCode: 'US',
+        gateway: PaymentGateway.STRIPE,
+        gatewayOrderId: 'cs_pending',
+        status: PaymentOrderStatus.PENDING,
+        createdAt: new Date(),
+        plan: { id: planId, creditsGranted: 5 },
+        refunds: [],
+        disputes: [],
+        user: { id: userId, deletedAt: null },
+      };
+
+      (prisma.paymentRefund.findUnique as jest.Mock).mockResolvedValue(null);
+      (
+        transactionsServiceMock.findOrderIdByGatewayPayment as jest.Mock
+      ).mockResolvedValue(orderId);
+      (prisma.paymentOrder.findUnique as jest.Mock).mockResolvedValue(
+        pendingOrder,
+      );
+
+      await expect(
+        service.processRefund({
+          gateway: PaymentGateway.STRIPE,
+          gatewayRefundId: 're_early',
+          gatewayPaymentId: 'pi_early',
+          amount: 5000,
+        }),
+      ).rejects.toThrow('still PENDING');
+    });
+
+    it('INQUIRY_OPEN: records INQUIRY without suspending user, clawing back credits, or voiding likes', async () => {
+      const paidOrder = {
+        id: orderId,
+        userId,
+        amount: 5000,
+        currency: 'USD',
+        status: PaymentOrderStatus.PAID,
+        createdAt: new Date(),
+      };
+
+      (prisma.paymentDispute.findUnique as jest.Mock).mockResolvedValue(null);
+      (
+        transactionsServiceMock.findOrderIdByGatewayPayment as jest.Mock
+      ).mockResolvedValue(orderId);
+      (prisma.paymentOrder.findUnique as jest.Mock).mockResolvedValue(
+        paidOrder,
+      );
+      (prisma.paymentDispute.create as jest.Mock).mockResolvedValue({
+        id: 'disp_inq_1',
+      });
+
+      await service.processDispute({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_inq_1',
+        action: 'INQUIRY_OPEN',
+        gatewayPaymentId: 'pi_1',
+        amount: 5000,
+        currency: 'USD',
+        gatewayStatus: 'warning_needs_response',
+      });
+
+      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(
+        creditsServiceMock.revokeCreditsForPaymentEvent,
+      ).not.toHaveBeenCalled();
+      expect(prisma.like.updateMany).not.toHaveBeenCalled();
+      expect(prisma.paymentOrder.update).not.toHaveBeenCalled();
+      expect(prisma.paymentDispute.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          gatewayDisputeId: 'dp_inq_1',
+          disputeType: 'INQUIRY',
+          status: DisputeStatus.OPEN,
+          accountHeld: false,
+        }),
+      });
+      expect(prisma.paymentOrderEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            eventType: PaymentOrderEventType.INQUIRY_OPENED,
+          }),
+        }),
+      );
+    });
+
+    it('INQUIRY_CLOSED: transitions OPEN inquiry to CLOSED without modifying credits or account status', async () => {
+      (prisma.paymentDispute.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 'disp_inq_1',
+          paymentOrderId: orderId,
+          status: DisputeStatus.OPEN,
+          userId,
+        })
+        .mockResolvedValueOnce({
+          id: 'disp_inq_1',
+          status: DisputeStatus.OPEN,
+          rawPayload: null,
+          userId,
+        });
+
+      await service.processDispute({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_inq_1',
+        action: 'INQUIRY_CLOSED',
+        gatewayStatus: 'warning_closed',
+      });
+
+      expect(prisma.paymentDispute.update).toHaveBeenCalledWith({
+        where: { id: 'disp_inq_1' },
+        data: expect.objectContaining({
+          status: DisputeStatus.CLOSED,
+          gatewayStatus: 'warning_closed',
+        }),
+      });
+      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(
+        creditsServiceMock.restoreCreditsForDisputeWin,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('WON: grants fallback credit instead of restoring expired PENDING like', async () => {
+      (prisma.paymentDispute.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 'disp_exp_like',
+          status: DisputeStatus.OPEN,
+          paymentOrderId: orderId,
+        })
+        .mockResolvedValueOnce({
+          id: 'disp_exp_like',
+          gatewayDisputeId: 'dp_exp_like',
+          chargebackTransactionId: 'tx_cb_exp',
+          status: DisputeStatus.OPEN,
+          amount: 5000,
+          creditsRevoked: 0,
+          accountHeld: false,
+          voidedLikeSnapshots: [
+            {
+              likeId: 'like_expired',
+              previousStatus: LikeStatus.PENDING,
+            },
+          ],
+          paymentOrder: {
+            id: orderId,
+            userId,
+            amount: 5000,
+            transactionId: 'tx_purchase_1',
+            status: PaymentOrderStatus.DISPUTED,
+            refunds: [],
+            disputes: [{ id: 'disp_exp_like', status: DisputeStatus.OPEN }],
+            user: {
+              id: userId,
+              status: UserStatus.ACTIVE,
+              statusReason: null,
+              deletedAt: null,
+            },
+          },
+        });
+
+      (prisma.like.findMany as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 'like_expired',
+          status: LikeStatus.VOIDED,
+          deletedAt: null,
+          expiresAt: new Date(Date.now() - 86_400_000),
+        },
+      ]);
+
+      await service.processDispute({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_exp_like',
+        action: 'WON',
+      });
+
+      expect(prisma.like.updateMany).not.toHaveBeenCalled();
+      expect(
+        creditsServiceMock.restoreCreditsForDisputeWin,
+      ).toHaveBeenCalledWith(
+        {
+          userId,
+          amount: 1,
+          referenceId: 'disp_exp_like:likes',
+        },
+        prisma,
+      );
+      expect(prisma.transaction.update).toHaveBeenCalledWith({
+        where: { id: 'tx_purchase_1' },
+        data: { status: 'COMPLETED' },
+      });
+    });
+
+    it('liftDisputeHoldByAdmin: restores SUSPENDED user and logs ADMIN_HOLD_LIFTED event', async () => {
+      (prisma.paymentDispute.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'disp_hold_1',
+        paymentOrderId: orderId,
+        userId,
+        accountHeld: true,
+      });
+      (prisma.user.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: userId,
+        status: UserStatus.SUSPENDED,
+        statusReason: 'Payment dispute opened (dp_1)',
+        deletedAt: null,
+      });
+
+      const result = await service.liftDisputeHoldByAdmin({
+        disputeId: 'disp_hold_1',
+        reason: 'Verified bank error with customer',
+        adminActorId: 'admin_hash_123',
+      });
+
+      expect(result).toEqual({
+        disputeId: 'disp_hold_1',
+        accountRestored: true,
+      });
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: userId },
+        data: {
+          status: UserStatus.ACTIVE,
+          suspendedUntil: null,
+          statusReason: null,
+        },
+      });
+      expect(prisma.paymentOrderEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            eventType: PaymentOrderEventType.ADMIN_HOLD_LIFTED,
+            actorType: 'ADMIN',
+            actorId: 'admin_hash_123',
+          }),
+        }),
+      );
     });
   });
 });

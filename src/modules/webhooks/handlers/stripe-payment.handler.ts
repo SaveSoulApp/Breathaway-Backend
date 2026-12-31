@@ -1,5 +1,11 @@
-import { Injectable, Optional } from '@nestjs/common';
-import { PaymentGateway, PaymentOrderStatus, Prisma } from '@prisma/client';
+import { Injectable } from '@nestjs/common';
+import {
+  DisputeType,
+  PaymentGateway,
+  PaymentOrderEventType,
+  PaymentOrderStatus,
+  Prisma,
+} from '@prisma/client';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
@@ -23,10 +29,13 @@ const FAILURE_EVENTS = new Set(['checkout.session.async_payment_failed']);
 const EXPIRE_EVENTS = new Set(['checkout.session.expired']);
 /** Stripe Charge events that represent a refund. */
 const REFUND_EVENTS = new Set(['charge.refunded']);
-/** Stripe Dispute events that represent chargeback lifecycle transitions. */
+/** Stripe Dispute events that represent chargeback/inquiry lifecycle transitions. */
 const DISPUTE_EVENTS = new Set([
   'charge.dispute.created',
+  'charge.dispute.updated',
   'charge.dispute.closed',
+  'charge.dispute.funds_withdrawn',
+  'charge.dispute.funds_reinstated',
 ]);
 
 /**
@@ -47,7 +56,7 @@ export class StripePaymentHandler extends BaseHandler {
     private readonly prisma: PrismaService,
     private readonly transactionsService: TransactionsService,
     private readonly paymentsService: PaymentsService,
-    @Optional() private readonly stripeGateway?: StripeGateway,
+    private readonly stripeGateway: StripeGateway,
   ) {
     super(logger);
   }
@@ -232,13 +241,44 @@ export class StripePaymentHandler extends BaseHandler {
     ctx: Record<string, unknown>,
   ): Promise<void> {
     try {
-      await this.prisma.paymentOrder.updateMany({
-        where: {
-          gatewayOrderId,
-          gateway: PaymentGateway.STRIPE,
-          status: PaymentOrderStatus.PENDING,
-        },
-        data: { status: targetStatus },
+      await this.prisma.$transaction(async (tx) => {
+        const pendingOrders = await tx.paymentOrder.findMany({
+          where: {
+            gatewayOrderId,
+            gateway: PaymentGateway.STRIPE,
+            status: PaymentOrderStatus.PENDING,
+          },
+          select: { id: true, amount: true },
+        });
+
+        const updated = await tx.paymentOrder.updateMany({
+          where: {
+            gatewayOrderId,
+            gateway: PaymentGateway.STRIPE,
+            status: PaymentOrderStatus.PENDING,
+          },
+          data: { status: targetStatus },
+        });
+
+        if (updated.count > 0 && pendingOrders.length > 0) {
+          const eventType =
+            targetStatus === PaymentOrderStatus.EXPIRED
+              ? PaymentOrderEventType.PAYMENT_EXPIRED
+              : PaymentOrderEventType.PAYMENT_FAILED;
+
+          for (const pendingOrder of pendingOrders) {
+            await this.paymentsService.recordOrderEvent(tx, {
+              paymentOrderId: pendingOrder.id,
+              eventType,
+              previousStatus: PaymentOrderStatus.PENDING,
+              newStatus: targetStatus,
+              gatewayEventId:
+                typeof ctx.eventId === 'string' ? ctx.eventId : gatewayOrderId,
+              amount: pendingOrder.amount,
+              metadata: { source: 'stripe_webhook', event: ctx.event ?? null },
+            });
+          }
+        }
       });
       this.logger.log(`Stripe webhook: order marked ${targetStatus}`, ctx);
     } catch (error) {
@@ -261,22 +301,43 @@ export class StripePaymentHandler extends BaseHandler {
       return;
     }
 
-    const succeededRefunds = (charge.refunds?.data ?? [])
-      .filter((r) => !r.status || r.status === 'succeeded')
+    let refundItems: Array<{
+      id?: string;
+      amount?: number;
+      currency?: string;
+      reason?: string | null;
+      status?: string | null;
+      created?: number;
+    }> = charge.refunds?.data ?? [];
+
+    if (charge.refunds?.has_more) {
+      const fullList = await this.stripeGateway.listSucceededRefundsForCharge(
+        charge.id,
+      );
+      if (fullList.length > 0) {
+        refundItems = fullList;
+      }
+    }
+
+    const succeededRefunds = refundItems
+      .filter((r) => r.status === 'succeeded' && Boolean(r.id))
       .sort((a, b) => (a.created ?? 0) - (b.created ?? 0));
 
     if (succeededRefunds.length > 0) {
       for (const refund of succeededRefunds) {
-        const gatewayRefundId = refund.id ?? charge.id;
-        const amount = refund.amount ?? 0;
+        const refundCurrency = refund.currency ?? charge.currency;
+        const normalizedAmount = this.stripeGateway.fromStripeUnitAmount(
+          refund.amount ?? 0,
+          refundCurrency,
+        );
         await this.paymentsService.processRefund({
           gateway: PaymentGateway.STRIPE,
-          gatewayRefundId,
+          gatewayRefundId: refund.id!,
           gatewayPaymentId: charge.payment_intent ?? charge.id,
           gatewayEventId: dto.id,
-          amount,
-          currency: refund.currency ?? charge.currency,
-          reason: refund.reason,
+          amount: normalizedAmount,
+          currency: refundCurrency,
+          reason: refund.reason ?? undefined,
           occurredAt: refund.created
             ? new Date(refund.created * 1000)
             : DateUtil.now(),
@@ -291,7 +352,18 @@ export class StripePaymentHandler extends BaseHandler {
       return;
     }
 
-    const amount = charge.amount_refunded ?? charge.amount ?? 0;
+    if (charge.refunds?.data && charge.refunds.data.length > 0) {
+      this.logger.debug(
+        'Stripe charge.refunded contains no succeeded refunds — skip',
+        ctx,
+      );
+      return;
+    }
+
+    const amount = this.stripeGateway.fromStripeUnitAmount(
+      charge.amount_refunded ?? charge.amount ?? 0,
+      charge.currency,
+    );
     await this.paymentsService.processRefund({
       gateway: PaymentGateway.STRIPE,
       gatewayRefundId: charge.id,
@@ -321,11 +393,30 @@ export class StripePaymentHandler extends BaseHandler {
       return;
     }
 
-    let action: 'OPEN' | 'WON' | 'LOST' | null = null;
+    let action:
+      | 'OPEN'
+      | 'INQUIRY_OPEN'
+      | 'UPDATE'
+      | 'INQUIRY_CLOSED'
+      | 'WON'
+      | 'LOST'
+      | null = null;
+    const isInquiryStatus =
+      dispute.status === 'warning_needs_response' ||
+      dispute.status === 'warning_under_review';
+
     if (dto.type === 'charge.dispute.created') {
-      action = 'OPEN';
+      action = isInquiryStatus ? 'INQUIRY_OPEN' : 'OPEN';
+    } else if (
+      dto.type === 'charge.dispute.updated' ||
+      dto.type === 'charge.dispute.funds_withdrawn' ||
+      dto.type === 'charge.dispute.funds_reinstated'
+    ) {
+      action = 'UPDATE';
     } else if (dto.type === 'charge.dispute.closed') {
-      if (dispute.status === 'won') {
+      if (dispute.status === 'warning_closed') {
+        action = 'INQUIRY_CLOSED';
+      } else if (dispute.status === 'won') {
         action = 'WON';
       } else if (dispute.status === 'lost') {
         action = 'LOST';
@@ -346,10 +437,25 @@ export class StripePaymentHandler extends BaseHandler {
     const resolvedPaymentId =
       dispute.payment_intent ??
       (dispute.charge
-        ? ((await this.stripeGateway?.resolvePaymentIntentFromCharge(
+        ? ((await this.stripeGateway.resolvePaymentIntentFromCharge(
             dispute.charge,
           )) ?? dispute.charge)
         : undefined);
+
+    const normalizedAmount =
+      typeof dispute.amount === 'number'
+        ? this.stripeGateway.fromStripeUnitAmount(
+            dispute.amount,
+            dispute.currency,
+          )
+        : undefined;
+
+    const disputeType =
+      action === 'INQUIRY_OPEN' ||
+      action === 'INQUIRY_CLOSED' ||
+      isInquiryStatus
+        ? DisputeType.INQUIRY
+        : DisputeType.CHARGEBACK;
 
     await this.paymentsService.processDispute({
       gateway: PaymentGateway.STRIPE,
@@ -357,9 +463,15 @@ export class StripePaymentHandler extends BaseHandler {
       action,
       gatewayPaymentId: resolvedPaymentId,
       gatewayEventId: dto.id,
-      amount: dispute.amount,
+      amount: normalizedAmount,
       currency: dispute.currency,
       reason: dispute.reason,
+      disputeType,
+      gatewayStatus: dispute.status ?? dto.type,
+      paymentMethod: dispute.payment_method_details?.type,
+      respondBy: dispute.evidence_details?.due_by
+        ? new Date(dispute.evidence_details.due_by * 1000)
+        : undefined,
       occurredAt: dispute.created
         ? new Date(dispute.created * 1000)
         : DateUtil.now(),

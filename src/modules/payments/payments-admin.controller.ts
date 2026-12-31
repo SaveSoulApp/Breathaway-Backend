@@ -1,9 +1,11 @@
 import {
+  Body,
   Controller,
   Get,
   HttpCode,
   HttpStatus,
   Param,
+  Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -14,6 +16,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { ClsService } from 'nestjs-cls';
 
 import { ApiStandardErrors, RequireAdminTotp } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
@@ -24,9 +27,11 @@ import { LoggerService } from '@core/logger';
 import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard';
 
 import {
+  LiftDisputeHoldRequestDto,
   ListPaymentDisputesQueryDto,
   PaginatedPaymentDisputesResponseDto,
   PaymentOrderTimelineResponseDto,
+  ResolvePaymentDisputeRequestDto,
 } from './dto';
 import { PaymentsService } from './payments.service';
 
@@ -48,6 +53,7 @@ export class PaymentsAdminController extends BaseController {
   constructor(
     logger: LoggerService,
     private readonly paymentsService: PaymentsService,
+    private readonly cls: ClsService,
   ) {
     super(logger);
   }
@@ -105,5 +111,90 @@ export class PaymentsAdminController extends BaseController {
     @Query() query: ListPaymentDisputesQueryDto,
   ): Promise<PaginatedPaymentDisputesResponseDto> {
     return this.paymentsService.listDisputes(query);
+  }
+
+  /**
+   * Manually resolves an OPEN payment dispute (step-up TOTP required).
+   */
+  @Post('disputes/:disputeId/resolve')
+  @RequireAdminTotp('action')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Manually resolve an open payment dispute',
+    description:
+      'Transitions an OPEN dispute to WON or LOST with ADMIN attribution in PaymentOrderEvent and AuditLog. Requires step-up TOTP.',
+  })
+  @ApiParam({
+    name: 'disputeId',
+    description: 'Internal ULID of the PaymentDispute.',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Dispute resolved successfully.',
+  })
+  @ApiResponse({
+    status: HttpStatus.NOT_FOUND,
+    description: 'Payment dispute not found.',
+  })
+  @ApiResponse({
+    status: HttpStatus.CONFLICT,
+    description: 'Payment dispute is already in a terminal status.',
+  })
+  async resolveDispute(
+    @Param('disputeId', ParseUlidPipe) disputeId: string,
+    @Body() dto: ResolvePaymentDisputeRequestDto,
+  ) {
+    const adminActorId =
+      this.cls.get<string | undefined>('adminEmailHash') ??
+      this.cls.get<string | undefined>('adminSub') ??
+      'admin';
+
+    return this.paymentsService.resolveDisputeByAdmin({
+      disputeId,
+      outcome: dto.outcome,
+      reason: dto.reason,
+      gatewayNote: dto.gatewayNote,
+      restoreAccountHold: dto.restoreAccountHold,
+      adminActorId,
+    });
+  }
+
+  /**
+   * Lifts a dispute-related SUSPENDED account hold cleanly (step-up TOTP required).
+   */
+  @Post('disputes/:disputeId/lift-hold')
+  @RequireAdminTotp('action')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Lift a dispute account hold',
+    description:
+      'Restores a SUSPENDED user linked to the dispute to ACTIVE with mandatory audit reason and ADMIN_HOLD_LIFTED timeline entry. Requires step-up TOTP.',
+  })
+  @ApiParam({
+    name: 'disputeId',
+    description: 'Internal ULID of the PaymentDispute.',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Dispute hold processed.',
+  })
+  @ApiResponse({
+    status: HttpStatus.NOT_FOUND,
+    description: 'Payment dispute not found.',
+  })
+  async liftDisputeHold(
+    @Param('disputeId', ParseUlidPipe) disputeId: string,
+    @Body() dto: LiftDisputeHoldRequestDto,
+  ) {
+    const adminActorId =
+      this.cls.get<string | undefined>('adminEmailHash') ??
+      this.cls.get<string | undefined>('adminSub') ??
+      'admin';
+
+    return this.paymentsService.liftDisputeHoldByAdmin({
+      disputeId,
+      reason: dto.reason,
+      adminActorId,
+    });
   }
 }

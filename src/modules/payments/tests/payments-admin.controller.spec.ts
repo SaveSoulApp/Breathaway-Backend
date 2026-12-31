@@ -7,6 +7,7 @@ import {
 } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { ClsService } from 'nestjs-cls';
 
 import { ParseUlidPipe } from '@common/pipes/ulid-validation.pipe';
 import { LoggerService } from '@core/logger';
@@ -19,13 +20,21 @@ import { PaymentsService } from '../payments.service';
 describe('PaymentsAdminController', () => {
   let controller: PaymentsAdminController;
   let paymentsService: jest.Mocked<
-    Pick<PaymentsService, 'getOrderTimeline' | 'listDisputes'>
+    Pick<
+      PaymentsService,
+      | 'getOrderTimeline'
+      | 'listDisputes'
+      | 'resolveDisputeByAdmin'
+      | 'liftDisputeHoldByAdmin'
+    >
   >;
 
   beforeEach(async () => {
     paymentsService = {
       getOrderTimeline: jest.fn(),
       listDisputes: jest.fn(),
+      resolveDisputeByAdmin: jest.fn(),
+      liftDisputeHoldByAdmin: jest.fn(),
     };
 
     const mockLogger = {
@@ -40,6 +49,15 @@ describe('PaymentsAdminController', () => {
       controllers: [PaymentsAdminController],
       providers: [
         { provide: PaymentsService, useValue: paymentsService },
+        {
+          provide: ClsService,
+          useValue: {
+            get: jest.fn().mockImplementation((key: string) => {
+              if (key === 'adminEmailHash') return 'admin_hash_123';
+              return undefined;
+            }),
+          },
+        },
         {
           provide: LoggerService,
           useValue: { forContext: jest.fn().mockReturnValue(mockLogger) },
@@ -119,5 +137,38 @@ describe('PaymentsAdminController', () => {
     });
     const errors = await validate(invalidQuery);
     expect(errors.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('should manually resolve a dispute and lift dispute hold with admin attribution', async () => {
+    paymentsService.resolveDisputeByAdmin.mockResolvedValue({
+      disputeId: '01J8VXYZDISP00000000000001',
+      status: DisputeStatus.WON,
+    });
+    paymentsService.liftDisputeHoldByAdmin.mockResolvedValue({
+      disputeId: '01J8VXYZDISP00000000000001',
+      accountRestored: true,
+    });
+
+    await controller.resolveDispute('01J8VXYZDISP00000000000001', {
+      outcome: DisputeStatus.WON,
+      reason: 'Confirmed won in Stripe dashboard',
+    });
+    await controller.liftDisputeHold('01J8VXYZDISP00000000000001', {
+      reason: 'Bank error verified',
+    });
+
+    expect(paymentsService.resolveDisputeByAdmin).toHaveBeenCalledWith({
+      disputeId: '01J8VXYZDISP00000000000001',
+      outcome: DisputeStatus.WON,
+      reason: 'Confirmed won in Stripe dashboard',
+      gatewayNote: undefined,
+      restoreAccountHold: undefined,
+      adminActorId: 'admin_hash_123',
+    });
+    expect(paymentsService.liftDisputeHoldByAdmin).toHaveBeenCalledWith({
+      disputeId: '01J8VXYZDISP00000000000001',
+      reason: 'Bank error verified',
+      adminActorId: 'admin_hash_123',
+    });
   });
 });

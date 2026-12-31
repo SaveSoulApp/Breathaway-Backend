@@ -68,6 +68,11 @@ const NOTIFICATION_TYPE_TO_EMAIL_TYPE: Partial<
   [NotificationType.DEVICE_ADDED]: EmailType.DEVICE_ADDED,
   [NotificationType.LIKE_WITHDRAWN]: EmailType.LIKE_WITHDRAWN,
   [NotificationType.PAYMENT_COMPLETED]: EmailType.CREDITS_PURCHASED,
+  [NotificationType.PAYMENT_REFUNDED]: EmailType.CREDIT_UPDATE,
+  [NotificationType.PAYMENT_DISPUTED]: EmailType.SYSTEM_ALERT,
+  [NotificationType.PAYMENT_DISPUTE_RESOLVED]: EmailType.SYSTEM_ALERT,
+  [NotificationType.ACCOUNT_DISPUTE_HOLD]: EmailType.SYSTEM_ALERT,
+  [NotificationType.MATCH_ENDED_NEUTRAL]: EmailType.SYSTEM_ALERT,
   [NotificationType.DSAR_EXPORT_READY]: EmailType.DSAR_EXPORT_READY,
 };
 

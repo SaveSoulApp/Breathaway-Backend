@@ -138,10 +138,76 @@ export class CashfreeWebhookRefundDto {
   @IsOptional()
   refund_note?: string;
 
+  @ApiPropertyOptional({
+    description: 'Cashfree refund type ("MERCHANT_INITIATED" or "AUTOMATIC").',
+  })
+  @IsString()
+  @IsOptional()
+  refund_type?: string;
+
+  @ApiPropertyOptional({ description: 'Acquirer reference number (ARN/UTR).' })
+  @IsString()
+  @IsOptional()
+  refund_arn?: string;
+
+  @ApiPropertyOptional({ description: 'Refund settlement mode.' })
+  @IsString()
+  @IsOptional()
+  refund_mode?: string;
+
   @ApiPropertyOptional()
   @IsString()
   @IsOptional()
   created_at?: string;
+}
+
+/**
+ * Order/payment details block sent in Cashfree `DISPUTE_CREATED`, `DISPUTE_UPDATED`,
+ * and `DISPUTE_CLOSED` webhook payloads.
+ */
+@AllowNonWhitelisted()
+export class CashfreeWebhookOrderDetailsDto {
+  @ApiPropertyOptional({ description: 'Cashfree order identifier.' })
+  @IsString()
+  @IsOptional()
+  order_id?: string;
+
+  @ApiPropertyOptional({ description: 'Order amount in decimal major unit.' })
+  @IsNumber()
+  @IsOptional()
+  order_amount?: number;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  order_currency?: string;
+
+  @ApiPropertyOptional({ description: 'Cashfree gateway payment identifier.' })
+  @Transform(({ value }: { value: unknown }): string | undefined =>
+    typeof value === 'string' || typeof value === 'number'
+      ? String(value)
+      : undefined,
+  )
+  @IsString()
+  @IsOptional()
+  cf_payment_id?: string;
+
+  @ApiPropertyOptional({ description: 'Payment amount in decimal major unit.' })
+  @IsNumber()
+  @IsOptional()
+  payment_amount?: number;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  payment_currency?: string;
+
+  @ApiPropertyOptional({
+    description: 'Payment method group (e.g. upi, card).',
+  })
+  @IsString()
+  @IsOptional()
+  payment_group?: string;
 }
 
 /**
@@ -207,6 +273,28 @@ export class CashfreeWebhookDisputeDto {
   @ApiPropertyOptional()
   @IsString()
   @IsOptional()
+  reason_code?: string;
+
+  @ApiPropertyOptional({
+    description: 'Evidence submission deadline timestamp.',
+  })
+  @IsString()
+  @IsOptional()
+  respond_by?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  dispute_action_on?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  cf_dispute_remarks?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
   created_at?: string;
 }
 
@@ -220,6 +308,12 @@ export class CashfreeWebhookDataDto {
   @ValidateNested()
   @Type(() => CashfreeWebhookOrderDto)
   order?: CashfreeWebhookOrderDto;
+
+  @ApiPropertyOptional({ type: () => CashfreeWebhookOrderDetailsDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CashfreeWebhookOrderDetailsDto)
+  order_details?: CashfreeWebhookOrderDetailsDto;
 
   @ApiPropertyOptional({ type: () => CashfreeWebhookPaymentDto })
   @IsOptional()

@@ -42,6 +42,13 @@ export interface RevokeCreditsForPaymentParams {
   maxAmount: number;
   source: typeof CreditSource.REFUND | typeof CreditSource.CHARGEBACK;
   referenceId: string;
+  /** Original `PURCHASE` transaction ID so refunds avoid draining unrelated newer orders. */
+  purchaseTransactionId?: string;
+}
+
+export interface CandidateVoidLike {
+  likeId: string;
+  amount: number;
 }
 
 export interface RevokeCreditsForPaymentResult {
@@ -51,6 +58,8 @@ export interface RevokeCreditsForPaymentResult {
   balanceAfter: number;
   /** Most recent LIKE_USAGE referenceIds (like IDs) attributable to the unrecovered shortfall. */
   candidateVoidLikeIds: string[];
+  /** All unique LIKE_USAGE referenceIds in reverse-chronological order with their total debited credit amount. */
+  candidateVoidLikes?: CandidateVoidLike[];
 }
 
 export interface RestoreCreditsForDisputeWinParams {
@@ -60,9 +69,19 @@ export interface RestoreCreditsForDisputeWinParams {
 }
 
 interface LedgerBalanceRow {
+  id?: string;
   transactionType: CreditTransactionType;
   amount: number;
   source: CreditSource;
+  referenceId?: string | null;
+  expiresAt: Date | null;
+  createdAt: Date;
+}
+
+interface AllocatedCreditBucket {
+  id: string;
+  referenceId: string | null;
+  remaining: number;
   expiresAt: Date | null;
   createdAt: Date;
 }
@@ -145,60 +164,113 @@ export class CreditsService extends BaseService {
     return this.computeBalanceFromLedger(ledger, now);
   }
 
+  private allocateLedgerBuckets(
+    ledger: LedgerBalanceRow[],
+    asOf: Date,
+  ): {
+    activeBuckets: AllocatedCreditBucket[];
+    expiredBuckets: AllocatedCreditBucket[];
+    existingExpiredCreditIds: Set<string>;
+  } {
+    const existingExpiredCreditIds = new Set<string>();
+    const events: LedgerBalanceRow[] = [];
+
+    for (const row of ledger) {
+      if (
+        row.transactionType === CreditTransactionType.DEBIT &&
+        row.source === CreditSource.EXPIRED
+      ) {
+        if (row.referenceId) {
+          existingExpiredCreditIds.add(row.referenceId);
+        }
+        continue;
+      }
+      events.push(row);
+    }
+
+    // Chronological replay ensures a debit occurring AFTER a bundle expired
+    // cannot be absorbed by that already-lapsed bundle. Credits sort ahead of
+    // debits on identical timestamps so simultaneous grant+spend drains cleanly.
+    events.sort((a, b) => {
+      const diff = a.createdAt.getTime() - b.createdAt.getTime();
+      if (diff !== 0) return diff;
+      if (a.transactionType === b.transactionType) return 0;
+      return a.transactionType === CreditTransactionType.CREDIT ? -1 : 1;
+    });
+
+    const compareBuckets = (
+      a: AllocatedCreditBucket,
+      b: AllocatedCreditBucket,
+    ): number => {
+      if (a.expiresAt && b.expiresAt) {
+        if (a.expiresAt.getTime() === b.expiresAt.getTime()) {
+          return a.createdAt.getTime() - b.createdAt.getTime();
+        }
+        return a.expiresAt.getTime() - b.expiresAt.getTime();
+      }
+      if (a.expiresAt && !b.expiresAt) return -1;
+      if (!a.expiresAt && b.expiresAt) return 1;
+      return a.createdAt.getTime() - b.createdAt.getTime();
+    };
+
+    const activeBuckets: AllocatedCreditBucket[] = [];
+    const expiredBuckets: AllocatedCreditBucket[] = [];
+
+    const flushExpiredAt = (timestamp: Date): void => {
+      for (let i = activeBuckets.length - 1; i >= 0; i--) {
+        const bucket = activeBuckets[i];
+        if (
+          bucket.expiresAt !== null &&
+          bucket.expiresAt.getTime() <= timestamp.getTime()
+        ) {
+          if (bucket.remaining > 0) {
+            expiredBuckets.push(bucket);
+          }
+          activeBuckets.splice(i, 1);
+        }
+      }
+    };
+
+    for (const ev of events) {
+      flushExpiredAt(ev.createdAt);
+
+      if (ev.transactionType === CreditTransactionType.CREDIT) {
+        activeBuckets.push({
+          id: ev.id ?? '',
+          referenceId: ev.referenceId ?? null,
+          remaining: ev.amount,
+          expiresAt: ev.expiresAt,
+          createdAt: ev.createdAt,
+        });
+        activeBuckets.sort(compareBuckets);
+        continue;
+      }
+
+      let remainingToDrain = ev.amount;
+      for (const bucket of activeBuckets) {
+        if (remainingToDrain <= 0) break;
+        if (bucket.remaining <= 0) continue;
+        const consumed = Math.min(bucket.remaining, remainingToDrain);
+        bucket.remaining -= consumed;
+        remainingToDrain -= consumed;
+      }
+    }
+
+    flushExpiredAt(asOf);
+    activeBuckets.sort(compareBuckets);
+
+    return { activeBuckets, expiredBuckets, existingExpiredCreditIds };
+  }
+
   private computeBalanceFromLedger(
     ledger: LedgerBalanceRow[],
     now: Date,
   ): number {
-    // Sum all real spends; exclude EXPIRED rows — those are cron compensating
-    // entries that close the books on lapsed bundles, not genuine spends.
-    let remainingDebits = ledger
-      .filter(
-        (l) =>
-          l.transactionType === CreditTransactionType.DEBIT &&
-          l.source !== CreditSource.EXPIRED,
-      )
-      .reduce((sum, l) => sum + l.amount, 0);
-
-    // Sort credit bundles by earliest-expiring first (mirrors cron FIFO order).
-    const credits = ledger
-      .filter((l) => l.transactionType === CreditTransactionType.CREDIT)
-      .sort((a, b) => {
-        if (a.expiresAt && b.expiresAt) {
-          if (a.expiresAt.getTime() === b.expiresAt.getTime()) {
-            return a.createdAt.getTime() - b.createdAt.getTime();
-          }
-          return a.expiresAt.getTime() - b.expiresAt.getTime();
-        }
-        if (a.expiresAt && !b.expiresAt) return -1;
-        if (!a.expiresAt && b.expiresAt) return 1;
-        return a.createdAt.getTime() - b.createdAt.getTime();
-      });
-
-    let balance = 0;
-
-    for (const credit of credits) {
-      // Drain debits against this bundle first (FIFO).
-      let usedFromThisCredit: number;
-      if (remainingDebits >= credit.amount) {
-        usedFromThisCredit = credit.amount;
-        remainingDebits -= credit.amount;
-      } else {
-        usedFromThisCredit = remainingDebits;
-        remainingDebits = 0;
-      }
-
-      const unusedAmount = credit.amount - usedFromThisCredit;
-
-      // Only the unconsumed portion of a bundle that has not yet expired
-      // contributes to the spendable balance.
-      const isExpired = credit.expiresAt !== null && credit.expiresAt <= now;
-
-      if (!isExpired && unusedAmount > 0) {
-        balance += unusedAmount;
-      }
-    }
-
-    return balance;
+    const { activeBuckets } = this.allocateLedgerBuckets(ledger, now);
+    return activeBuckets.reduce(
+      (sum, bucket) => sum + Math.max(0, bucket.remaining),
+      0,
+    );
   }
 
   /**
@@ -230,61 +302,22 @@ export class CreditsService extends BaseService {
         transactionType: true,
         amount: true,
         source: true,
+        referenceId: true,
         expiresAt: true,
         createdAt: true,
       },
       orderBy: { createdAt: 'asc' },
     });
 
-    let remainingDebits = ledger
-      .filter(
-        (l) =>
-          l.transactionType === CreditTransactionType.DEBIT &&
-          l.source !== CreditSource.EXPIRED,
-      )
-      .reduce((sum, l) => sum + l.amount, 0);
+    const { activeBuckets } = this.allocateLedgerBuckets(ledger, now);
 
-    const credits = ledger
-      .filter((l) => l.transactionType === CreditTransactionType.CREDIT)
-      .sort((a, b) => {
-        if (a.expiresAt && b.expiresAt) {
-          if (a.expiresAt.getTime() === b.expiresAt.getTime()) {
-            return a.createdAt.getTime() - b.createdAt.getTime();
-          }
-          return a.expiresAt.getTime() - b.expiresAt.getTime();
-        }
-        if (a.expiresAt && !b.expiresAt) return -1;
-        if (!a.expiresAt && b.expiresAt) return 1;
-        return a.createdAt.getTime() - b.createdAt.getTime();
-      });
-
-    const expiringCredits: ExpiringCreditItemDto[] = [];
-
-    for (const credit of credits) {
-      let usedFromThisCredit: number;
-      if (remainingDebits >= credit.amount) {
-        usedFromThisCredit = credit.amount;
-        remainingDebits -= credit.amount;
-      } else {
-        usedFromThisCredit = remainingDebits;
-        remainingDebits = 0;
-      }
-
-      const unusedAmount = credit.amount - usedFromThisCredit;
-
-      // Only the unconsumed portion of a bundle that has not yet expired is active
-      const isExpired = credit.expiresAt !== null && credit.expiresAt <= now;
-
-      if (!isExpired && unusedAmount > 0) {
-        expiringCredits.push({
-          creditId: credit.id,
-          remainingBalance: unusedAmount,
-          expiresAt: credit.expiresAt,
-        });
-      }
-    }
-
-    return expiringCredits;
+    return activeBuckets
+      .filter((bucket) => bucket.remaining > 0)
+      .map((bucket) => ({
+        creditId: bucket.id,
+        remainingBalance: bucket.remaining,
+        expiresAt: bucket.expiresAt,
+      }));
   }
 
   /**
@@ -758,8 +791,28 @@ export class CreditsService extends BaseService {
       orderBy: { createdAt: 'asc' },
     });
 
-    const availableBalance = this.computeBalanceFromLedger(ledger, now);
-    const revokedAmount = Math.min(requestedAmount, availableBalance);
+    const { activeBuckets } = this.allocateLedgerBuckets(ledger, now);
+    const availableBalance = activeBuckets.reduce(
+      (sum, bucket) => sum + Math.max(0, bucket.remaining),
+      0,
+    );
+    const orderBucketRemaining = params.purchaseTransactionId
+      ? activeBuckets
+          .filter(
+            (bucket) =>
+              bucket.referenceId === params.purchaseTransactionId &&
+              bucket.remaining > 0,
+          )
+          .reduce((sum, bucket) => sum + bucket.remaining, 0)
+      : null;
+
+    // For merchant/support refunds, avoid clawing back credits belonging to
+    // unrelated newer orders when the refunded order's bundle is already spent.
+    const capBalance =
+      source === CreditSource.REFUND && orderBucketRemaining !== null
+        ? Math.min(availableBalance, orderBucketRemaining)
+        : availableBalance;
+    const revokedAmount = Math.min(requestedAmount, capBalance);
     const shortfall = Math.max(0, requestedAmount - revokedAmount);
     const balanceAfter = availableBalance - revokedAmount;
 
@@ -816,6 +869,7 @@ export class CreditsService extends BaseService {
     }
 
     const candidateVoidLikeIds: string[] = [];
+    const candidateVoidLikes: CandidateVoidLike[] = [];
     if (shortfall > 0) {
       const likeUsagesDesc = ledger
         .filter(
@@ -828,14 +882,28 @@ export class CreditsService extends BaseService {
 
       let remainingShortfall = shortfall;
       const seen = new Set<string>();
+      const usageAmountByLike = new Map<string, number>();
+
       for (const usage of likeUsagesDesc) {
-        if (remainingShortfall <= 0) break;
         const likeId = usage.referenceId!;
+        usageAmountByLike.set(
+          likeId,
+          (usageAmountByLike.get(likeId) ?? 0) + usage.amount,
+        );
         if (!seen.has(likeId)) {
           seen.add(likeId);
-          candidateVoidLikeIds.push(likeId);
+          if (remainingShortfall > 0) {
+            candidateVoidLikeIds.push(likeId);
+          }
+          candidateVoidLikes.push({ likeId, amount: 0 });
         }
-        remainingShortfall -= usage.amount;
+        if (remainingShortfall > 0) {
+          remainingShortfall -= usage.amount;
+        }
+      }
+
+      for (const entry of candidateVoidLikes) {
+        entry.amount = usageAmountByLike.get(entry.likeId) ?? 0;
       }
     }
 
@@ -845,6 +913,7 @@ export class CreditsService extends BaseService {
       shortfall,
       balanceAfter,
       candidateVoidLikeIds,
+      ...(shortfall > 0 ? { candidateVoidLikes } : {}),
     };
   }
 
@@ -962,58 +1031,29 @@ export class CreditsService extends BaseService {
             id: true,
             transactionType: true,
             amount: true,
+            source: true,
+            referenceId: true,
             expiresAt: true,
             createdAt: true,
           },
         });
 
-        let totalDebits = ledger
-          .filter((l) => l.transactionType === CreditTransactionType.DEBIT)
-          .reduce((sum, l) => sum + l.amount, 0);
+        const { expiredBuckets, existingExpiredCreditIds } =
+          this.allocateLedgerBuckets(ledger, asOf);
 
-        const credits = ledger
-          .filter((l) => l.transactionType === CreditTransactionType.CREDIT)
-          .sort((a, b) => {
-            if (a.expiresAt && b.expiresAt) {
-              if (a.expiresAt.getTime() === b.expiresAt.getTime()) {
-                return a.createdAt.getTime() - b.createdAt.getTime();
-              }
-              return a.expiresAt.getTime() - b.expiresAt.getTime();
-            }
-            if (a.expiresAt && !b.expiresAt) return -1;
-            if (!a.expiresAt && b.expiresAt) return 1;
-            return a.createdAt.getTime() - b.createdAt.getTime();
-          });
-
-        const expirationsToInsert: Prisma.CreditLedgerCreateManyInput[] = [];
-
-        for (const credit of credits) {
-          let usedFromThisCredit = 0;
-          if (totalDebits >= credit.amount) {
-            usedFromThisCredit = credit.amount;
-            totalDebits -= credit.amount;
-          } else {
-            usedFromThisCredit = totalDebits;
-            totalDebits = 0;
-          }
-
-          const unusedAmount = credit.amount - usedFromThisCredit;
-
-          if (
-            credit.expiresAt &&
-            credit.expiresAt <= asOf &&
-            unusedAmount > 0
-          ) {
-            expirationsToInsert.push({
+        const expirationsToInsert: Prisma.CreditLedgerCreateManyInput[] =
+          expiredBuckets
+            .filter(
+              (bucket) => bucket.id && !existingExpiredCreditIds.has(bucket.id),
+            )
+            .map((bucket) => ({
               userId,
               transactionType: CreditTransactionType.DEBIT,
-              amount: unusedAmount,
+              amount: bucket.remaining,
               source: CreditSource.EXPIRED,
-              referenceId: credit.id,
+              referenceId: bucket.id,
               createdAt: asOf,
-            });
-          }
-        }
+            }));
 
         if (expirationsToInsert.length === 0) {
           return 0;

@@ -21,10 +21,18 @@ describe('StripePaymentHandler', () => {
     Pick<TransactionsService, 'findByGatewayTransaction' | 'attachRawPayload'>
   >;
   let paymentsService: jest.Mocked<
-    Pick<PaymentsService, 'fulfil' | 'processRefund' | 'processDispute'>
+    Pick<
+      PaymentsService,
+      'fulfil' | 'processRefund' | 'processDispute' | 'recordOrderEvent'
+    >
   >;
   let stripeGateway: jest.Mocked<
-    Pick<StripeGateway, 'resolvePaymentIntentFromCharge'>
+    Pick<
+      StripeGateway,
+      | 'resolvePaymentIntentFromCharge'
+      | 'fromStripeUnitAmount'
+      | 'listSucceededRefundsForCharge'
+    >
   >;
 
   const mockWebhookDto = (
@@ -59,11 +67,23 @@ describe('StripePaymentHandler', () => {
       fulfil: jest.fn().mockResolvedValue(10),
       processRefund: jest.fn().mockResolvedValue(undefined),
       processDispute: jest.fn().mockResolvedValue(undefined),
+      recordOrderEvent: jest.fn().mockResolvedValue(undefined),
     };
 
     stripeGateway = {
       resolvePaymentIntentFromCharge: jest.fn().mockResolvedValue(null),
+      fromStripeUnitAmount: jest.fn((amount: number, currency?: string) => {
+        const code = (currency ?? '').toUpperCase();
+        if (code === 'JPY' || code === 'KRW') return Math.round(amount * 100);
+        if (code === 'KWD' || code === 'BHD') return Math.round(amount / 10);
+        return amount;
+      }),
+      listSucceededRefundsForCharge: jest.fn().mockResolvedValue([]),
     };
+
+    (prisma.$transaction as jest.Mock).mockImplementation(async (callback) =>
+      callback(prisma),
+    );
 
     const mockLogger = {
       log: jest.fn(),
@@ -505,6 +525,180 @@ describe('StripePaymentHandler', () => {
           action: 'OPEN',
         }),
       );
+    });
+
+    it('should normalize zero-decimal JPY refund and dispute amounts to internal price * 100 units', async () => {
+      await handler.handle({
+        id: 'evt_jpy_refund',
+        type: 'charge.refunded',
+        data: {
+          object: {
+            id: 'ch_jpy',
+            payment_intent: 'pi_jpy',
+            amount: 500,
+            amount_refunded: 500,
+            currency: 'jpy',
+            refunds: {
+              data: [
+                {
+                  id: 're_jpy_1',
+                  amount: 500,
+                  currency: 'jpy',
+                  status: 'succeeded',
+                  created: 1700000100,
+                },
+              ],
+            },
+          },
+        },
+      });
+
+      expect(paymentsService.processRefund).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayRefundId: 're_jpy_1',
+          amount: 50000,
+          currency: 'jpy',
+        }),
+      );
+
+      await handler.handle({
+        id: 'evt_jpy_dispute',
+        type: 'charge.dispute.created',
+        data: {
+          object: {
+            id: 'dp_jpy_1',
+            payment_intent: 'pi_jpy',
+            amount: 500,
+            currency: 'jpy',
+            status: 'needs_response',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'dp_jpy_1',
+          amount: 50000,
+          currency: 'jpy',
+        }),
+      );
+    });
+
+    it('should paginate succeeded refunds via StripeGateway when refunds.has_more is true', async () => {
+      stripeGateway.listSucceededRefundsForCharge.mockResolvedValueOnce([
+        {
+          id: 're_11',
+          amount: 1000,
+          currency: 'usd',
+          status: 'succeeded',
+          created: 1700000500,
+        },
+      ]);
+
+      await handler.handle({
+        id: 'evt_ref_more',
+        type: 'charge.refunded',
+        data: {
+          object: {
+            id: 'ch_more',
+            payment_intent: 'pi_more',
+            amount: 20000,
+            amount_refunded: 1000,
+            currency: 'usd',
+            refunds: {
+              has_more: true,
+              data: [
+                {
+                  id: 're_1',
+                  amount: 500,
+                  currency: 'usd',
+                  status: 'succeeded',
+                  created: 1700000100,
+                },
+              ],
+            },
+          },
+        },
+      });
+
+      expect(stripeGateway.listSucceededRefundsForCharge).toHaveBeenCalledWith(
+        'ch_more',
+      );
+      expect(paymentsService.processRefund).toHaveBeenCalledWith(
+        expect.objectContaining({ gatewayRefundId: 're_11', amount: 1000 }),
+      );
+    });
+
+    it('should route Stripe warning_needs_response inquiries to INQUIRY_OPEN and warning_closed to INQUIRY_CLOSED', async () => {
+      await handler.handle({
+        id: 'evt_inq_open',
+        type: 'charge.dispute.created',
+        data: {
+          object: {
+            id: 'dp_inq_stripe',
+            payment_intent: 'pi_inq_1',
+            amount: 39900,
+            currency: 'usd',
+            status: 'warning_needs_response',
+            evidence_details: { due_by: 1790000000 },
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'dp_inq_stripe',
+          action: 'INQUIRY_OPEN',
+          disputeType: 'INQUIRY',
+          gatewayStatus: 'warning_needs_response',
+          respondBy: new Date(1790000000 * 1000),
+        }),
+      );
+
+      await handler.handle({
+        id: 'evt_inq_close',
+        type: 'charge.dispute.closed',
+        data: {
+          object: {
+            id: 'dp_inq_stripe',
+            payment_intent: 'pi_inq_1',
+            amount: 39900,
+            currency: 'usd',
+            status: 'warning_closed',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'dp_inq_stripe',
+          action: 'INQUIRY_CLOSED',
+          disputeType: 'INQUIRY',
+        }),
+      );
+    });
+
+    it('should propagate Stripe listSucceededRefundsForCharge error when has_more is true so Stripe retries', async () => {
+      stripeGateway.listSucceededRefundsForCharge.mockRejectedValueOnce(
+        new Error('Stripe API 429'),
+      );
+
+      await expect(
+        handler.handle({
+          id: 'evt_ref_more_fail',
+          type: 'charge.refunded',
+          data: {
+            object: {
+              id: 'ch_more_fail',
+              payment_intent: 'pi_more_fail',
+              amount: 20000,
+              amount_refunded: 1000,
+              currency: 'usd',
+              refunds: { has_more: true, data: [] },
+            },
+          },
+        }),
+      ).rejects.toThrow('Stripe API 429');
     });
   });
 });

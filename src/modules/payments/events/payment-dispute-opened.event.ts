@@ -1,5 +1,7 @@
+import { DisputeType } from '@prisma/client';
+
 /**
- * Fired strictly post-commit when a customer chargeback / dispute is opened
+ * Fired strictly post-commit when a customer chargeback / dispute / inquiry is opened
  * against a web payment order.
  */
 export const PAYMENT_DISPUTED_EVENT = 'payment.disputed';
@@ -26,5 +28,11 @@ export class PaymentDisputedEvent {
     public readonly matchesVoidedCount: number,
     /** Whether the user account was placed on SUSPENDED hold. */
     public readonly accountHeld: boolean,
+    /** Classification of the dispute (`INQUIRY` vs `CHARGEBACK`). */
+    public readonly disputeType: DisputeType = DisputeType.CHARGEBACK,
+    /** Bank evidence deadline if provided by the gateway. */
+    public readonly respondBy: Date | null = null,
+    /** Counterpart user IDs whose active match was dissolved. */
+    public readonly affectedCounterpartUserIds: string[] = [],
   ) {}
 }

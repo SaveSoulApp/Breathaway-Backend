@@ -297,7 +297,7 @@ export class PaymentsReconciliationService extends BaseService {
   private async fulfilFromReconciliation(
     order: {
       id: string;
-      userId: string;
+      userId: string | null;
       planId: string;
       plan: { id: string; creditsGranted: number };
       amount: number;
@@ -341,7 +341,7 @@ export class PaymentsReconciliationService extends BaseService {
 
         const transaction = await this.transactionsService.record(
           {
-            userId: order.userId,
+            userId: order.userId ?? undefined,
             gateway: order.gateway,
             gatewayTransactionId: gatewayPaymentId,
             gatewayEventId: order.gatewayOrderId,
@@ -369,15 +369,17 @@ export class PaymentsReconciliationService extends BaseService {
         });
 
         // Grant credits — PURCHASE credits are permanent (no expiryDays).
-        await this.creditsService.grantCredits(
-          {
-            userId: order.userId,
-            amount: order.plan.creditsGranted,
-            source: CreditSource.PURCHASE,
-            referenceId: transaction.id,
-          },
-          tx,
-        );
+        if (order.userId) {
+          await this.creditsService.grantCredits(
+            {
+              userId: order.userId,
+              amount: order.plan.creditsGranted,
+              source: CreditSource.PURCHASE,
+              referenceId: transaction.id,
+            },
+            tx,
+          );
+        }
 
         await this.paymentLifecycleService.recordOrderEvent(tx, {
           paymentOrderId: order.id,
@@ -392,16 +394,18 @@ export class PaymentsReconciliationService extends BaseService {
         });
       });
 
-      this.eventEmitter.emit(
-        PAYMENT_COMPLETED_EVENT,
-        new PaymentCompletedEvent(
-          order.userId,
-          order.id,
-          order.plan.creditsGranted,
-          order.amount,
-          order.currency,
-        ),
-      );
+      if (order.userId) {
+        this.eventEmitter.emit(
+          PAYMENT_COMPLETED_EVENT,
+          new PaymentCompletedEvent(
+            order.userId,
+            order.id,
+            order.plan.creditsGranted,
+            order.amount,
+            order.currency,
+          ),
+        );
+      }
 
       this.logger.log('Reconciliation: order settled and credits granted', {
         ...ctx,

@@ -205,6 +205,11 @@ const NOTIFICATION_TYPE_LABELS: Record<NotificationType, string> = {
   [NotificationType.DEVICE_ADDED]: 'Device added',
   [NotificationType.LIKE_WITHDRAWN]: 'Like withdrawn',
   [NotificationType.PAYMENT_COMPLETED]: 'Payment completed',
+  [NotificationType.PAYMENT_REFUNDED]: 'Payment refunded',
+  [NotificationType.PAYMENT_DISPUTED]: 'Payment disputed',
+  [NotificationType.PAYMENT_DISPUTE_RESOLVED]: 'Payment dispute resolved',
+  [NotificationType.ACCOUNT_DISPUTE_HOLD]: 'Account hold notice',
+  [NotificationType.MATCH_ENDED_NEUTRAL]: 'Match update',
   [NotificationType.DSAR_EXPORT_READY]: 'Personal data export ready',
   [NotificationType.LEGAL_POLICY_UPDATE]: 'Legal policy update',
 };

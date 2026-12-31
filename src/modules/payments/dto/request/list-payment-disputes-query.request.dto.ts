@@ -1,8 +1,10 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { DisputeStatus, PaymentGateway } from '@prisma/client';
+import { DisputeStatus, DisputeType, PaymentGateway } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
+  IsDateString,
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -65,4 +67,30 @@ export class ListPaymentDisputesQueryDto {
   @IsString()
   @Matches(ULID_PATTERN, { message: 'paymentOrderId must be a valid ULID' })
   paymentOrderId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Filter by dispute type (INQUIRY, CHARGEBACK, etc.).',
+    enum: DisputeType,
+    enumName: 'DisputeType',
+  })
+  @IsOptional()
+  @IsEnum(DisputeType)
+  disputeType?: DisputeType;
+
+  @ApiPropertyOptional({
+    description:
+      'Filter disputes with evidence response deadline on or before this ISO timestamp.',
+  })
+  @IsOptional()
+  @IsDateString()
+  dueBefore?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Sort disputes by openedAt (default) or respondBy SLA deadline.',
+    enum: ['openedAt', 'respondBy'],
+  })
+  @IsOptional()
+  @IsIn(['openedAt', 'respondBy'])
+  sortBy?: 'openedAt' | 'respondBy';
 }

@@ -57,6 +57,14 @@ export class StripeWebhookRefundListDto {
   @ValidateNested({ each: true })
   @Type(() => StripeWebhookRefundItemDto)
   data?: StripeWebhookRefundItemDto[];
+
+  @ApiPropertyOptional({
+    description:
+      'True when Stripe truncated the embedded refund list (more than 10 refunds).',
+  })
+  @IsBoolean()
+  @IsOptional()
+  has_more?: boolean;
 }
 
 /**
@@ -179,6 +187,16 @@ export class StripeWebhookCheckoutSessionDto {
   @IsString()
   @IsOptional()
   reason?: string;
+
+  @ApiPropertyOptional({ description: 'Dispute evidence deadline metadata.' })
+  @IsObject()
+  @IsOptional()
+  evidence_details?: { due_by?: number };
+
+  @ApiPropertyOptional({ description: 'Payment method details metadata.' })
+  @IsObject()
+  @IsOptional()
+  payment_method_details?: { type?: string };
 
   @ApiPropertyOptional({
     description: 'Unix epoch seconds of object creation.',

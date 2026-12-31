@@ -39,11 +39,24 @@ const PII_PAYLOAD_KEYS = new Set([
   'subscriberattributes',
   'email',
   'customer_email',
+  'customeremail',
+  'customer_email_address',
+  'customeremailaddress',
+  'customer_name',
+  'customername',
   'receipt_email',
+  'receiptemail',
   'customer_details',
+  'customerdetails',
   'billing_details',
+  'billingdetails',
+  'billing_address',
+  'billingaddress',
   'shipping_details',
+  'shippingdetails',
   'shipping',
+  'shipping_address',
+  'shippingaddress',
   'address',
   'phone',
   'phone_number',
@@ -51,6 +64,22 @@ const PII_PAYLOAD_KEYS = new Set([
   'display_name',
   'displayname',
   'contact',
+  'evidence',
+  'customer_purchase_ip',
+  'customerpurchaseip',
+  'customer_signature',
+  'customersignature',
+  'customer_communication',
+  'customercommunication',
+  'access_activity_log',
+  'accessactivitylog',
+  'vpa',
+  'ip_address',
+  'ipaddress',
+  'holder_name',
+  'holdername',
+  'card_number',
+  'cardnumber',
 ]);
 
 /**
@@ -161,17 +190,16 @@ export class TransactionsService extends BaseService {
     }
 
     // The audit event requires an actor; an unresolved purchase has none yet.
-    if (transaction.userId) {
-      const actionType =
-        transaction.type === TransactionType.REFUND
-          ? AuditActionType.PAYMENT_REFUNDED
-          : transaction.type === TransactionType.CHARGEBACK
-            ? AuditActionType.PAYMENT_DISPUTED
-            : AuditActionType.PURCHASE_TRIGGERED;
-
+    // Chargeback/refund lifecycle audit events are emitted by PaymentLifecycleService
+    // once full refund/dispute context (inquiry vs formal chargeback, creditsRevoked) is known.
+    if (
+      transaction.userId &&
+      transaction.type !== TransactionType.CHARGEBACK &&
+      transaction.type !== TransactionType.REFUND
+    ) {
       enqueuePostCommit(client, () => {
         this.emitAuditLog({
-          actionType,
+          actionType: AuditActionType.PURCHASE_TRIGGERED,
           userId: transaction.userId!,
           resourceId: transaction.id,
           metadata: {
@@ -197,6 +225,58 @@ export class TransactionsService extends BaseService {
     });
 
     return transaction;
+  }
+
+  /**
+   * Lightweight lookup that resolves only the owning `PaymentOrder.id` from a
+   * gateway payment ID (`pi_...` / `pay_...` / `cf_payment_id`) or fallback
+   * gateway order ID (`cs_...` / `order_...`), avoiding redundant relation joins
+   * before acquiring a `SELECT ... FOR UPDATE` row lock.
+   */
+  async findOrderIdByGatewayPayment(
+    gateway: PaymentGateway,
+    gatewayPaymentId?: string,
+    gatewayOrderId?: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<string | null> {
+    const client = tx ?? this.prisma;
+
+    if (gatewayPaymentId) {
+      const purchaseTx = await client.transaction.findUnique({
+        where: {
+          gateway_gatewayTransactionId_type: {
+            gateway,
+            gatewayTransactionId: gatewayPaymentId,
+            type: TransactionType.PURCHASE,
+          },
+        },
+        select: {
+          paymentOrder: { select: { id: true } },
+        },
+      });
+
+      if (purchaseTx?.paymentOrder) {
+        return purchaseTx.paymentOrder.id;
+      }
+    }
+
+    if (gatewayOrderId) {
+      const order = await client.paymentOrder.findUnique({
+        where: {
+          gateway_gatewayOrderId: {
+            gateway,
+            gatewayOrderId,
+          },
+        },
+        select: { id: true },
+      });
+
+      if (order) {
+        return order.id;
+      }
+    }
+
+    return null;
   }
 
   /**

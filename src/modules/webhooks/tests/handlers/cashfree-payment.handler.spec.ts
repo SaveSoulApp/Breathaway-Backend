@@ -19,7 +19,10 @@ describe('CashfreePaymentHandler', () => {
     Pick<TransactionsService, 'findByGatewayTransaction' | 'attachRawPayload'>
   >;
   let paymentsService: jest.Mocked<
-    Pick<PaymentsService, 'fulfil' | 'processRefund' | 'processDispute'>
+    Pick<
+      PaymentsService,
+      'fulfil' | 'processRefund' | 'processDispute' | 'recordOrderEvent'
+    >
   >;
 
   const mockWebhookDto = (
@@ -57,7 +60,12 @@ describe('CashfreePaymentHandler', () => {
       fulfil: jest.fn().mockResolvedValue(10),
       processRefund: jest.fn().mockResolvedValue(undefined),
       processDispute: jest.fn().mockResolvedValue(undefined),
+      recordOrderEvent: jest.fn().mockResolvedValue(undefined),
     };
+
+    (prisma.$transaction as jest.Mock).mockImplementation(async (callback) =>
+      callback(prisma),
+    );
 
     const mockLogger = {
       log: jest.fn(),
@@ -378,6 +386,109 @@ describe('CashfreePaymentHandler', () => {
         expect.objectContaining({
           gatewayDisputeId: 'cf_disp_1',
           action: 'LOST',
+        }),
+      );
+    });
+
+    it('should fall back to current Date when Cashfree webhook carries a malformed timestamp', async () => {
+      await handler.handle({
+        type: 'REFUND_STATUS_WEBHOOK',
+        event_time: 'not-a-valid-date',
+        data: {
+          refund: {
+            cf_refund_id: 'cf_ref_bad_ts',
+            cf_payment_id: '987654321',
+            refund_amount: 100,
+            refund_currency: 'INR',
+            refund_status: 'SUCCESS',
+          },
+        },
+      });
+
+      const callArg = paymentsService.processRefund.mock.calls[0][0];
+      expect(callArg.occurredAt).toBeInstanceOf(Date);
+      expect(Number.isNaN(callArg.occurredAt!.getTime())).toBe(false);
+    });
+
+    it('should handle official Cashfree DISPUTE_CREATED / DISPUTE_UPDATED / DISPUTE_CLOSED with data.order_details', async () => {
+      expect(handler.canHandle(mockWebhookDto('DISPUTE_CREATED'))).toBe(true);
+      expect(handler.canHandle(mockWebhookDto('DISPUTE_UPDATED'))).toBe(true);
+      expect(handler.canHandle(mockWebhookDto('DISPUTE_CLOSED'))).toBe(true);
+
+      await handler.handle({
+        type: 'DISPUTE_CREATED',
+        data: {
+          dispute: {
+            dispute_id: 'cf_official_1',
+            dispute_type: 'CHARGEBACK',
+            dispute_status: 'DISPUTE_CREATED',
+            dispute_amount: 399,
+            dispute_amount_currency: 'INR',
+            reason_code: '1402',
+            reason_description: 'Duplicate Processing',
+            respond_by: '2027-01-05T23:59:59+05:30',
+          },
+          order_details: {
+            order_id: 'rcpt_cf_official',
+            cf_payment_id: '885473311',
+            payment_group: 'upi',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gateway: PaymentGateway.CASHFREE,
+          gatewayDisputeId: 'cf_official_1',
+          action: 'OPEN',
+          gatewayPaymentId: '885473311',
+          gatewayOrderId: 'rcpt_cf_official',
+          paymentMethod: 'upi',
+          amount: 39900,
+        }),
+      );
+
+      await handler.handle({
+        type: 'DISPUTE_CLOSED',
+        data: {
+          dispute: {
+            dispute_id: 'cf_official_1',
+            dispute_status: 'DISPUTE_MERCHANT_WON',
+          },
+          order_details: {
+            order_id: 'rcpt_cf_official',
+            cf_payment_id: '885473311',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'cf_official_1',
+          action: 'WON',
+          gatewayStatus: 'DISPUTE_MERCHANT_WON',
+        }),
+      );
+
+      await handler.handle({
+        type: 'DISPUTE_CLOSED',
+        data: {
+          dispute: {
+            dispute_id: 'cf_official_2',
+            dispute_status: 'DISPUTE_MERCHANT_ACCEPTED',
+          },
+          order_details: {
+            order_id: 'rcpt_cf_official_2',
+            cf_payment_id: '885473312',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'cf_official_2',
+          action: 'LOST',
+          gatewayStatus: 'DISPUTE_MERCHANT_ACCEPTED',
         }),
       );
     });

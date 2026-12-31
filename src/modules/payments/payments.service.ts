@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  AuthCredentialType,
   CreditSource,
   PaymentGateway,
   PaymentOrderEventType,
@@ -67,7 +68,12 @@ import {
   PaymentLifecycleService,
   ProcessDisputeParams,
   ProcessRefundParams,
+  RecordOrderEventParams,
 } from './payment-lifecycle.service';
+import {
+  internalAmountToMajorDecimal,
+  isCurrencySupportedByGateway,
+} from './utils/currency-units.utils';
 
 /** Grace period and cooldown (in seconds) between gateway self-heal polls. */
 const SELF_HEAL_COOLDOWN_SECONDS = 15;
@@ -188,10 +194,21 @@ export class PaymentsService extends BaseService {
     });
 
     // 6. Persist the PaymentOrder and atomic ORDER_CREATED timeline event.
+    const phoneCred = await this.prisma.authCredential?.findFirst?.({
+      where: {
+        userId,
+        type: AuthCredentialType.PHONE,
+        deletedAt: null,
+      },
+      select: { valueHash: true },
+    });
+    const userPhoneHash = phoneCred?.valueHash ?? null;
+
     const order = await this.prisma.$transaction(async (tx) => {
       const created = await tx.paymentOrder.create({
         data: {
           userId,
+          userPhoneHash,
           planId: dto.planId,
           amount: amountInSmallestUnit,
           originalAmount: originalAmountInSmallestUnit,
@@ -316,7 +333,7 @@ export class PaymentsService extends BaseService {
    */
   private async selfHealPendingOrder(order: {
     id: string;
-    userId: string;
+    userId: string | null;
     planId: string;
     amount: number;
     currency: string;
@@ -607,7 +624,7 @@ export class PaymentsService extends BaseService {
   async fulfil(params: {
     order: {
       id: string;
-      userId: string;
+      userId: string | null;
       planId: string;
       plan: { id: string; creditsGranted: number };
       amount: number;
@@ -639,7 +656,7 @@ export class PaymentsService extends BaseService {
         // Record the Transaction (unique constraint guards against double-grant).
         const transaction = await this.transactionsService.record(
           {
-            userId: order.userId,
+            userId: order.userId ?? undefined,
             gateway: order.gateway,
             gatewayTransactionId: gatewayPaymentId,
             gatewayEventId: gatewayOrderId,
@@ -648,7 +665,7 @@ export class PaymentsService extends BaseService {
             channel: TransactionChannel.WEB,
             productId: order.planId,
             creditsGranted: order.plan.creditsGranted,
-            amount: order.amount / 100,
+            amount: internalAmountToMajorDecimal(order.amount, order.currency),
             currency: order.currency,
             countryCode: order.countryCode,
             occurredAt: DateUtil.now().toISOString(),
@@ -664,15 +681,17 @@ export class PaymentsService extends BaseService {
         });
 
         // Grant credits — PURCHASE credits are permanent (no expiryDays).
-        await this.creditsService.grantCredits(
-          {
-            userId: order.userId,
-            amount: order.plan.creditsGranted,
-            source: CreditSource.PURCHASE,
-            referenceId: transaction.id,
-          },
-          tx,
-        );
+        if (order.userId) {
+          await this.creditsService.grantCredits(
+            {
+              userId: order.userId,
+              amount: order.plan.creditsGranted,
+              source: CreditSource.PURCHASE,
+              referenceId: transaction.id,
+            },
+            tx,
+          );
+        }
 
         await this.paymentLifecycleService.recordOrderEvent(tx, {
           paymentOrderId: order.id,
@@ -729,16 +748,18 @@ export class PaymentsService extends BaseService {
     }
 
     // Emit domain event AFTER the DB transaction commits.
-    this.eventEmitter.emit(
-      PAYMENT_COMPLETED_EVENT,
-      new PaymentCompletedEvent(
-        order.userId,
-        order.id,
-        creditsGranted!,
-        order.amount,
-        order.currency,
-      ),
-    );
+    if (order.userId) {
+      this.eventEmitter.emit(
+        PAYMENT_COMPLETED_EVENT,
+        new PaymentCompletedEvent(
+          order.userId,
+          order.id,
+          creditsGranted!,
+          order.amount,
+          order.currency,
+        ),
+      );
+    }
 
     this.logger.event(LOG_EVENT.SUBSCRIPTION_PURCHASE_COMPLETED, {
       ...ctx,
@@ -773,6 +794,32 @@ export class PaymentsService extends BaseService {
     query: ListPaymentDisputesQueryDto,
   ): Promise<PaginatedPaymentDisputesResponseDto> {
     return this.paymentLifecycleService.listDisputes(query);
+  }
+
+  async recordOrderEvent(
+    client: Prisma.TransactionClient | PrismaService,
+    params: RecordOrderEventParams,
+  ): Promise<void> {
+    return this.paymentLifecycleService.recordOrderEvent(client, params);
+  }
+
+  async resolveDisputeByAdmin(params: {
+    disputeId: string;
+    outcome: 'WON' | 'LOST';
+    reason: string;
+    gatewayNote?: string;
+    restoreAccountHold?: boolean;
+    adminActorId: string;
+  }) {
+    return this.paymentLifecycleService.resolveDisputeByAdmin(params);
+  }
+
+  async liftDisputeHoldByAdmin(params: {
+    disputeId: string;
+    reason: string;
+    adminActorId: string;
+  }) {
+    return this.paymentLifecycleService.liftDisputeHoldByAdmin(params);
   }
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -889,6 +936,10 @@ export class PaymentsService extends BaseService {
         const candidateRoute = routes.find(
           (r) =>
             r.countryCode.toUpperCase() === normalizedCountryCode &&
+            isCurrencySupportedByGateway(
+              r.gateway,
+              candidatePrice.currencyCode,
+            ) &&
             isRouteEligibleForAmount(r, candidateAmounts.amountInSmallestUnit),
         );
 
@@ -921,6 +972,7 @@ export class PaymentsService extends BaseService {
     const defaultRoute = routes.find(
       (r) =>
         r.countryCode.toUpperCase() === defaultCountryCode &&
+        isCurrencySupportedByGateway(r.gateway, defaultPrice.currencyCode) &&
         isRouteEligibleForAmount(r, defaultAmounts.amountInSmallestUnit),
     );
 

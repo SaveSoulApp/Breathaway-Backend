@@ -19,7 +19,10 @@ describe('RazorpayPaymentHandler', () => {
     Pick<TransactionsService, 'findByGatewayTransaction' | 'attachRawPayload'>
   >;
   let paymentsService: jest.Mocked<
-    Pick<PaymentsService, 'fulfil' | 'processRefund' | 'processDispute'>
+    Pick<
+      PaymentsService,
+      'fulfil' | 'processRefund' | 'processDispute' | 'recordOrderEvent'
+    >
   >;
 
   const mockWebhookDto = (
@@ -56,7 +59,12 @@ describe('RazorpayPaymentHandler', () => {
       fulfil: jest.fn().mockResolvedValue(10),
       processRefund: jest.fn().mockResolvedValue(undefined),
       processDispute: jest.fn().mockResolvedValue(undefined),
+      recordOrderEvent: jest.fn().mockResolvedValue(undefined),
     };
+
+    (prisma.$transaction as jest.Mock).mockImplementation(async (callback) =>
+      callback(prisma),
+    );
 
     const mockLogger = {
       log: jest.fn(),
@@ -300,6 +308,8 @@ describe('RazorpayPaymentHandler', () => {
       expect(handler.canHandle(mockWebhookDto('payment.dispute.lost'))).toBe(
         true,
       );
+      expect(handler.canHandle(mockWebhookDto('constructor'))).toBe(false);
+      expect(handler.canHandle(mockWebhookDto('toString'))).toBe(false);
     });
 
     it('should route refund.processed to paymentsService.processRefund', async () => {
@@ -396,6 +406,71 @@ describe('RazorpayPaymentHandler', () => {
         expect.objectContaining({
           gatewayDisputeId: 'disp_123',
           action: 'LOST',
+        }),
+      );
+    });
+
+    it('should capture Razorpay UPI method, acquirer_data UTR, and dispute respond_by', async () => {
+      await handler.handle({
+        event: 'refund.processed',
+        entity: 'event',
+        event_id: 'evt_rzp_ref_upi',
+        payload: {
+          refund: {
+            entity: {
+              id: 'rfnd_upi_1',
+              payment_id: 'pay_upi_1',
+              amount: 49900,
+              currency: 'INR',
+              status: 'processed',
+              acquirer_data: { utr: 'UTR123456789' },
+            },
+          },
+        },
+      });
+
+      expect(paymentsService.processRefund).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayRefundId: 'rfnd_upi_1',
+          acquirerRef: 'UTR123456789',
+        }),
+      );
+
+      await handler.handle({
+        event: 'payment.dispute.under_review',
+        entity: 'event',
+        event_id: 'evt_rzp_disp_ur',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_upi_1',
+              entity: 'payment',
+              amount: 49900,
+              currency: 'INR',
+              status: 'captured',
+              order_id: 'order_upi_1',
+              method: 'upi',
+            },
+          },
+          dispute: {
+            entity: {
+              id: 'disp_upi_1',
+              payment_id: 'pay_upi_1',
+              amount: 49900,
+              currency: 'INR',
+              status: 'under_review',
+              respond_by: 1790000000,
+            },
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'disp_upi_1',
+          action: 'UPDATE',
+          paymentMethod: 'upi',
+          respondBy: new Date(1790000000 * 1000),
         }),
       );
     });

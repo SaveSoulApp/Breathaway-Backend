@@ -812,11 +812,19 @@ export class ReportsService extends BaseService {
       creditsUtilisedAgg,
       revenueAdjustmentsGroup,
     ] = await Promise.all([
-      // Revenue
+      // Revenue (gross PURCHASE includes orders later refunded/disputed/charged back
+      // so totalNet = totalGross - totalRefunded - totalChargebacks never double-subtracts)
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: {
+            in: [
+              TransactionStatus.COMPLETED,
+              TransactionStatus.REFUNDED,
+              TransactionStatus.DISPUTED,
+              TransactionStatus.CHARGED_BACK,
+            ],
+          },
         },
         _sum: { amount: true },
       }),
@@ -825,14 +833,21 @@ export class ReportsService extends BaseService {
       >`
         SELECT COALESCE("currency", 'INR') as currency, SUM("amount") as amount, COUNT(*) as count
         FROM "Transaction"
-        WHERE "type" = 'PURCHASE' AND "status" = 'COMPLETED'
+        WHERE "type" = 'PURCHASE' AND "status" IN ('COMPLETED', 'REFUNDED', 'DISPUTED', 'CHARGED_BACK')
         GROUP BY currency
       `,
       this.prisma.transaction.groupBy({
         by: ['channel'],
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: {
+            in: [
+              TransactionStatus.COMPLETED,
+              TransactionStatus.REFUNDED,
+              TransactionStatus.DISPUTED,
+              TransactionStatus.CHARGED_BACK,
+            ],
+          },
         },
         _sum: { amount: true },
       }),
@@ -840,7 +855,14 @@ export class ReportsService extends BaseService {
         by: ['gateway'],
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: {
+            in: [
+              TransactionStatus.COMPLETED,
+              TransactionStatus.REFUNDED,
+              TransactionStatus.DISPUTED,
+              TransactionStatus.CHARGED_BACK,
+            ],
+          },
         },
         _sum: { amount: true },
       }),

@@ -7,6 +7,10 @@ import Razorpay from 'razorpay';
 
 import { DateUtil } from '@common/utils/date.utils';
 import { GatewayOrderCreationException } from '@modules/payments/application/exceptions';
+import {
+  isCurrencySupportedByGateway,
+  toGatewayUnitAmount,
+} from '@modules/payments/utils/currency-units.utils';
 
 import {
   GatewayCreateOrderParams,
@@ -58,10 +62,24 @@ export class RazorpayGateway implements PaymentGatewayAdapter {
   async createOrder(
     params: GatewayCreateOrderParams,
   ): Promise<GatewayOrderResult> {
+    if (
+      !isCurrencySupportedByGateway(PaymentGateway.RAZORPAY, params.currency)
+    ) {
+      throw new GatewayOrderCreationException(
+        'RAZORPAY',
+        `Unsupported currency "${params.currency}" for Razorpay orders`,
+      );
+    }
+
+    const gatewayAmount = toGatewayUnitAmount(
+      params.amount,
+      params.currency,
+      'smallest',
+    );
     let rzpOrder: { id: string; created_at: number; status: string };
     try {
       const created = await this.client.orders.create({
-        amount: params.amount,
+        amount: gatewayAmount,
         currency: params.currency,
         receipt: params.receipt,
       });

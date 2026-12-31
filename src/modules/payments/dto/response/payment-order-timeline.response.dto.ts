@@ -1,8 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  PaymentEventActorType,
   PaymentGateway,
   PaymentOrderEventType,
   PaymentOrderStatus,
+  PaymentRefundType,
 } from '@prisma/client';
 import { Expose, Type } from 'class-transformer';
 
@@ -13,9 +15,12 @@ export class PaymentOrderSummaryDto {
   @Expose()
   id: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional({
+    description: 'Owning user ULID (null if account was deleted).',
+    nullable: true,
+  })
   @Expose()
-  userId: string;
+  userId: string | null;
 
   @ApiProperty()
   @Expose()
@@ -75,6 +80,18 @@ export class PaymentRefundSummaryDto {
   @Expose()
   gatewayRefundId: string;
 
+  @ApiProperty({ enum: PaymentRefundType, enumName: 'PaymentRefundType' })
+  @Expose()
+  refundType: PaymentRefundType;
+
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  gatewayStatus: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  acquirerRef: string | null;
+
   @ApiProperty()
   @Expose()
   amount: number;
@@ -111,6 +128,17 @@ export class PaymentOrderEventItemDto {
   })
   @Expose()
   eventType: PaymentOrderEventType;
+
+  @ApiProperty({
+    enum: PaymentEventActorType,
+    enumName: 'PaymentEventActorType',
+  })
+  @Expose()
+  actorType: PaymentEventActorType;
+
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  actorId: string | null;
 
   @ApiPropertyOptional({
     enum: PaymentOrderStatus,

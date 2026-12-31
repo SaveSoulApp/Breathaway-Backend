@@ -961,6 +961,7 @@ describe('CreditsService', () => {
           transactionType: CreditTransactionType.DEBIT,
           amount: 4,
           source: CreditSource.EXPIRED,
+          referenceId: '01KWA3T18S',
           expiresAt: null,
           createdAt: new Date('2026-07-29T18:34:09Z'),
         },
@@ -969,6 +970,7 @@ describe('CreditsService', () => {
           transactionType: CreditTransactionType.DEBIT,
           amount: 5,
           source: CreditSource.EXPIRED,
+          referenceId: '01KYJC8NXH',
           expiresAt: null,
           createdAt: new Date('2026-07-29T18:34:09Z'),
         },
@@ -989,6 +991,7 @@ describe('CreditsService', () => {
       // the cron runs, only the unused 5 from that bundle expire — not the later one.
       const now = new Date();
       const past = new Date(now.getTime() - 100000);
+      const debitAt = new Date(now.getTime() - 50000);
       const soon = new Date(now.getTime() + 100000);
       const pastExpiry = new Date(now.getTime() - 1000);
 
@@ -1005,12 +1008,13 @@ describe('CreditsService', () => {
           transactionType: CreditTransactionType.CREDIT,
           amount: 10,
           expiresAt: pastExpiry,
-          createdAt: now,
+          createdAt: past,
         },
         {
           id: 'usage-debit',
           transactionType: CreditTransactionType.DEBIT,
           amount: 5,
+          createdAt: debitAt,
         },
       ] as any);
 
@@ -1041,6 +1045,7 @@ describe('CreditsService', () => {
       // The debits absorb the expiring bundle entirely, so nothing expires.
       const now = new Date();
       const past = new Date(now.getTime() - 100000);
+      const debitAt = new Date(now.getTime() - 50000);
       const pastExpiry = new Date(now.getTime() - 1000);
 
       prisma.creditLedger.findMany.mockResolvedValueOnce([
@@ -1056,12 +1061,13 @@ describe('CreditsService', () => {
           transactionType: CreditTransactionType.CREDIT,
           amount: 10,
           expiresAt: pastExpiry,
-          createdAt: now,
+          createdAt: past,
         },
         {
           id: 'usage-debit',
           transactionType: CreditTransactionType.DEBIT,
           amount: 12,
+          createdAt: debitAt,
         },
       ] as any);
 
@@ -1264,13 +1270,13 @@ describe('CreditsService', () => {
       });
 
       // Assert:
-      // Real spend is 13: 10 is absorbed by past credit, 3 is absorbed by upcoming credit (15 - 3 = 12).
-      // Past EXPIRED debit (10) is excluded and not double-counted.
+      // Real spend of 13 happened on Aug 25 (AFTER the Aug 15 bundle already expired),
+      // so all 13 must drain from the active Aug 20 bundle (15 - 13 = 2).
       expect(eventEmitter.emit).toHaveBeenCalledWith(
         CREDIT_BUNDLE_EXPIRING_EVENT,
         expect.objectContaining({
           userId,
-          count: 12,
+          count: 2,
           daysRemaining: 5,
           isUrgent: false,
           urgency: 'info',
@@ -1479,6 +1485,14 @@ describe('CreditsService', () => {
         shortfall: 1,
         balanceAfter: 0,
         candidateVoidLikeIds: ['like_6'],
+        candidateVoidLikes: [
+          { likeId: 'like_6', amount: 1 },
+          { likeId: 'like_5', amount: 1 },
+          { likeId: 'like_4', amount: 1 },
+          { likeId: 'like_3', amount: 1 },
+          { likeId: 'like_2', amount: 1 },
+          { likeId: 'like_1', amount: 1 },
+        ],
       });
     });
 
@@ -1529,6 +1543,10 @@ describe('CreditsService', () => {
         shortfall: 2,
         balanceAfter: 0,
         candidateVoidLikeIds: ['like_2', 'like_1'],
+        candidateVoidLikes: [
+          { likeId: 'like_2', amount: 1 },
+          { likeId: 'like_1', amount: 1 },
+        ],
       });
       expect(prisma.creditLedger.create).not.toHaveBeenCalled();
     });
@@ -1568,6 +1586,102 @@ describe('CreditsService', () => {
       );
       expect(result).toBeNull();
       expect(prisma.creditLedger.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('expired bundle phantom-sponge & order-scoped refund regressions', () => {
+    it('does not let an expired Day 1-7 BONUS bundle absorb a Day 11 REFUND debit', async () => {
+      prisma.creditLedger.findMany.mockResolvedValueOnce([
+        {
+          id: 'bonus_old',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.BONUS,
+          referenceId: null,
+          expiresAt: new Date('2026-08-07T00:00:00Z'),
+          createdAt: new Date('2026-08-01T00:00:00Z'),
+        },
+        {
+          id: 'exp_old',
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 5,
+          source: CreditSource.EXPIRED,
+          referenceId: 'bonus_old',
+          expiresAt: null,
+          createdAt: new Date('2026-08-07T01:00:00Z'),
+        },
+        {
+          id: 'purchase_new',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.PURCHASE,
+          referenceId: 'tx_purchase_new',
+          expiresAt: null,
+          createdAt: new Date('2026-08-10T00:00:00Z'),
+        },
+        {
+          id: 'refund_new',
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 5,
+          source: CreditSource.REFUND,
+          referenceId: 'tx_refund_new',
+          expiresAt: null,
+          createdAt: new Date('2026-08-11T00:00:00Z'),
+        },
+      ] as never);
+
+      const balance = await service.getBalance(userId);
+      expect(balance).toBe(0);
+    });
+
+    it('caps REFUND clawback to the refunded order remaining bundle instead of draining newer unrelated purchases', async () => {
+      prisma.creditLedger.findMany.mockResolvedValueOnce([
+        {
+          id: 'purchase_1',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.PURCHASE,
+          referenceId: 'tx_purchase_1',
+          expiresAt: null,
+          createdAt: new Date('2026-08-01T00:00:00Z'),
+        },
+        {
+          id: 'spend_4',
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 4,
+          source: CreditSource.LIKE_USAGE,
+          referenceId: 'like_bundle_1',
+          expiresAt: null,
+          createdAt: new Date('2026-08-02T00:00:00Z'),
+        },
+        {
+          id: 'purchase_2',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.PURCHASE,
+          referenceId: 'tx_purchase_2',
+          expiresAt: null,
+          createdAt: new Date('2026-08-05T00:00:00Z'),
+        },
+      ] as never);
+      prisma.creditLedger.create.mockResolvedValueOnce({
+        id: 'debit_refund_scoped',
+      } as never);
+
+      const result = await service.revokeCreditsForPaymentEvent(
+        {
+          userId,
+          maxAmount: 5,
+          source: CreditSource.REFUND,
+          referenceId: 'tx_refund_1',
+          purchaseTransactionId: 'tx_purchase_1',
+        },
+        prisma,
+      );
+
+      expect(result.revokedAmount).toBe(1);
+      expect(result.shortfall).toBe(4);
+      expect(result.balanceAfter).toBe(5);
     });
   });
 });
