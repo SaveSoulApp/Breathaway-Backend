@@ -698,61 +698,81 @@ export class CreditsService extends BaseService {
     let expiredDebitsInserted = 0;
 
     for (const userId of userIds) {
-      const ledger = await this.prisma.creditLedger.findMany({
-        where: { userId },
-        orderBy: { createdAt: 'asc' },
-      });
+      const insertedForUser = await this.prisma.$transaction(async (tx) => {
+        if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+        }
 
-      let totalDebits = ledger
-        .filter((l) => l.transactionType === CreditTransactionType.DEBIT)
-        .reduce((sum, l) => sum + l.amount, 0);
-
-      const credits = ledger
-        .filter((l) => l.transactionType === CreditTransactionType.CREDIT)
-        .sort((a, b) => {
-          if (a.expiresAt && b.expiresAt) {
-            if (a.expiresAt.getTime() === b.expiresAt.getTime()) {
-              return a.createdAt.getTime() - b.createdAt.getTime();
-            }
-            return a.expiresAt.getTime() - b.expiresAt.getTime();
-          }
-          if (a.expiresAt && !b.expiresAt) return -1;
-          if (!a.expiresAt && b.expiresAt) return 1;
-          return a.createdAt.getTime() - b.createdAt.getTime();
+        const ledger = await tx.creditLedger.findMany({
+          where: { userId },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            transactionType: true,
+            amount: true,
+            expiresAt: true,
+            createdAt: true,
+          },
         });
 
-      const expirationsToInsert: Prisma.CreditLedgerCreateManyInput[] = [];
+        let totalDebits = ledger
+          .filter((l) => l.transactionType === CreditTransactionType.DEBIT)
+          .reduce((sum, l) => sum + l.amount, 0);
 
-      for (const credit of credits) {
-        let usedFromThisCredit = 0;
-        if (totalDebits >= credit.amount) {
-          usedFromThisCredit = credit.amount;
-          totalDebits -= credit.amount;
-        } else {
-          usedFromThisCredit = totalDebits;
-          totalDebits = 0;
-        }
-
-        const unusedAmount = credit.amount - usedFromThisCredit;
-
-        if (credit.expiresAt && credit.expiresAt <= asOf && unusedAmount > 0) {
-          expirationsToInsert.push({
-            userId,
-            transactionType: CreditTransactionType.DEBIT,
-            amount: unusedAmount,
-            source: CreditSource.EXPIRED,
-            referenceId: credit.id,
-            createdAt: asOf,
+        const credits = ledger
+          .filter((l) => l.transactionType === CreditTransactionType.CREDIT)
+          .sort((a, b) => {
+            if (a.expiresAt && b.expiresAt) {
+              if (a.expiresAt.getTime() === b.expiresAt.getTime()) {
+                return a.createdAt.getTime() - b.createdAt.getTime();
+              }
+              return a.expiresAt.getTime() - b.expiresAt.getTime();
+            }
+            if (a.expiresAt && !b.expiresAt) return -1;
+            if (!a.expiresAt && b.expiresAt) return 1;
+            return a.createdAt.getTime() - b.createdAt.getTime();
           });
-        }
-      }
 
-      if (expirationsToInsert.length > 0) {
+        const expirationsToInsert: Prisma.CreditLedgerCreateManyInput[] = [];
+
+        for (const credit of credits) {
+          let usedFromThisCredit = 0;
+          if (totalDebits >= credit.amount) {
+            usedFromThisCredit = credit.amount;
+            totalDebits -= credit.amount;
+          } else {
+            usedFromThisCredit = totalDebits;
+            totalDebits = 0;
+          }
+
+          const unusedAmount = credit.amount - usedFromThisCredit;
+
+          if (
+            credit.expiresAt &&
+            credit.expiresAt <= asOf &&
+            unusedAmount > 0
+          ) {
+            expirationsToInsert.push({
+              userId,
+              transactionType: CreditTransactionType.DEBIT,
+              amount: unusedAmount,
+              source: CreditSource.EXPIRED,
+              referenceId: credit.id,
+              createdAt: asOf,
+            });
+          }
+        }
+
+        if (expirationsToInsert.length === 0) {
+          return 0;
+        }
+
         try {
-          await this.prisma.creditLedger.createMany({
+          const result = await tx.creditLedger.createMany({
             data: expirationsToInsert,
+            skipDuplicates: true,
           });
-          expiredDebitsInserted += expirationsToInsert.length;
+          return result?.count ?? expirationsToInsert.length;
         } catch (error) {
           this.logger.error('Failed to expire credits for user', {
             userId,
@@ -761,8 +781,9 @@ export class CreditsService extends BaseService {
           });
           throw error;
         }
-      }
+      });
 
+      expiredDebitsInserted += insertedForUser;
       processedUsers++;
     }
 

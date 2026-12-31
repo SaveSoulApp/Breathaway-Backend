@@ -332,4 +332,65 @@ describe('MaintenanceService', () => {
       );
     });
   });
+
+  describe('purgeOldNotifications', () => {
+    it('should purge old read or dismissed notifications in chunks and return deleted count', async () => {
+      // Arrange
+      const batch1 = [{ id: 'notif-1' }, { id: 'notif-2' }];
+      (prisma.notification.findMany as jest.Mock)
+        .mockResolvedValueOnce(batch1)
+        .mockResolvedValueOnce([]);
+      (prisma.notification.deleteMany as jest.Mock).mockResolvedValueOnce({
+        count: 2,
+      });
+
+      // Act
+      const result = await service.purgeOldNotifications();
+
+      // Assert
+      expect(result.deletedCount).toBe(2);
+      expect(result.cutoffDate).toBeDefined();
+      expect(prisma.notification.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            createdAt: { lt: expect.any(Date) },
+            OR: [{ isDismissed: true }, { isRead: true }],
+          },
+          select: { id: true },
+        }),
+      );
+      expect(prisma.notification.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['notif-1', 'notif-2'] } },
+      });
+    });
+
+    it('should return 0 deleted count when no stale notifications exist', async () => {
+      // Arrange
+      (prisma.notification.findMany as jest.Mock).mockResolvedValueOnce([]);
+
+      // Act
+      const result = await service.purgeOldNotifications();
+
+      // Assert
+      expect(result.deletedCount).toBe(0);
+      expect(prisma.notification.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('should log and rethrow when notification purge query fails', async () => {
+      // Arrange
+      const dbError = new Error('Notification cleanup DB error');
+      (prisma.notification.findMany as jest.Mock).mockRejectedValueOnce(
+        dbError,
+      );
+
+      // Act & Assert
+      await expect(service.purgeOldNotifications()).rejects.toThrow(dbError);
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Notification retention cleanup failed',
+        expect.objectContaining({
+          step: 'purge_notifications',
+        }),
+      );
+    });
+  });
 });

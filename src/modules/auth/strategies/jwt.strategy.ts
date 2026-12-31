@@ -6,6 +6,7 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 
 import { JwtAuthCacheService } from '../services/jwt-auth-cache.service';
+import { assertUserStatusActive } from '../utils/user-status.utils';
 
 interface JwtPayload {
   sub: string;
@@ -94,6 +95,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       },
       select: {
         id: true,
+        status: true,
+        suspendedUntil: true,
       },
     });
 
@@ -102,6 +105,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         'User account is invalid or has been deactivated',
       );
     }
+
+    assertUserStatusActive(user);
 
     if (typeof this.prisma.userSession?.findFirst === 'function') {
       const activeSession = await this.prisma.userSession.findFirst({

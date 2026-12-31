@@ -69,6 +69,29 @@ enum GenderType {
   OTHER
 }
 
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+}
+
+enum UserReportReason {
+  HARASSMENT
+  SPAM
+  INAPPROPRIATE_CONTENT
+  IMPERSONATION
+  SCAM_OR_FRAUD
+  UNDERAGE
+  OTHER
+}
+
+enum UserReportStatus {
+  PENDING
+  UNDER_REVIEW
+  RESOLVED_ACTION_TAKEN
+  DISMISSED
+}
+
 model User {
   id String @id @default(ulid())
 
@@ -97,17 +120,25 @@ model User {
   legalConsents            UserLegalConsent[]
   dsarExports              DsarExport[]
   whatsappDeliveryTrackers WhatsAppDeliveryTracker[]
+  submittedReports         UserReport[]              @relation("Reporter")
+  receivedReports          UserReport[]              @relation("ReportedUser")
 
   /// ISO 3166-1 alpha-2 country code derived from the user's phone number at account creation.
   /// Null for email-only users or social accounts that have no phone credential.
   countryCode String? @db.Char(2)
 
+  status         UserStatus @default(ACTIVE)
+  suspendedUntil DateTime?  @db.Timestamptz
+  bannedAt       DateTime?  @db.Timestamptz
+  statusReason   String?    @db.VarChar(512)
+
   createdAt DateTime  @default(now()) @db.Timestamptz
   deletedAt DateTime? @db.Timestamptz
 
   @@index([createdAt])
-  @@index([deletedAt])
+  @@index([deletedAt, createdAt])
   @@index([countryCode])
+  @@index([status])
 }
 
 model UserProfile {
@@ -221,9 +252,11 @@ model Like {
   deletedAt DateTime? @db.Timestamptz
 
   @@unique([senderUserId, targetIdentityId])
-  // Composite index: list-likes queries filter on senderUserId + deletedAt + status
-  @@index([senderUserId, deletedAt, status])
-  @@index([targetIdentityId])
+  // Composite indexes: list-likes queries filter on senderUserId + deletedAt + status ordered by createdAt
+  @@index([senderUserId, deletedAt, status, createdAt(sort: Desc)])
+  // Reverse-like and identity-claim lookups filter on targetIdentityId + status + deletedAt
+  @@index([targetIdentityId, status, deletedAt])
+  @@index([deletedAt, createdAt])
   @@index([status])
   @@index([expiresAt])
 }
@@ -256,9 +289,10 @@ model Match {
   deletedAt DateTime? @db.Timestamptz
 
   @@unique([userOneId, userTwoId])
-  // Composite indexes: match-list queries filter on OR[userOneId|userTwoId] + deletedAt + status
-  @@index([userOneId, deletedAt, status])
-  @@index([userTwoId, deletedAt, status])
+  // Composite indexes: match-list queries filter on OR[userOneId|userTwoId] + deletedAt + status ordered by matchedAt
+  @@index([userOneId, deletedAt, status, matchedAt(sort: Desc)])
+  @@index([userTwoId, deletedAt, status, matchedAt(sort: Desc)])
+  @@index([deletedAt, matchedAt])
   @@index([status])
 }
 
@@ -300,7 +334,9 @@ model Device {
   createdAt DateTime @default(now()) @db.Timestamptz
   updatedAt DateTime @updatedAt @db.Timestamptz
 
-  @@index([userId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, isActive, deviceId])
+  @@index([createdAt])
 }
 
 model UserSession {
@@ -327,9 +363,10 @@ model UserSession {
   createdAt DateTime  @default(now()) @db.Timestamptz
   updatedAt DateTime  @updatedAt @db.Timestamptz
 
-  @@index([userId])
   @@index([familyId])
   @@index([expiresAt])
+  @@index([revokedAt])
+  @@index([createdAt, userId])
   @@index([userId, revokedAt, expiresAt])
   @@index([userId, familyId, revokedAt])
 }
@@ -350,8 +387,10 @@ model CreditLedger {
 
   createdAt DateTime @default(now()) @db.Timestamptz
 
-  @@index([userId])
+  // Partial unique: guarantees at most one EXPIRED debit entry per credit bundle even under concurrent Pub/Sub retries
+  @@unique([source, referenceId], where: { source: "EXPIRED" })
   @@index([userId, createdAt])
+  @@index([userId, referenceId])
   @@index([userId, transactionType, expiresAt])
   @@index([transactionType, expiresAt, userId])
   @@index([expiresAt])
@@ -579,10 +618,11 @@ model Transaction {
   createdAt DateTime @default(now()) @db.Timestamptz
   updatedAt DateTime @updatedAt @db.Timestamptz
 
-  @@unique([gateway, gatewayTransactionId])
-  @@index([userId])
+  @@unique([gateway, gatewayTransactionId, type])
+  @@index([userId, occurredAt(sort: Desc)])
   @@index([userPhoneHash])
   @@index([gateway, gatewayEventId])
+  @@index([type, status, occurredAt])
   @@index([status])
   @@index([occurredAt])
   @@index([channel])
@@ -649,7 +689,7 @@ model PaymentOrder {
   updatedAt DateTime @updatedAt @db.Timestamptz
 
   @@unique([gateway, gatewayOrderId])
-  @@index([userId])
+  @@index([userId, createdAt(sort: Desc)])
   @@index([status])
   @@index([status, createdAt])
 }
@@ -859,8 +899,8 @@ model UserSubscription {
   updatedAt DateTime @updatedAt @db.Timestamptz
 
   @@unique([storePlatform, storeTransactionId])
-  @@index([userId])
-  @@index([status])
+  @@index([userId, status, createdAt(sort: Desc)])
+  @@index([status, expiresAt])
   @@index([storeTransactionId])
   @@index([expiresAt])
 }
@@ -914,8 +954,8 @@ model ChatRoom {
   updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz
 
   @@unique([userOneId, userTwoId])
-  @@index([userOneId])
-  @@index([userTwoId])
+  @@index([userOneId, updatedAt(sort: Desc)])
+  @@index([userTwoId, updatedAt(sort: Desc)])
 }
 
 model Message {
@@ -932,8 +972,10 @@ model Message {
   createdAt DateTime  @default(now()) @db.Timestamptz
   readAt    DateTime? @db.Timestamptz
 
-  @@index([roomId])
   @@index([roomId, createdAt(sort: Desc)])
+  @@index([roomId, senderId, createdAt], where: { readAt: null })
+  @@index([createdAt])
+  @@index([readAt])
 }
 
 // ──────────────────────────────────────────────
@@ -973,8 +1015,10 @@ model Notification {
   updatedAt DateTime @updatedAt @db.Timestamptz
 
   @@index([userId, createdAt(sort: Desc)])
-  @@index([userId, isRead])
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)], where: { isDismissed: false })
+  @@index([userId, isRead], where: { isDismissed: false })
   @@index([userId, category])
+  @@index([createdAt])
 }
 
 // ──────────────────────────────────────────────
@@ -1123,4 +1167,37 @@ model AdminTotpBackupCode {
 
   @@unique([adminUserId, codeHash])
   @@index([adminUserId, usedAt])
+}
+
+// ──────────────────────────────────────────────
+// User Moderation & Abuse Reports
+// ──────────────────────────────────────────────
+
+model UserReport {
+  id String @id @default(ulid())
+
+  reporterUserId String
+  reporter       User   @relation("Reporter", fields: [reporterUserId], references: [id], onDelete: Cascade)
+
+  reportedUserId String
+  reported       User   @relation("ReportedUser", fields: [reportedUserId], references: [id], onDelete: Cascade)
+
+  /// Optional chat context stored as unlinked UUIDs so reports remain auditable if chat content is deleted.
+  roomId    String? @db.Uuid
+  messageId String? @db.Uuid
+
+  reason      UserReportReason
+  description String?          @db.Text
+  status      UserReportStatus @default(PENDING)
+
+  reviewedByAdminId String?
+  reviewNotes       String?   @db.Text
+  reviewedAt        DateTime? @db.Timestamptz
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@index([reporterUserId, createdAt(sort: Desc)])
+  @@index([reportedUserId, status])
+  @@index([status, createdAt(sort: Asc)])
 }

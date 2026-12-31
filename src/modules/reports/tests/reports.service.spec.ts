@@ -69,11 +69,6 @@ describe('ReportsService', () => {
   describe('getSummaryReport', () => {
     it('should generate executive KPI summary report with rounded banner metrics', async () => {
       prisma.user.count.mockResolvedValue(100);
-      (prisma.userSession.findMany as jest.Mock).mockResolvedValue([
-        { userId: 'u1' },
-        { userId: 'u2' },
-        { userId: 'u3' },
-      ]);
       prisma.userProfile.count.mockResolvedValue(80);
       (prisma.transaction.aggregate as jest.Mock)
         .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(25000) } })
@@ -91,9 +86,9 @@ describe('ReportsService', () => {
       prisma.message.count
         .mockResolvedValueOnce(400) // totalMessages
         .mockResolvedValueOnce(350); // readMessages
-      (prisma.$queryRaw as jest.Mock).mockResolvedValue([
-        { count: BigInt(35) },
-      ]);
+      (prisma.$queryRaw as jest.Mock)
+        .mockResolvedValueOnce([{ count: BigInt(3) }])
+        .mockResolvedValueOnce([{ count: BigInt(35) }]);
 
       const result = await service.getSummaryReport({});
 
@@ -126,9 +121,6 @@ describe('ReportsService', () => {
   describe('getUsersReport', () => {
     it('should generate user demographics with unknown gender fallback, age brackets, geography, and devices', async () => {
       prisma.user.count.mockResolvedValue(100);
-      (prisma.userSession.findMany as jest.Mock).mockResolvedValue([
-        { userId: 'u1' },
-      ]);
       prisma.userProfile.count.mockResolvedValue(80);
       (prisma.userProfile.groupBy as jest.Mock).mockResolvedValue([
         { gender: GenderType.MALE, _count: 45 },
@@ -137,6 +129,7 @@ describe('ReportsService', () => {
         { gender: GenderType.OTHER, _count: 1 },
       ]);
       (prisma.$queryRaw as jest.Mock)
+        .mockResolvedValueOnce([{ count: BigInt(1) }])
         .mockResolvedValueOnce([
           { bracket: 'age18To24', count: BigInt(20) },
           { bracket: 'age25To34', count: BigInt(45) },

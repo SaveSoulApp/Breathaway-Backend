@@ -21,6 +21,7 @@ import {
   ROTATION_GRACE_TTL_SECONDS,
 } from '../constants';
 import { RefreshTokenRequestDto, UserAuthResponseDto } from '../dto';
+import { assertUserStatusActive } from '../utils/user-status.utils';
 import { JwtAuthCacheService } from './jwt-auth-cache.service';
 
 /**
@@ -461,6 +462,8 @@ export class AuthTokenService extends BaseService {
         'User account is invalid or has been deactivated',
       );
     }
+
+    assertUserStatusActive(user);
 
     return user;
   }

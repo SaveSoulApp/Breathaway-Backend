@@ -901,7 +901,10 @@ describe('CreditsService', () => {
             source: CreditSource.EXPIRED,
           }),
         ]),
+        skipDuplicates: true,
       });
+      expect(prisma.$transaction).toHaveBeenCalled();
+      expect(prisma.$queryRaw).toHaveBeenCalled();
 
       // testing-expiry-2 (Jul 31) and testing-expiry-3 (Jul 30) must NOT be expired yet
       const call = (prisma.creditLedger.createMany as jest.Mock).mock
@@ -1023,6 +1026,7 @@ describe('CreditsService', () => {
             amount: 5,
           }),
         ]),
+        skipDuplicates: true,
       });
       const call = (prisma.creditLedger.createMany as jest.Mock).mock
         .calls[0][0];
@@ -1068,6 +1072,34 @@ describe('CreditsService', () => {
       // purchase-credit expires with unusedAmount = 0 → no EXPIRED row.
       expect(prisma.creditLedger.createMany).not.toHaveBeenCalled();
       expect(result.expiredDebitsInserted).toBe(0);
+    });
+
+    it('should return actual inserted count from createMany when skipDuplicates skips existing rows', async () => {
+      // Arrange
+      const asOf = new Date('2026-07-29T18:19:34Z');
+      prisma.creditLedger.findMany.mockResolvedValueOnce([
+        {
+          id: 'bundle-1',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          expiresAt: new Date('2026-07-27T00:00:00Z'),
+          createdAt: new Date('2026-06-29T16:36:11Z'),
+        },
+        {
+          id: 'bundle-2',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          expiresAt: new Date('2026-07-28T00:00:00Z'),
+          createdAt: new Date('2026-06-30T16:36:11Z'),
+        },
+      ] as any);
+      prisma.creditLedger.createMany.mockResolvedValueOnce({ count: 1 });
+
+      // Act
+      const result = await service.expireCreditsForUsers([userId], asOf);
+
+      // Assert
+      expect(result.expiredDebitsInserted).toBe(1);
     });
   });
 

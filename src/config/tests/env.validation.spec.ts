@@ -103,6 +103,8 @@ describe('envValidationSchema', () => {
       expect(value.CREDIT_EXPIRY_BATCH_SIZE).toBe(500);
       expect(value.USER_SESSION_RETENTION_DAYS).toBe(30);
       expect(value.USER_SESSION_CLEANUP_BATCH_SIZE).toBe(500);
+      expect(value.NOTIFICATION_RETENTION_DAYS).toBe(90);
+      expect(value.NOTIFICATION_CLEANUP_BATCH_SIZE).toBe(5000);
 
       // Integration & Runtime defaults
       expect(value.APP_VERSION).toBe('1.0.0');
@@ -125,6 +127,8 @@ describe('envValidationSchema', () => {
         OTP_RATE_LIMIT_TTL: '180',
         CREDIT_EXPIRY_DAYS: '180',
         LIKE_EXPIRY_DAYS: '60',
+        NOTIFICATION_RETENTION_DAYS: '45',
+        NOTIFICATION_CLEANUP_BATCH_SIZE: '1000',
       };
 
       const { error, value } = envValidationSchema.validate(
@@ -145,6 +149,8 @@ describe('envValidationSchema', () => {
       expect(value.OTP_RATE_LIMIT_TTL).toBe(180);
       expect(value.CREDIT_EXPIRY_DAYS).toBe(180);
       expect(value.LIKE_EXPIRY_DAYS).toBe(60);
+      expect(value.NOTIFICATION_RETENTION_DAYS).toBe(45);
+      expect(value.NOTIFICATION_CLEANUP_BATCH_SIZE).toBe(1000);
     });
 
     it('should preserve unknown environment variables when allowUnknown is true', () => {

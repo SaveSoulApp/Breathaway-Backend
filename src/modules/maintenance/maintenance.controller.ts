@@ -218,6 +218,26 @@ export class MaintenanceController extends BaseController {
   }
 
   /**
+   * Purges read or dismissed notifications older than the retention threshold (90 days).
+   *
+   * Intended to be invoked weekly by GCP Cloud Scheduler. Returns HTTP 204 No Content.
+   */
+  @Post('purge-old-notifications')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary:
+      'Purge read or dismissed notifications older than the retention threshold',
+  })
+  @ApiResponse({
+    status: HttpStatus.NO_CONTENT,
+    description: 'Old notifications purged successfully',
+  })
+  async purgeOldNotifications(): Promise<void> {
+    const service = await this.getMaintenanceService();
+    await service.purgeOldNotifications();
+  }
+
+  /**
    * Verifies in-flight WhatsApp message delivery statuses (`AWAITING_STATUS`)
    * and retries eligible marketing-cap / rate-limit failures (`PENDING_RETRY`).
    *

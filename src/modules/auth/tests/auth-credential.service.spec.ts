@@ -1,6 +1,11 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
-import { AuthCredentialType, IdentityType, User } from '@prisma/client';
+import {
+  AuthCredentialType,
+  IdentityType,
+  User,
+  UserStatus,
+} from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
@@ -36,6 +41,10 @@ describe('AuthCredentialService', () => {
   const mockUser: User = {
     id: 'user-new-1',
     countryCode: 'US',
+    status: UserStatus.ACTIVE,
+    suspendedUntil: null,
+    bannedAt: null,
+    statusReason: null,
     deletedAt: null,
     createdAt: new Date('2024-01-01T00:00:00.000Z'),
   };

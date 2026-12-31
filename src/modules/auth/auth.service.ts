@@ -55,6 +55,7 @@ import {
   isPhoneAuthMethod,
   sanitizeEmail,
 } from './utils/auth-method.utils';
+import { assertUserStatusActive } from './utils/user-status.utils';
 
 /**
  * Orchestrates the full authentication lifecycle — sign-up, sign-in, social auth,
@@ -260,62 +261,58 @@ export class AuthService extends BaseService {
       select: { isVerified: true },
     });
 
-    if (!credIdentity?.isVerified) {
-      if (authMethod.isVerified) {
-        // Auto-reconcile verification status when authenticated via a verified provider token
-        await this.prisma.identity.update({
-          where: { id: credential.identityId },
-          data: {
-            isVerified: true,
-            verifiedAt: DateUtil.now(),
-          },
-        });
-        this.logger.log('Auto-verified identity from verified provider token', {
-          ...ctx,
-          step: 'auto_verify_identity',
-          identityId: credential.identityId,
-          userId: credential.userId,
-        });
+    if (!credIdentity?.isVerified && !authMethod.isVerified) {
+      // Resend OTP / magic link – frontend should show verification screen
+      this.logger.warn('Signin failed: account unverified', {
+        ...ctx,
+        step: 'credential_lookup',
+        userId: credential.userId,
+      });
+      throw new UnverifiedAccountException();
+    }
 
-        // Trigger match resolution for any pending likes targeting this newly verified identity
-        this.pubSubPublisher
-          .publish(
-            PubSubTopic.IDENTITY_WORKFLOWS,
-            PubSubEvent.IDENTITY_CLAIMED,
-            {
-              userId: credential.userId,
-            },
-          )
-          .catch((err: unknown) => {
-            this.logger.error(
-              'Failed to publish IDENTITY_CLAIMED event on signin auto-verification',
-              {
-                ...ctx,
-                step: 'pubsub_publish',
-                userId: credential.userId,
-                err: serializeError(err),
-              },
-            );
-          });
-      } else {
-        // Resend OTP / magic link – frontend should show verification screen
-        this.logger.warn('Signin failed: account unverified', {
-          ...ctx,
-          step: 'credential_lookup',
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: credential.userId },
+    });
+    this.assertAccountCanAuthenticate(user, ctx);
+
+    if (!credIdentity?.isVerified && authMethod.isVerified) {
+      // Auto-reconcile verification status when authenticated via a verified provider token
+      await this.prisma.identity.update({
+        where: { id: credential.identityId },
+        data: {
+          isVerified: true,
+          verifiedAt: DateUtil.now(),
+        },
+      });
+      this.logger.log('Auto-verified identity from verified provider token', {
+        ...ctx,
+        step: 'auto_verify_identity',
+        identityId: credential.identityId,
+        userId: credential.userId,
+      });
+
+      // Trigger match resolution for any pending likes targeting this newly verified identity
+      this.pubSubPublisher
+        .publish(PubSubTopic.IDENTITY_WORKFLOWS, PubSubEvent.IDENTITY_CLAIMED, {
           userId: credential.userId,
+        })
+        .catch((err: unknown) => {
+          this.logger.error(
+            'Failed to publish IDENTITY_CLAIMED event on signin auto-verification',
+            {
+              ...ctx,
+              step: 'pubsub_publish',
+              userId: credential.userId,
+              err: serializeError(err),
+            },
+          );
         });
-        throw new UnverifiedAccountException();
-      }
     }
     this.logger.debug('Credential verified', {
       ...ctx,
       step: 'credential_lookup',
       userId: credential.userId,
-    });
-
-    // At this point the user exists and is verified.
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: credential.userId },
     });
     this.logger.debug('User record fetched', {
       ...ctx,
@@ -450,60 +447,57 @@ export class AuthService extends BaseService {
       select: { isVerified: true },
     });
 
-    if (!credIdentity?.isVerified) {
-      if (authMethod.isVerified) {
-        // Provider has cryptographically verified this credential (e.g. Google Sign-In, Firebase Email Link)
-        await this.prisma.identity.update({
-          where: { id: credential.identityId },
-          data: {
-            isVerified: true,
-            verifiedAt: DateUtil.now(),
-          },
-        });
-        this.logger.log('Auto-verified identity from verified provider token', {
-          ...ctx,
-          step: 'auto_verify_identity',
-          identityId: credential.identityId,
-          userId: credential.userId,
-        });
+    if (!credIdentity?.isVerified && !authMethod.isVerified) {
+      this.logger.warn('Sign-in-or-sign-up failed: account unverified', {
+        ...ctx,
+        step: 'credential_lookup',
+        userId: credential.userId,
+      });
+      throw new UnverifiedAccountException();
+    }
 
-        // Trigger match resolution for any pending likes targeting this newly verified identity
-        this.pubSubPublisher
-          .publish(
-            PubSubTopic.IDENTITY_WORKFLOWS,
-            PubSubEvent.IDENTITY_CLAIMED,
-            {
-              userId: credential.userId,
-            },
-          )
-          .catch((err: unknown) => {
-            this.logger.error(
-              'Failed to publish IDENTITY_CLAIMED event on signInOrSignUp auto-verification',
-              {
-                ...ctx,
-                step: 'pubsub_publish',
-                userId: credential.userId,
-                err: serializeError(err),
-              },
-            );
-          });
-      } else {
-        this.logger.warn('Sign-in-or-sign-up failed: account unverified', {
-          ...ctx,
-          step: 'credential_lookup',
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: credential.userId },
+    });
+    this.assertAccountCanAuthenticate(user, ctx);
+
+    if (!credIdentity?.isVerified && authMethod.isVerified) {
+      // Provider has cryptographically verified this credential (e.g. Google Sign-In, Firebase Email Link)
+      await this.prisma.identity.update({
+        where: { id: credential.identityId },
+        data: {
+          isVerified: true,
+          verifiedAt: DateUtil.now(),
+        },
+      });
+      this.logger.log('Auto-verified identity from verified provider token', {
+        ...ctx,
+        step: 'auto_verify_identity',
+        identityId: credential.identityId,
+        userId: credential.userId,
+      });
+
+      // Trigger match resolution for any pending likes targeting this newly verified identity
+      this.pubSubPublisher
+        .publish(PubSubTopic.IDENTITY_WORKFLOWS, PubSubEvent.IDENTITY_CLAIMED, {
           userId: credential.userId,
+        })
+        .catch((err: unknown) => {
+          this.logger.error(
+            'Failed to publish IDENTITY_CLAIMED event on signInOrSignUp auto-verification',
+            {
+              ...ctx,
+              step: 'pubsub_publish',
+              userId: credential.userId,
+              err: serializeError(err),
+            },
+          );
         });
-        throw new UnverifiedAccountException();
-      }
     }
     this.logger.debug('Existing credential verified', {
       ...ctx,
       step: 'credential_lookup',
       userId: credential.userId,
-    });
-
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: credential.userId },
     });
 
     this.logger.event(LOG_EVENT.USER_AUTHENTICATED, {
@@ -903,6 +897,8 @@ export class AuthService extends BaseService {
       throw new UserNotFoundException();
     }
 
+    this.assertAccountCanAuthenticate(credential.user, ctx);
+
     this.logger.debug('Dev login complete', {
       ...ctx,
       step: 'complete',
@@ -920,6 +916,32 @@ export class AuthService extends BaseService {
     const { authMethod, decodedToken } =
       await this.firebaseAdmin.validateFirebaseToken(uid, uidToken);
     return { authMethod, decodedToken };
+  }
+
+  private assertAccountCanAuthenticate(
+    user: User,
+    ctx: Record<string, unknown>,
+  ): void {
+    if (user.deletedAt) {
+      this.logger.warn('Authentication failed: account is soft-deleted', {
+        ...ctx,
+        userId: user.id,
+        step: 'account_status_check',
+      });
+      throw new AccountNotFoundException();
+    }
+
+    try {
+      assertUserStatusActive(user);
+    } catch (error) {
+      this.logger.warn('Authentication rejected due to account restriction', {
+        ...ctx,
+        userId: user.id,
+        status: user.status,
+        step: 'account_status_check',
+      });
+      throw error;
+    }
   }
 
   private ensurePhoneOrEmail(method: AuthMethod) {

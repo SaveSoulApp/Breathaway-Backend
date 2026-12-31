@@ -6,6 +6,8 @@ import { CreditsModule } from '@modules/credits/credits.module';
 import { PaymentRoutesAdminController } from '@modules/payments/payment-routes-admin.controller';
 import { PaymentsModule } from '@modules/payments/payments.module';
 import { SubscriptionsModule } from '@modules/subscriptions/subscriptions.module';
+import { UserReportsAdminController } from '@modules/user-reports/user-reports-admin.controller';
+import { UserReportsModule } from '@modules/user-reports/user-reports.module';
 
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
@@ -34,12 +36,14 @@ import { AdminUsersService } from './users/admin-users.service';
     PaymentsModule,
     SubscriptionsModule,
     StatusModule,
+    UserReportsModule,
   ],
   controllers: [
     AdminController,
     AdminUsersController,
     SubscriptionsAdminController,
     PaymentRoutesAdminController,
+    UserReportsAdminController,
   ],
   providers: [AdminService, AdminUsersService],
 })
