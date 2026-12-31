@@ -15,7 +15,10 @@ The payments engine is architected around four core pillars:
 1. **The "Dumb Web App" Model**: The web frontend never decides which gateway to use, never calculates prices, and never sends payable monetary amounts to the backend. It only sends purchase intent (`planId`). The backend acts as the single source of truth for routing, currency selection, regional pricing, and checkout mechanics.
 2. **Provider-Agnostic Gateway Routing**: The checkout layer is decoupled from concrete payment providers (Stripe, Razorpay, Cashfree, Decentro, RevenueCat) through the **Adapter Pattern** and database-backed dynamic routing (`PaymentGatewayRoute`). Gateways can be enabled, disabled, or reprioritized per country without deploying code.
 
-> **Provider Setup Runbooks:** For step-by-step instructions on configuring API keys, permissions, webhooks, and GCP secrets across `dev` and `prod`, see [Payment Gateways Setup Overview](../payments/setup-overview.md). 3. **Defense-in-Depth & Zero-Trust Security**: Browser callbacks are treated strictly as UI hints, never as proof of payment. Fulfillment occurs only after server-side cryptographic signature validation (HMAC-SHA256 with constant-time equality checks) or verified webhook ingestion with raw-body validation. 4. **Resilient At-Least-Once Idempotency**: Distributed payment systems inherently deliver duplicate events across webhooks, client callbacks, and background sweepers. The database guarantees atomicity through conditional state transitions and unique financial ledger constraints.
+> **Provider Setup Runbooks:** For step-by-step instructions on configuring API keys, permissions, webhooks, and GCP secrets across `dev` and `prod`, see [Payment Gateways Setup Overview](../payments/setup-overview.md).
+
+3. **Defense-in-Depth & Zero-Trust Security**: Browser callbacks are treated strictly as UI hints, never as proof of payment. Fulfillment occurs only after server-side cryptographic signature validation (HMAC-SHA256 with constant-time equality checks) or verified webhook ingestion with raw-body validation.
+4. **Resilient At-Least-Once Idempotency**: Distributed payment systems inherently deliver duplicate events across webhooks, client callbacks, and background sweepers. The database guarantees atomicity through conditional state transitions and unique financial ledger constraints.
 
 ---
 
@@ -171,7 +174,7 @@ sequenceDiagram
     %% Phase 4: Webhook Fulfillment
     rect rgb(255, 245, 245)
         Note over Gateway, DB: Phase 4: Asynchronous Webhook Fulfillment (Guaranteed Ingestion)
-        Gateway ->> Webhook: POST /webhooks/razorpay (event: payment.captured)
+        Gateway ->> Webhook: POST /api/v1/webhooks/payments/razorpay (event: payment.captured)
         Webhook ->> Webhook: Validate rawBody HMAC signature
         Webhook ->> DB: Find PaymentOrder by gatewayOrderId
         alt Order is still PENDING
@@ -220,7 +223,8 @@ stateDiagram-v2
     PARTIALLY_REFUNDED --> PARTIALLY_REFUNDED: Additional partial refund
     PARTIALLY_REFUNDED --> REFUNDED: Cumulative refunds >= order.amount
 
-    PAID --> DISPUTED: Customer opens chargeback (DISPUTE_OPENED)
+    PAID --> PAID: Pre-dispute inquiry (INQUIRY_OPENED / INQUIRY_CLOSED)
+    PAID --> DISPUTED: Formal chargeback opened or escalated (DISPUTE_OPENED)
     PARTIALLY_REFUNDED --> DISPUTED: Customer disputes order
     REFUNDED --> DISPUTED: Late dispute webhook on refunded order
 
@@ -235,16 +239,17 @@ stateDiagram-v2
 
 ### State Transition Rules
 
-| Initial State                                  | Target State                                   | Triggering Actor                                                  | Invariant Enforced                                                                                                                                                                                      |
-| :--------------------------------------------- | :--------------------------------------------- | :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **`[*]`**                                      | **`PENDING`**                                  | `PaymentsService.createOrder`                                     | Amount derived server-side from `SubscriptionPlanPrice`; `ORDER_CREATED` recorded in `PaymentOrderEvent`.                                                                                               |
-| **`PENDING`**                                  | **`PAID`**                                     | Client Verify, Webhook, or Reconciliation                         | Atomic transition inside `$transaction` with conditional `where: { status: PENDING }`, `PURCHASE` transaction, credit grant, and `PAYMENT_CAPTURED` event.                                              |
-| **`PENDING`**                                  | **`FAILED`**                                   | Client Self-Heal, Webhook, or Reconciliation                      | Terminal failure recorded with `PAYMENT_FAILED` event without granting credits.                                                                                                                         |
-| **`PENDING`**                                  | **`EXPIRED`**                                  | `PaymentsReconciliationService` or Webhook                        | Orders still unpaid after 60m (soft) / 120m (hard ceiling) transition to `EXPIRED` with `PAYMENT_EXPIRED` event.                                                                                        |
-| **`PAID` / `PARTIALLY_REFUNDED`**              | **`PARTIALLY_REFUNDED`** or **`REFUNDED`**     | Refund Webhook (`PaymentLifecycleService.processRefund`)          | Idempotent `(gateway, gatewayRefundId)` `PaymentRefund` + `REFUND` `Transaction`, proportional balance-floored credit clawback (`CreditSource.REFUND`), no holds/like voiding.                          |
-| **`PAID` / `PARTIALLY_REFUNDED` / `REFUNDED`** | **`DISPUTED`**                                 | Dispute Opened Webhook (`PaymentLifecycleService.processDispute`) | Idempotent `PaymentDispute (OPEN)` + `CHARGEBACK` `Transaction`, remaining credit clawback (`CreditSource.CHARGEBACK`), targeted shortfall like/match voiding, and temporary `SUSPENDED` account hold.  |
-| **`DISPUTED`**                                 | **`PAID` / `PARTIALLY_REFUNDED` / `REFUNDED`** | Dispute `WON` Webhook (BreathAway won)                            | Credits restored (`CreditSource.DISPUTE_REVERSAL`), voided likes/matches safely restored (or fallback credits granted), and user auto-unsuspended unless unrelated hold or prior `LOST` dispute exists. |
-| **`DISPUTED`**                                 | **`CHARGED_BACK`**                             | Dispute `LOST` Webhook (BreathAway lost)                          | `PaymentDispute.status = LOST`; order and original purchase transaction marked `CHARGED_BACK`; user remains `SUSPENDED` for manual admin review.                                                        |
+| Initial State                                  | Target State                                   | Triggering Actor                                         | Invariant Enforced                                                                                                                                                                                                                                                                                              |
+| :--------------------------------------------- | :--------------------------------------------- | :------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`[*]`**                                      | **`PENDING`**                                  | `PaymentsService.createOrder`                            | Amount derived server-side from `SubscriptionPlanPrice`; `ORDER_CREATED` recorded in `PaymentOrderEvent`.                                                                                                                                                                                                       |
+| **`PENDING`**                                  | **`PAID`**                                     | Client Verify, Webhook, or Reconciliation                | Atomic transition inside `$transaction` with conditional `where: { status: PENDING }`, `PURCHASE` transaction, credit grant, and `PAYMENT_CAPTURED` event.                                                                                                                                                      |
+| **`PENDING`**                                  | **`FAILED`**                                   | Client Self-Heal, Webhook, or Reconciliation             | Terminal failure recorded with `PAYMENT_FAILED` event without granting credits.                                                                                                                                                                                                                                 |
+| **`PENDING`**                                  | **`EXPIRED`**                                  | `PaymentsReconciliationService` or Webhook               | Orders still unpaid after 60m (soft) / 120m (hard ceiling) transition to `EXPIRED` with `PAYMENT_EXPIRED` event.                                                                                                                                                                                                |
+| **`PAID` / `PARTIALLY_REFUNDED`**              | **`PARTIALLY_REFUNDED`** or **`REFUNDED`**     | Refund Webhook (`PaymentLifecycleService.processRefund`) | Idempotent `(gateway, gatewayRefundId)` `PaymentRefund` (`refundType`, `acquirerRef`) + `REFUND` `Transaction`, cumulative-proportional order-scoped credit clawback (`CreditSource.REFUND`), no holds/like voiding. Throws retryable `503` if order `< 24h` `PENDING`.                                         |
+| **`PAID` / `PARTIALLY_REFUNDED` / `REFUNDED`** | **`PAID` (unchanged)**                         | Inquiry Webhook (`INQUIRY_OPEN` / `INQUIRY_CLOSED`)      | Pre-dispute inquiry (`DisputeType.INQUIRY`) recorded with `respondBy` + `PAYMENT_DISPUTE_OPS_ALERT` log only; closes to `DisputeStatus.CLOSED` with zero holds, clawbacks, or like/match changes.                                                                                                               |
+| **`PAID` / `PARTIALLY_REFUNDED` / `REFUNDED`** | **`DISPUTED`**                                 | Formal Chargeback (`OPEN` or escalated `UPDATE`)         | Idempotent `PaymentDispute (OPEN)` + `CHARGEBACK` `Transaction`, remaining credit clawback (`CreditSource.CHARGEBACK`), active-like shortfall voiding using actual debit amounts, temporary `SUSPENDED` hold, customer email, and neutral counterpart push. Throws retryable `503` if `< 24h` `PENDING`.        |
+| **`DISPUTED`**                                 | **`PAID` / `PARTIALLY_REFUNDED` / `REFUNDED`** | Dispute `WON` Webhook or Admin Resolve                   | Terminal state guard (`status === OPEN`), credits restored (`CreditSource.DISPUTE_REVERSAL`), unexpired voided likes/matches safely restored (or deterministic `<disputeId>:likes` fallback credits), `PURCHASE` `Transaction.status` synced, auto-unsuspend only if no unrelated hold or prior `LOST` dispute. |
+| **`DISPUTED`**                                 | **`CHARGED_BACK`**                             | Dispute `LOST` Webhook or Admin Resolve                  | Terminal state guard (`status === OPEN`), `PaymentDispute.status = LOST`; order and original purchase transaction marked `CHARGED_BACK`; user remains `SUSPENDED` for manual admin review (`lift-hold`).                                                                                                        |
 
 ---
 
@@ -279,20 +284,20 @@ To guarantee financial integrity and full historical traceability under concurre
 
 ### Atomic Fulfillment Transaction
 
-Fulfillment is executed inside an atomic `prisma.$transaction`:
+Fulfillment is executed inside an atomic `runInTransactionWithPostCommit` transaction:
 
 ```typescript
-await this.prisma.$transaction(async (tx) => {
+await runInTransactionWithPostCommit(this.prisma, async (tx) => {
   // 1. Conditional update: only updates if still PENDING (guards against race conditions)
   await tx.paymentOrder.update({
     where: { id: order.id, status: PaymentOrderStatus.PENDING },
     data: { status: PaymentOrderStatus.PAID },
   });
 
-  // 2. Ledger insert: @@unique([gateway, gatewayTransactionId]) prevents double-recording
+  // 2. Ledger insert: @@unique([gateway, gatewayTransactionId, type]) prevents double-recording
   const transaction = await this.transactionsService.record(
     {
-      userId: order.userId,
+      userId: order.userId ?? undefined,
       gateway: order.gateway,
       gatewayTransactionId: gatewayPaymentId,
       gatewayEventId: gatewayOrderId,
@@ -301,10 +306,11 @@ await this.prisma.$transaction(async (tx) => {
       channel: TransactionChannel.WEB,
       productId: order.planId,
       creditsGranted: order.plan.creditsGranted,
-      amount: order.amount / 100,
+      amount: internalAmountToMajorDecimal(order.amount, order.currency),
       currency: order.currency,
       countryCode: order.countryCode,
       occurredAt: DateUtil.now().toISOString(),
+      rawPayload,
     },
     tx,
   );
@@ -315,24 +321,40 @@ await this.prisma.$transaction(async (tx) => {
     data: { transactionId: transaction.id },
   });
 
-  // 4. Grant credits to user balance
-  await this.creditsService.grantCredits(
-    {
-      userId: order.userId,
-      amount: order.plan.creditsGranted,
-      source: CreditSource.PURCHASE,
-      referenceId: transaction.id,
-      expiresAt: expiresAt.toISOString(),
-    },
-    tx,
-  );
+  // 4. Grant permanent PURCHASE credits (skipped if order was anonymized via userId = null)
+  if (order.userId) {
+    await this.creditsService.grantCredits(
+      {
+        userId: order.userId,
+        amount: order.plan.creditsGranted,
+        source: CreditSource.PURCHASE,
+        referenceId: transaction.id,
+      },
+      tx,
+    );
+  }
+
+  // 5. Append lossless PAYMENT_CAPTURED event to the order timeline
+  await this.paymentLifecycleService.recordOrderEvent(tx, {
+    paymentOrderId: order.id,
+    eventType: PaymentOrderEventType.PAYMENT_CAPTURED,
+    previousStatus: PaymentOrderStatus.PENDING,
+    newStatus: PaymentOrderStatus.PAID,
+    transactionId: transaction.id,
+    gatewayEventId: gatewayPaymentId,
+    amount: order.amount,
+    creditsDelta: order.plan.creditsGranted,
+    metadata: { gateway: order.gateway, gatewayOrderId },
+  });
 });
 ```
 
 ### Concurrency Race Condition Defenses
 
 - **Prisma Error `P2002` (Unique Constraint Violation)**: Occurs if concurrent deliveries race on `Transaction(gateway, gatewayTransactionId, type)`, `PaymentRefund(gateway, gatewayRefundId)`, or `PaymentDispute(gateway, gatewayDisputeId)`. Caught and treated as a safe idempotent no-op without double-granting or double-clawing back credits.
-- **Per-Order Advisory Serialization on Refunds & Disputes**: `PaymentLifecycleService` acquires `SELECT id FROM "PaymentOrder" WHERE id = ${order.id} FOR UPDATE` inside `runInTransactionWithPostCommit` before computing cumulative refunds/revocations or mutating likes and matches.
+- **Per-Order Row Serialization & Terminal-State Guards**: `PaymentLifecycleService` acquires `SELECT id FROM "PaymentOrder" WHERE id = ${orderId} FOR UPDATE` inside `runInTransactionWithPostCommit` before computing cumulative refunds/revocations or mutating likes and matches, and enforces `freshDispute.status === DisputeStatus.OPEN` before closing any dispute so stale webhooks never overwrite terminal `WON` / `LOST` / `CLOSED` outcomes.
+- **Anonymized Financial Retention (`onDelete: SetNull` / `Restrict`)**: `PaymentOrder.userId` is nullable (`onDelete: SetNull`) with `userPhoneHash` preserved on teardown, while child tables (`PaymentRefund`, `PaymentDispute`, `PaymentOrderEvent`, and `PaymentRefund.refundTransaction`) use `onDelete: Restrict` so hard user deletions never cascade-erase chargeback evidence or tax records.
+- **Shared Multi-Currency Scaling (`currency-units.utils.ts`)**: `PaymentOrder.amount` uses internal `price * 100` integers across all gateways; `toGatewayUnitAmount` / `fromGatewayUnitAmount` normalize zero-decimal (`JPY`, `KRW`, `VND`, …) and three-decimal (`KWD`, `BHD`, `OMR`, …) currencies on Stripe while `isCurrencySupportedByGateway` blocks unsupported non-2-decimal currencies on Razorpay/Cashfree, and `Transaction.amount` stores `DECIMAL(14, 3)`.
 - **Prisma Error `P2025` (Record to update not found)**: Occurs on the conditional `where: { status: PENDING }` update if one thread already changed the status to `PAID`. Treated as an idempotent skip.
 
 ---

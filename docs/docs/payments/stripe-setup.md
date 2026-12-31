@@ -11,12 +11,12 @@ BreathAway integrates **Stripe** via the official `stripe` Node.js SDK using **C
 ## Prerequisites & Compliance (India + International)
 
 1. **Account Mode Toggle:**
-   * For **Dev**, switch the top-right toggle in the Stripe Dashboard to **Test mode** (Sandbox).
-   * For **Prod**, switch to **Live mode** (requires an activated Stripe business account).
+   - For **Dev**, switch the top-right toggle in the Stripe Dashboard to **Test mode** (Sandbox).
+   - For **Prod**, switch to **Live mode** (requires an activated Stripe business account).
 2. **RBI Export Compliance (Stripe India accounts):**
-   * Your Stripe India account must be a registered business (Sole Proprietorship, LLP, or Private Limited) with **International / Export payments** enabled in **Settings → Business settings**.
-   * An Importer-Exporter Code (**IEC**) is required only if you sell physical goods or accept international American Express cards.
-   * `StripeGateway` (`src/modules/payments/gateways/stripe/stripe.gateway.ts`) automatically sets `billing_address_collection: 'required'` and populates `payment_intent_data.description` so Stripe Embedded Checkout collects the buyer's name and billing address required by RBI export regulations.
+   - Your Stripe India account must be a registered business (Sole Proprietorship, LLP, or Private Limited) with **International / Export payments** enabled in **Settings → Business settings**.
+   - An Importer-Exporter Code (**IEC**) is required only if you sell physical goods or accept international American Express cards.
+   - `StripeGateway` (`src/modules/payments/gateways/stripe/stripe.gateway.ts`) automatically sets `billing_address_collection: 'required'` and populates `payment_intent_data.description` so Stripe Embedded Checkout collects the buyer's name and billing address required by RBI export regulations.
 
 ---
 
@@ -25,8 +25,8 @@ BreathAway integrates **Stripe** via the official `stripe` Node.js SDK using **C
 1. Open **Stripe Dashboard → Developers → API keys**.
 2. Locate the **Standard keys** section.
 3. Copy the **Publishable key**:
-   * Dev (Test mode): starts with `pk_test_...`
-   * Prod (Live mode): starts with `pk_live_...`
+   - Dev (Test mode): starts with `pk_test_...`
+   - Prod (Live mode): starts with `pk_live_...`
 4. Store this value as `STRIPE_PUBLISHABLE_KEY` (`stripe-publishable-key` in GCP Secret Manager).
 
 > The Publishable Key is browser-safe and returned to the frontend in `POST /api/v1/payments/orders` as `action.keyId` to initialize `@stripe/stripe-js` Embedded Checkout.
@@ -41,19 +41,21 @@ Do **not** use a full-access `sk_live_...` key in production if avoidable. Creat
 2. Under **Restricted keys**, click **+ Create restricted key**.
 3. Choose **Building your own integration** (or **Create a key manually**).
 4. Name the key clearly:
-   * Dev: `BreathAway Backend - Dev`
-   * Prod: `BreathAway Backend - Prod`
-5. Leave all ~150+ permissions set to **None**, and enable **only these 5 permissions**:
+   - Dev: `BreathAway Backend - Dev`
+   - Prod: `BreathAway Backend - Prod`
+5. Leave all ~150+ permissions set to **None**, and enable **only these 7 permissions**:
 
-| Resource | Permission | Why `StripeGateway` needs it |
-| :--- | :--- | :--- |
-| **Checkout Sessions** | **Write** | Calls `checkout.sessions.create` and `checkout.sessions.retrieve` (Write includes Read). |
-| **Customers** | **Write** | Allows `customer_email` and India export billing/customer record handling. |
-| **PaymentIntents** | **Write** | Required because `checkout.sessions.create` passes `payment_intent_data` (`description` & `metadata`). |
-| **Prices** | **Read** | Covers inline `price_data` evaluation inside `line_items`. |
-| **Products** | **Read** | Covers inline `product_data` (`name`, `description`) inside `price_data`. |
+| Resource              | Permission | Why `StripeGateway` needs it                                                                                    |
+| :-------------------- | :--------- | :-------------------------------------------------------------------------------------------------------------- |
+| **Checkout Sessions** | **Write**  | Calls `checkout.sessions.create` and `checkout.sessions.retrieve` (Write includes Read).                        |
+| **Customers**         | **Write**  | Allows `customer_email` and India export billing/customer record handling.                                      |
+| **PaymentIntents**    | **Write**  | Required because `checkout.sessions.create` passes `payment_intent_data` (`description` & `metadata`).          |
+| **Prices**            | **Read**   | Covers inline `price_data` evaluation inside `line_items`.                                                      |
+| **Products**          | **Read**   | Covers inline `product_data` (`name`, `description`) inside `price_data`.                                       |
+| **Charges**           | **Read**   | Calls `charges.retrieve` to resolve `payment_intent` when `charge.dispute.*` omits it.                          |
+| **Refunds**           | **Read**   | Calls `refunds.list` to paginate all succeeded refunds when `charge.refunded` returns `refunds.has_more: true`. |
 
-> **Note:** You do **not** need **Webhook Endpoints** permission on the API key, and you can leave Refunds, Payouts, Transfers, and Balance as **None**. You can edit these permissions anytime in the Dashboard without rotating the key.
+> **Note:** You do **not** need **Webhook Endpoints** permission on the API key, and you can leave Payouts, Transfers, and Balance as **None** (and keep Refunds **Read-only** — BreathAway never initiates refunds from the backend). You can edit these permissions anytime in the Dashboard without rotating the key.
 
 6. Click **Create key**, copy the generated `rk_test_...` / `rk_live_...` token immediately, and store it as `STRIPE_SECRET_KEY` (`stripe-secret-key` in GCP Secret Manager).
 
@@ -70,20 +72,26 @@ Unlike Razorpay, **Stripe generates and owns its webhook signing secret (`whsec_
 1. Go to **Stripe Dashboard → Developers → Webhooks** (or **Workbench → Webhooks**).
 2. Click **+ Add destination** (or **+ Add endpoint**).
 3. Configure the **Event destination** settings exactly as follows:
-   * **Event destination scope:** **Your account** *(not Connected accounts)*.
-   * **Payload style:** **Snapshot** *(not Thin — `StripePaymentHandler` in `src/modules/webhooks/handlers/stripe-payment.handler.ts` reads `data.object` directly from the webhook body)*.
-   * **API version:** **`2026-12-16.endive`** *(or **Latest API version**, matching the `apiVersion` pinned in `StripeGateway`)*.
+   - **Event destination scope:** **Your account** _(not Connected accounts)_.
+   - **Payload style:** **Snapshot** _(not Thin — `StripePaymentHandler` in `src/modules/webhooks/handlers/stripe-payment.handler.ts` reads `data.object` directly from the webhook body)_.
+   - **API version:** **`2026-12-16.endive`** _(or **Latest API version**, matching the `apiVersion` pinned in `StripeGateway`)_.
 4. Enter the **Endpoint URL**:
-   * **Dev:** `https://<dev-api-domain>/api/v1/webhooks/payments/stripe`
-   * **Prod:** `https://<prod-api-domain>/api/v1/webhooks/payments/stripe`
+   - **Dev:** `https://<dev-api-domain>/api/v1/webhooks/payments/stripe`
+   - **Prod:** `https://<prod-api-domain>/api/v1/webhooks/payments/stripe`
 5. Set a **Destination name** (for Dashboard clarity only):
-   * **Dev:** `BreathAway Backend - Dev`
-   * **Prod:** `BreathAway Backend - Prod`
-6. Select these **4 events**:
-   * `checkout.session.completed`
-   * `checkout.session.async_payment_succeeded`
-   * `checkout.session.async_payment_failed`
-   * `checkout.session.expired`
+   - **Dev:** `BreathAway Backend - Dev`
+   - **Prod:** `BreathAway Backend - Prod`
+6. Select these **10 events**:
+   - `checkout.session.completed`
+   - `checkout.session.async_payment_succeeded`
+   - `checkout.session.async_payment_failed`
+   - `checkout.session.expired`
+   - `charge.refunded`
+   - `charge.dispute.created`
+   - `charge.dispute.updated`
+   - `charge.dispute.closed`
+   - `charge.dispute.funds_withdrawn`
+   - `charge.dispute.funds_reinstated`
 7. Save the destination, click **Reveal** under **Signing secret** (`whsec_...`), and store it as `STRIPE_WEBHOOK_SECRET` (`stripe-webhook-secret` in GCP Secret Manager).
 
 ### For Local Development (`localhost:3000`)

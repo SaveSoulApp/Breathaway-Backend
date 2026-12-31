@@ -47,7 +47,7 @@ The `CreditsModule` maintains the transactional credit engine for BreathAway, en
 
 ## 🗄 Transaction Ledger Schema
 
-\`\`\`
+```text
 CreditLedger
 ├── id (ULID, primary key)
 ├── userId (String, FK → User)
@@ -57,7 +57,7 @@ CreditLedger
 ├── referenceId (String?, purchase invoice, like ID, or the originating CREDIT id for EXPIRED rows)
 ├── expiresAt (DateTime?, only set on CREDIT rows with a time-bound bundle)
 └── createdAt (DateTime)
-\`\`\`
+```
 
 ### Database Indexes
 
@@ -73,33 +73,33 @@ To prevent full sequential table scans and optimize high-throughput balance deri
 
 ---
 
-## 💰 Balance Calculation: Real-Time FIFO
+## 💰 Balance Calculation: Real-Time Chronological FIFO Replay
 
-### The Algorithm
+### The Algorithm (`allocateLedgerBuckets`)
 
-`getBalance` fetches every ledger row for the user and runs a **first-to-expire FIFO pass** entirely in memory:
+`getBalance`, `getExpiringCredits`, `revokeCreditsForPaymentEvent`, and `expireCreditsForUsers` share a single chronological bucket replay (`allocateLedgerBuckets(ledger, asOf)`):
 
-\`\`\`
-Step 1: remainingDebits = Σ(DEBIT where source ≠ EXPIRED)
-↑ Real spends only. EXPIRED rows are excluded — they close the
-books on lapsed bundles, not genuine credit consumption.
+```text
+Step 1: Partition ledger rows:
+        - Collect existing EXPIRED debit referenceIds into existingExpiredCreditIds (for cron idempotency).
+        - Keep all CREDIT rows and non-EXPIRED DEBIT rows as events.
 
-Step 2: Sort CREDIT bundles by earliest expiresAt first, null last.
-Tie-break: earlier createdAt wins.
+Step 2: Sort events chronologically (createdAt ASC; CREDIT before DEBIT on identical timestamps).
 
-Step 3: For each bundle (in sorted order):
-usedFromBundle = min(remainingDebits, bundle.amount)
-remainingDebits -= usedFromBundle
-unusedAmount = bundle.amount - usedFromBundle
+Step 3: Replay each event at timestamp t:
+        - First prune/expire any active bucket whose expiresAt <= t (so a debit occurring
+          AFTER a bundle expired can never be absorbed by that already-lapsed bundle).
+        - If CREDIT: push into activeBuckets and sort by earliest expiresAt first (null last).
+        - If DEBIT: drain amount across activeBuckets in earliest-expiry-first order.
 
-           if bundle.expiresAt IS NULL OR bundle.expiresAt > now:
-               balance += unusedAmount    ← only active remainder counts
-
-Step 4: Return balance (always ≥ 0)
-\`\`\`
+Step 4: Flush buckets expired at asOf.
+        - getBalance() returns sum(activeBuckets.remaining).
+        - getExpiringCredits() returns activeBuckets with remaining > 0.
+        - expireCreditsForUsers() writes EXPIRED rows for expiredBuckets not in existingExpiredCreditIds.
+```
 
 > [!IMPORTANT]
-> This formula is **fully cron-independent**. The balance is identical whether or not the background expiry cron has run. The cron's `EXPIRED` DEBIT rows exist only to materialise the audit trail — they play no role in `getBalance`, `hasSufficientCredits`, or `consumeCredits`.
+> This replay fixes the "expired-bundle phantom sponge" bug: a `REFUND`, `CHARGEBACK`, or `LIKE_USAGE` debit occurring _after_ an earlier bonus bundle lapsed **always** drains currently active credits instead of being silently absorbed by the expired bundle. It remains **fully cron-independent**.
 
 ---
 
@@ -107,19 +107,19 @@ Step 4: Return balance (always ≥ 0)
 
 #### ❌ Naive aggregate (original bug)
 
-\`\`\`
+```text
 balance = Σ(all CREDITs) − Σ(all DEBITs)
-\`\`\`
+```
 
 This allowed users to spend credits past their `expiresAt` timestamp until the background cron inserted compensating `EXPIRED` DEBIT rows — a window of potentially hours.
 
 #### ❌ Filtered aggregate (intermediate attempt — still wrong)
 
-\`\`\`
+```text
 balance = Σ(CREDIT where expiresAt > now) − Σ(DEBIT where source ≠ EXPIRED)
-\`\`\`
+```
 
-This closed the post-expiry spend window, but introduced **bundle-blindness**: it subtracts _all_ LIKE*USAGE debits from whatever active credits are left — without knowing \_which bundle* each debit was actually charged against.
+This closed the post-expiry spend window, but introduced **bundle-blindness**: it subtracts _all_ `LIKE_USAGE` debits from whatever active credits are left — without knowing _which bundle_ each debit was actually charged against.
 
 **Concrete failure case:**
 
@@ -147,12 +147,12 @@ The FIFO algorithm traces exactly where each debit came from. A spend that occur
 
 Using the Jul 20 / Jul 22 scenario above, all four states produce the same result:
 
-| When queried                   | Cron status                        | FIFO result                                                      | Balance  |
-| :----------------------------- | :--------------------------------- | :--------------------------------------------------------------- | :------- |
-| Jul 27 (both bundles active)   | Any                                | Jul 29: absorbs 1 → 4 unused, active → +4. Jul 31: 0 debits → +5 | **9** ✅ |
-| Jul 30 (Jul 29 expired)        | Cron NOT yet run                   | Jul 29: absorbs 1 → 4 unused, **expired** → +0. Jul 31: +5       | **5** ✅ |
-| Jul 30 (Jul 29 expired)        | Cron HAS run (EXPIRED −4 inserted) | EXPIRED DEBIT excluded from remainingDebits → same FIFO pass     | **5** ✅ |
-| All credits expired, no debits | Any                                | All bundles past expiresAt → 0 contribution each                 | **0** ✅ |
+| When queried                   | Cron status                        | FIFO result                                                                                   | Balance  |
+| :----------------------------- | :--------------------------------- | :-------------------------------------------------------------------------------------------- | :------- |
+| Jul 27 (both bundles active)   | Any                                | Jul 29: absorbs 1 → 4 unused, active → +4. Jul 31: 0 debits → +5                              | **9** ✅ |
+| Jul 30 (Jul 29 expired)        | Cron NOT yet run                   | Jul 29: absorbs 1 → 4 unused, **expired** → +0. Jul 31: +5                                    | **5** ✅ |
+| Jul 30 (Jul 29 expired)        | Cron HAS run (EXPIRED −4 inserted) | EXPIRED DEBIT tracked in `existingExpiredCreditIds` (not drained) → same chronological replay | **5** ✅ |
+| All credits expired, no debits | Any                                | All bundles past expiresAt → 0 contribution each                                              | **0** ✅ |
 
 ---
 
@@ -170,24 +170,23 @@ The cron uses the same FIFO strategy — earliest-expiry first — to compute `u
 
 ### Cron Idempotency
 
-The cron includes existing `EXPIRED` DEBIT rows in its own `totalDebits` sum. This makes it **safe to re-run** — a second pass over the same `asOf` produces no new rows.
+`expireCreditsForUsers` calls the same `allocateLedgerBuckets(ledger, asOf)` replay used by `getBalance()` and collects the `referenceId` of every existing `CreditSource.EXPIRED` debit into `existingExpiredCreditIds`. When scanning `expiredBuckets`, any bucket whose `id` is already present in `existingExpiredCreditIds` is skipped. This makes the cron **safe to re-run** — a second pass over the same `asOf` produces no duplicate rows without inflating debit sums.
 
-**How it works:** Suppose `EXPIRED −4` already exists from a prior run (for a 5-credit bundle where 1 was spent via `LIKE_USAGE`). On the second run:
+**How it works:** Suppose `EXPIRED −4` already exists from a prior run with `referenceId = <bundleId>` (for a 5-credit bundle where 1 was spent via `LIKE_USAGE`). On the second run:
 
-\`\`\`
-totalDebits (cron) = 1 (LIKE_USAGE) + 4 (EXPIRED) = 5
-FIFO: bundle absorbs 5 → unusedAmount = 5 - 5 = 0
-Since unusedAmount = 0, no new EXPIRED row is inserted. ✅
-\`\`\`
+```text
+allocateLedgerBuckets(): bundle absorbs 1 (LIKE_USAGE) → unusedAmount = 4 (in expiredBuckets)
+existingExpiredCreditIds.has(<bundleId>) === true → skipped, no new EXPIRED row inserted. ✅
+```
 
 > [!NOTE]
-> This is the one place where `EXPIRED` rows _are_ counted in debits. The cron intentionally includes them; `getBalance` intentionally excludes them. They serve different purposes.
+> `EXPIRED` rows are **never** drained as debits in either `getBalance()` or `expireCreditsForUsers()`. Both share the exact same `allocateLedgerBuckets()` replay; only the cron additionally inspects `existingExpiredCreditIds` for idempotency.
 
 ### The Fan-Out Pipeline
 
 Because processing every user synchronously would block the API and timeout on large datasets, expiry is delegated through Google Cloud Pub/Sub:
 
-\`\`\`
+```text
 Cloud Scheduler (daily)
 → POST /internal/jobs/expire-bundles
 → expireCreditBundles() pages users with expired CREDIT rows
@@ -195,7 +194,7 @@ Cloud Scheduler (daily)
 → Push subscription delivers to POST /v1/pubsub/ingest
 → PubSubIngestionController routes by eventType attribute
 → handleExpiryBatch() → expireCreditsForUsers() writes EXPIRED rows
-\`\`\`
+```
 
 > [!WARNING]
 > If the Pub/Sub push subscription is not configured or points to a stale Cloud Run URL, the fan-out logs `Credit expiry fan-out completed` and publishes successfully — but `handleExpiryBatch` is never called and no EXPIRED rows appear. Verify the subscription push endpoint: `https://<service>.run.app/v1/pubsub/ingest`.
@@ -312,7 +311,7 @@ Real ledger trace from the production database, verified after the first full en
 | `01KYK974T6` | 5      | ADMIN (testing-expiry-2) | Jul 31 00:00:00Z     | CREDIT |
 | `01KYMPFY5T` | 7      | ADMIN (testing-expiry-3) | Jul 30 18:29:59.999Z | CREDIT |
 
-**FIFO balance at 18:08Z:** `remainingDebits = 1`
+**Chronological FIFO replay (`allocateLedgerBuckets`) at 18:08Z:** 1 `LIKE_USAGE` debit absorbed while `testing-2` is active (before Jul 27 00:00Z).
 
 | Bundle           | expiresAt     | absorbs | unusedAmount | expired?                   | contribution |
 | :--------------- | :------------ | :------ | :----------- | :------------------------- | :----------- |
@@ -330,7 +329,7 @@ Real ledger trace from the production database, verified after the first full en
 | `01KYQJFQT6` | **4**  | EXPIRED | `01KWA3T18S` | testing-2: 5 − 1 absorbed = 4 unused         |
 | `01KYQJFQT7` | **5**  | EXPIRED | `01KYJC8NXH` | testing-expiry-1: 5 − 0 remaining = 5 unused |
 
-**Balance after cron: still 12.** EXPIRED rows excluded from `remainingDebits` → FIFO pass identical.
+**Balance after cron: still 12.** `EXPIRED` rows are recorded into `existingExpiredCreditIds` rather than drained as debits, so `allocateLedgerBuckets()` produces the exact same active buckets.
 
 ---
 
@@ -403,15 +402,15 @@ To guarantee 100% financial consistency across all layers:
 
 ## 🏗 Architecture Decisions
 
-| Decision                                                | Rationale                                                                                                                                                                                                                                                                       |
-| :------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| FIFO in `getBalance`, not aggregate                     | Aggregate is bundle-blind: cannot determine which debit was charged against which bundle, producing wrong results when some bundles have expired                                                                                                                                |
-| `getBalance` is cron-independent                        | The Pub/Sub fan-out pipeline can be delayed hours by backlog or misconfiguration; balance correctness must not depend on it                                                                                                                                                     |
-| `EXPIRED` DEBITs excluded from `getBalance`             | Including them would double-deduct: the expired bundle's CREDIT is already excluded; subtracting the EXPIRED DEBIT again would produce a negative balance                                                                                                                       |
-| `REFUND` & `CHARGEBACK` clawbacks floor balance at `0`  | `revokeCreditsForPaymentEvent` locks the `User` row (`FOR UPDATE`), deducts `min(maxAmount, availableBalance)`, and returns any unrecovered `shortfall` + reverse-chronological `LIKE_USAGE` `referenceId`s so chargeback handling can void only likes funded by unpaid credits |
-| `DISPUTE_REVERSAL` credit restoration on `WON` disputes | `restoreCreditsForDisputeWin` issues a non-expiring `CREDIT` row (`source = DISPUTE_REVERSAL`) linked to the `PaymentDispute` ID when BreathAway wins a dispute or cannot safely re-open a voided like/match                                                                    |
-| Cron includes `EXPIRED` DEBITs in its own `totalDebits` | How idempotency works: existing EXPIRED rows inflate `totalDebits`, making bundles appear fully consumed → `unusedAmount = 0` → no duplicate row                                                                                                                                |
-| `getExpiringCredits` powers `handleExpiryWarningBatch`  | Guarantees warning notifications match the app UI and `getBalance()` with single-source-of-truth FIFO allocation, eliminating `EXPIRED` double-deduction                                                                                                                        |
-| Per-user `SELECT ... FOR UPDATE` row lock               | Serializes concurrent `consumeCredits()` calls inside `$transaction` (`SELECT id FROM "User" WHERE id = $1 FOR UPDATE`) to eliminate `READ COMMITTED` TOCTOU double-spending                                                                                                    |
-| Fan-out via Pub/Sub                                     | Synchronous processing of all users at once would block the API and timeout on large user bases                                                                                                                                                                                 |
-| Append-only ledger                                      | Immutable audit trail; balances are always fully derivable from history; no risk of cached balance drift                                                                                                                                                                        |
+| Decision                                                | Rationale                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| :------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FIFO in `getBalance`, not aggregate                     | Aggregate is bundle-blind: cannot determine which debit was charged against which bundle, producing wrong results when some bundles have expired                                                                                                                                                                                                                                                                                                          |
+| `getBalance` is cron-independent                        | The Pub/Sub fan-out pipeline can be delayed hours by backlog or misconfiguration; balance correctness must not depend on it                                                                                                                                                                                                                                                                                                                               |
+| `EXPIRED` DEBITs excluded from `getBalance`             | Including them would double-deduct: the expired bundle's CREDIT is already excluded; subtracting the EXPIRED DEBIT again would produce a negative balance                                                                                                                                                                                                                                                                                                 |
+| `REFUND` & `CHARGEBACK` clawbacks floor balance at `0`  | `revokeCreditsForPaymentEvent` locks the `User` row (`FOR UPDATE`), uses `allocateLedgerBuckets()` (so expired bundles never absorb post-expiry debits), optionally caps `REFUND` clawbacks to `purchaseTransactionId`'s remaining bundle (preventing draining unrelated newer orders), and returns unrecovered `shortfall` + full reverse-chronological `candidateVoidLikes` (`{ likeId, amount }`) alongside backward-compatible `candidateVoidLikeIds` |
+| `DISPUTE_REVERSAL` credit restoration on `WON` disputes | `restoreCreditsForDisputeWin` issues a non-expiring `CREDIT` row (`source = DISPUTE_REVERSAL`) linked to the `PaymentDispute` ID when BreathAway wins a dispute or cannot safely re-open a voided like/match                                                                                                                                                                                                                                              |
+| Cron deduplicates via `existingExpiredCreditIds`        | `expireCreditsForUsers` collects `referenceId`s from existing `EXPIRED` rows and skips already-closed buckets without inflating debit sums, keeping `getBalance()` and the cron on the exact same `allocateLedgerBuckets()` replay                                                                                                                                                                                                                        |
+| `getExpiringCredits` powers `handleExpiryWarningBatch`  | Guarantees warning notifications match the app UI and `getBalance()` with single-source-of-truth FIFO allocation, eliminating `EXPIRED` double-deduction                                                                                                                                                                                                                                                                                                  |
+| Per-user `SELECT ... FOR UPDATE` row lock               | Serializes concurrent `consumeCredits()` calls inside `$transaction` (`SELECT id FROM "User" WHERE id = $1 FOR UPDATE`) to eliminate `READ COMMITTED` TOCTOU double-spending                                                                                                                                                                                                                                                                              |
+| Fan-out via Pub/Sub                                     | Synchronous processing of all users at once would block the API and timeout on large user bases                                                                                                                                                                                                                                                                                                                                                           |
+| Append-only ledger                                      | Immutable audit trail; balances are always fully derivable from history; no risk of cached balance drift                                                                                                                                                                                                                                                                                                                                                  |

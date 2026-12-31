@@ -132,7 +132,7 @@ In-app economy, double-entry financial ledger, subscription tiers, and payment w
 - **[Payments Module](./payments.md)**: Dynamic gateway orchestration (Razorpay, Cashfree, Stripe), regional routing steps, refund & chargeback lifecycles, lossless `PaymentOrderEvent` timelines, and autonomous Cloud Scheduler reconciliation.
 - **[Transactions Module](./transactions.md)**: Canonical, PII-sanitized financial ledger (`PURCHASE`, `REFUND`, `CHARGEBACK`) with `(gateway, gatewayTransactionId, type)` webhook idempotency and GDPR anonymized retention.
 - **[Webhooks Module](./webhooks.md)**: Cryptographically verified webhook receivers for Stripe, Razorpay, Cashfree, RevenueCat, Meta (WhatsApp/Instagram), and Google Play RTDN (purchases, failures, refunds, and disputes).
-- **[Admin & Admin Security Modules](./admin.md)**: Google OIDC + GCP IAM administrative operations, `@RequireAdminTotp` step-up verification (`AdminSecurityModule`), account teardown, credit adjustments, payment/dispute timelines, and non-production database utilities (see also [Admin Operations Hub](../admin/overview.md)).
+- **[Admin & Admin Security Modules](./admin.md)**: Google OIDC + GCP IAM administrative operations, `@RequireAdminTotp` step-up verification (`AdminSecurityModule`), account teardown, credit adjustments, payment/dispute timelines, manual dispute resolution & hold lifts, and non-production database utilities (see also [Admin Operations Hub](../admin/overview.md)).
 
 ---
 

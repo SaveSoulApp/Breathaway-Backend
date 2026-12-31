@@ -10,8 +10,8 @@ BreathAway integrates **Razorpay** via the official `razorpay` Node.js SDK (`Raz
 
 ## Environment Switching (Test Mode vs. Live Mode)
 
-* In the **Razorpay Dashboard**, use the top banner toggle to switch between **Test Mode** (for `breathaway-development`) and **Live Mode** (for `breathaway` production).
-* Test Mode keys start with `rzp_test_...`; Live Mode keys start with `rzp_live_...`.
+- In the **Razorpay Dashboard**, use the top banner toggle to switch between **Test Mode** (for `breathaway-development`) and **Live Mode** (for `breathaway` production).
+- Test Mode keys start with `rzp_test_...`; Live Mode keys start with `rzp_live_...`.
 
 ---
 
@@ -21,8 +21,8 @@ BreathAway integrates **Razorpay** via the official `razorpay` Node.js SDK (`Raz
 2. Navigate to **Account & Settings** (left sidebar) → **Website and app settings → API Keys** (or **Settings → API Keys**).
 3. Click **Generate Key** (or **Regenerate Key** if rotating).
 4. Razorpay displays two values once (download the CSV/JSON backup immediately):
-   * **Key Id** (`rzp_test_...` / `rzp_live_...`) → store as **`RAZORPAY_KEY_ID`** (`razorpay-key-id` in GCP Secret Manager).
-   * **Key Secret** → store as **`RAZORPAY_KEY_SECRET`** (`razorpay-key-secret` in GCP Secret Manager).
+   - **Key Id** (`rzp_test_...` / `rzp_live_...`) → store as **`RAZORPAY_KEY_ID`** (`razorpay-key-id` in GCP Secret Manager).
+   - **Key Secret** → store as **`RAZORPAY_KEY_SECRET`** (`razorpay-key-secret` in GCP Secret Manager).
 
 > `RAZORPAY_KEY_ID` is browser-safe (`action.keyId`). `RAZORPAY_KEY_SECRET` never leaves the server and is used both for `orders.create` and client-side HMAC verification (`HMAC-SHA256(keySecret, "{razorpay_order_id}|{razorpay_payment_id}")`).
 
@@ -36,19 +36,26 @@ Unlike Stripe, **you generate the Razorpay webhook secret yourself** and paste t
    ```bash
    openssl rand -hex 32
    ```
-   *(Do not reuse the same secret between `dev` and `prod`.)*
+   _(Do not reuse the same secret between `dev` and `prod`.)_
 2. In **Razorpay Dashboard** (in the matching Test or Live mode), go to **Account & Settings → Website and app settings → Webhooks**.
 3. Click **+ Add New Webhook**.
 4. Configure the webhook fields:
-   * **Webhook URL:**
-     * **Dev:** `https://<dev-api-domain>/api/v1/webhooks/payments/razorpay`
-     * **Prod:** `https://<prod-api-domain>/api/v1/webhooks/payments/razorpay`
-   * **Secret:** Paste the `openssl rand -hex 32` value you generated in step 1.
-   * **Alert Email:** Set your engineering/ops alert email.
-   * **Active Events:** Select **only**:
-     * `payment.captured`
-     * `payment.failed`
-     *(Do not rely on `payment.authorized` alone — `RazorpayPaymentHandler` in `src/modules/webhooks/handlers/razorpay-payment.handler.ts` only fulfills captured payments.)*
+   - **Webhook URL:**
+     - **Dev:** `https://<dev-api-domain>/api/v1/webhooks/payments/razorpay`
+     - **Prod:** `https://<prod-api-domain>/api/v1/webhooks/payments/razorpay`
+   - **Secret:** Paste the `openssl rand -hex 32` value you generated in step 1.
+   - **Alert Email:** Set your engineering/ops alert email.
+   - **Active Events:** Select these events:
+     - `payment.captured`
+     - `payment.failed`
+     - `refund.processed`
+     - `payment.dispute.created`
+     - `payment.dispute.under_review`
+     - `payment.dispute.action_required`
+     - `payment.dispute.won`
+     - `payment.dispute.lost`
+     - `payment.dispute.closed`
+       _(Do not rely on `payment.authorized` alone — `RazorpayPaymentHandler` in `src/modules/webhooks/handlers/razorpay-payment.handler.ts` only fulfills captured payments.)_
 5. Click **Create Webhook**.
 6. Store the exact same secret string as **`RAZORPAY_WEBHOOK_SECRET`** (`razorpay-webhook-secret` in GCP Secret Manager).
 

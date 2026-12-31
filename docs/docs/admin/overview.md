@@ -12,11 +12,11 @@ The **Admin** section bridges backend architecture and day-to-day platform opera
 
 ## 📚 Operational Guides
 
-| Guide                                                                      | Audience                                          | What It Covers                                                                                                                                                                                                           |
-| :------------------------------------------------------------------------- | :------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **[Payments, Refunds & Chargebacks](./payments.md)**                       | Finance Ops, Trust & Safety, Support, Engineering | How web payments occur, full order state transitions, merchant refunds vs. customer chargebacks, credit clawbacks, like/match voiding, dispute `WON`/`LOST` resolution, admin timeline inspection, and fraud evaluation. |
-| **[Subscription Plans & Pricing](../modules/subscription-plans-admin.md)** | Product, Finance Ops, Engineering                 | Managing localized plans, geo-pricing, promo discount windows, and bi-temporal price audit history.                                                                                                                      |
-| **[Admin & Step-Up Security Architecture](../modules/admin.md)**           | Engineering, Security Ops                         | Google OIDC + GCP IAM authentication, `@RequireAdminTotp` security tiers (`Tier 1`, `'session'`, `'action'`), user directory search, and account teardown.                                                               |
+| Guide                                                                      | Audience                                          | What It Covers                                                                                                                                                                                                                                                                                                                                        |
+| :------------------------------------------------------------------------- | :------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **[Payments, Refunds & Chargebacks](./payments.md)**                       | Finance Ops, Trust & Safety, Support, Engineering | How web payments occur, currency parity & gateway capabilities, full order/transaction state transitions, merchant refunds vs. pre-dispute inquiries vs. formal chargebacks, time-aware credit clawbacks, like/match voiding & expiry-aware restoration, dispute `WON`/`LOST`/`CLOSED` resolution, admin endpoints, ops alerts, and fraud evaluation. |
+| **[Subscription Plans & Pricing](../modules/subscription-plans-admin.md)** | Product, Finance Ops, Engineering                 | Managing localized plans, geo-pricing, promo discount windows, and bi-temporal price audit history.                                                                                                                                                                                                                                                   |
+| **[Admin & Step-Up Security Architecture](../modules/admin.md)**           | Engineering, Security Ops                         | Google OIDC + GCP IAM authentication, `@RequireAdminTotp` security tiers (`Tier 1`, `'session'`, `'action'`), user directory search, and account teardown.                                                                                                                                                                                            |
 
 ---
 
@@ -30,4 +30,7 @@ All administrative endpoints enforce **Google OIDC + GCP IAM** via `AdminOidcAut
   - `GET /api/v1/admin/payments/orders/:orderId/timeline`
   - `GET /api/v1/admin/transactions`
   - `POST /api/v1/admin/users/search`
-- **Tier 3 (`'action'` — fresh single-use `x-admin-totp`)**: High-blast-radius mutations (manual credit adjustments, account deletion, route toggles/reorders, pricing changes).
+- **Tier 3 (`'action'` — fresh single-use `x-admin-totp`)**: High-blast-radius mutations, including:
+  - `POST /api/v1/admin/payments/disputes/:disputeId/resolve`
+  - `POST /api/v1/admin/payments/disputes/:disputeId/lift-hold`
+  - Manual credit adjustments, account deletion, route toggles/reorders, and pricing changes.
