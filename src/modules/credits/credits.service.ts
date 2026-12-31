@@ -37,6 +37,36 @@ import {
   CreditsUsedEvent,
 } from './events';
 
+export interface RevokeCreditsForPaymentParams {
+  userId: string;
+  maxAmount: number;
+  source: typeof CreditSource.REFUND | typeof CreditSource.CHARGEBACK;
+  referenceId: string;
+}
+
+export interface RevokeCreditsForPaymentResult {
+  requestedAmount: number;
+  revokedAmount: number;
+  shortfall: number;
+  balanceAfter: number;
+  /** Most recent LIKE_USAGE referenceIds (like IDs) attributable to the unrecovered shortfall. */
+  candidateVoidLikeIds: string[];
+}
+
+export interface RestoreCreditsForDisputeWinParams {
+  userId: string;
+  amount: number;
+  referenceId: string;
+}
+
+interface LedgerBalanceRow {
+  transactionType: CreditTransactionType;
+  amount: number;
+  source: CreditSource;
+  expiresAt: Date | null;
+  createdAt: Date;
+}
+
 /**
  * Owns the credit economy domain — granting, consuming, querying, and expiring
  * user credit balances via an append-only double-entry ledger.
@@ -112,6 +142,13 @@ export class CreditsService extends BaseService {
       orderBy: { createdAt: 'asc' },
     });
 
+    return this.computeBalanceFromLedger(ledger, now);
+  }
+
+  private computeBalanceFromLedger(
+    ledger: LedgerBalanceRow[],
+    now: Date,
+  ): number {
     // Sum all real spends; exclude EXPIRED rows — those are cron compensating
     // entries that close the books on lapsed bundles, not genuine spends.
     let remainingDebits = ledger
@@ -671,6 +708,221 @@ export class CreditsService extends BaseService {
   ): Promise<boolean> {
     const balance = await this.getBalance(userId, tx);
     return balance >= requiredAmount;
+  }
+
+  /**
+   * Claws back up to `maxAmount` credits from a user's spendable balance in
+   * response to a refund or chargeback, clamping the resulting balance at `0`.
+   *
+   * When `availableBalance < maxAmount`, returns the unrecovered `shortfall` and
+   * the most recent `LIKE_USAGE` `referenceId`s covering that shortfall so the
+   * caller can invalidate only the likes attributable to the unrecovered credits
+   * without touching likes funded by earlier legitimate credit buckets.
+   */
+  async revokeCreditsForPaymentEvent(
+    params: RevokeCreditsForPaymentParams,
+    tx?: Prisma.TransactionClient,
+  ): Promise<RevokeCreditsForPaymentResult> {
+    if (tx) {
+      return this.executeRevokeCreditsForPaymentEvent(params, tx);
+    }
+
+    return runInTransactionWithPostCommit(this.prisma, (innerTx) =>
+      this.executeRevokeCreditsForPaymentEvent(params, innerTx),
+    );
+  }
+
+  private async executeRevokeCreditsForPaymentEvent(
+    params: RevokeCreditsForPaymentParams,
+    client: Prisma.TransactionClient,
+  ): Promise<RevokeCreditsForPaymentResult> {
+    const { userId, maxAmount, source, referenceId } = params;
+    const requestedAmount = Math.max(0, Math.floor(maxAmount));
+
+    if (typeof (client as { $queryRaw?: unknown }).$queryRaw === 'function') {
+      await client.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+    }
+
+    const now = DateUtil.now();
+    const ledger = await client.creditLedger.findMany({
+      where: { userId },
+      select: {
+        id: true,
+        transactionType: true,
+        amount: true,
+        source: true,
+        referenceId: true,
+        expiresAt: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const availableBalance = this.computeBalanceFromLedger(ledger, now);
+    const revokedAmount = Math.min(requestedAmount, availableBalance);
+    const shortfall = Math.max(0, requestedAmount - revokedAmount);
+    const balanceAfter = availableBalance - revokedAmount;
+
+    if (revokedAmount > 0) {
+      let debitEntry: { id: string };
+      try {
+        debitEntry = await client.creditLedger.create({
+          data: {
+            userId,
+            transactionType: CreditTransactionType.DEBIT,
+            amount: revokedAmount,
+            source,
+            referenceId,
+          },
+          select: { id: true },
+        });
+      } catch (error) {
+        this.logger.error('Failed to revoke credits for payment event', {
+          userId,
+          requestedAmount,
+          revokedAmount,
+          source,
+          referenceId,
+          step: 'persist_revoke',
+          err: serializeError(error),
+        });
+        throw error;
+      }
+
+      enqueuePostCommit(client, () => {
+        this.emitAuditLog({
+          actionType: AuditActionType.CREDITS_REVOKED,
+          userId,
+          resourceId: debitEntry.id,
+          metadata: {
+            requestedAmount,
+            revokedAmount,
+            shortfall,
+            source,
+            referenceId,
+          },
+        });
+
+        this.logger.event(LOG_EVENT.CREDITS_REVOKED, {
+          userId,
+          ledgerId: debitEntry.id,
+          requestedAmount,
+          revokedAmount,
+          shortfall,
+          source,
+          referenceId,
+        });
+      });
+    }
+
+    const candidateVoidLikeIds: string[] = [];
+    if (shortfall > 0) {
+      const likeUsagesDesc = ledger
+        .filter(
+          (l) =>
+            l.transactionType === CreditTransactionType.DEBIT &&
+            l.source === CreditSource.LIKE_USAGE &&
+            Boolean(l.referenceId),
+        )
+        .reverse();
+
+      let remainingShortfall = shortfall;
+      const seen = new Set<string>();
+      for (const usage of likeUsagesDesc) {
+        if (remainingShortfall <= 0) break;
+        const likeId = usage.referenceId!;
+        if (!seen.has(likeId)) {
+          seen.add(likeId);
+          candidateVoidLikeIds.push(likeId);
+        }
+        remainingShortfall -= usage.amount;
+      }
+    }
+
+    return {
+      requestedAmount,
+      revokedAmount,
+      shortfall,
+      balanceAfter,
+      candidateVoidLikeIds,
+    };
+  }
+
+  /**
+   * Restores clawed-back credits when BreathAway wins a payment dispute (`WON`).
+   * Writes a permanent `CREDIT` entry with `source = DISPUTE_REVERSAL`.
+   */
+  async restoreCreditsForDisputeWin(
+    params: RestoreCreditsForDisputeWinParams,
+    tx?: Prisma.TransactionClient,
+  ) {
+    if (tx) {
+      return this.executeRestoreCreditsForDisputeWin(params, tx);
+    }
+
+    return runInTransactionWithPostCommit(this.prisma, (innerTx) =>
+      this.executeRestoreCreditsForDisputeWin(params, innerTx),
+    );
+  }
+
+  private async executeRestoreCreditsForDisputeWin(
+    params: RestoreCreditsForDisputeWinParams,
+    client: Prisma.TransactionClient,
+  ) {
+    const restoreAmount = Math.max(0, Math.floor(params.amount));
+    if (restoreAmount === 0) {
+      return null;
+    }
+
+    if (typeof (client as { $queryRaw?: unknown }).$queryRaw === 'function') {
+      await client.$queryRaw`SELECT id FROM "User" WHERE id = ${params.userId} FOR UPDATE`;
+    }
+
+    let ledger;
+    try {
+      ledger = await client.creditLedger.create({
+        data: {
+          userId: params.userId,
+          transactionType: CreditTransactionType.CREDIT,
+          amount: restoreAmount,
+          source: CreditSource.DISPUTE_REVERSAL,
+          referenceId: params.referenceId,
+          expiresAt: null,
+        },
+      });
+    } catch (error) {
+      this.logger.error('Failed to restore credits for won dispute', {
+        userId: params.userId,
+        amount: restoreAmount,
+        referenceId: params.referenceId,
+        step: 'persist_restore',
+        err: serializeError(error),
+      });
+      throw error;
+    }
+
+    enqueuePostCommit(client, () => {
+      this.emitAuditLog({
+        actionType: AuditActionType.CREDITS_RESTORED,
+        userId: params.userId,
+        resourceId: ledger.id,
+        metadata: {
+          amount: restoreAmount,
+          source: CreditSource.DISPUTE_REVERSAL,
+          referenceId: params.referenceId,
+        },
+      });
+
+      this.logger.event(LOG_EVENT.CREDITS_RESTORED, {
+        userId: params.userId,
+        ledgerId: ledger.id,
+        amount: restoreAmount,
+        source: CreditSource.DISPUTE_REVERSAL,
+        referenceId: params.referenceId,
+      });
+    });
+
+    return ledger;
   }
 
   /**

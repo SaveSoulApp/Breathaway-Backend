@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PaymentGateway, PaymentOrderStatus, Prisma } from '@prisma/client';
 
+import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseHandler } from '@core/base';
 import { LoggerService } from '@core/logger';
@@ -17,6 +18,27 @@ const FAILURE_EVENTS = new Set([
   'PAYMENT_FAILED_WEBHOOK',
   'PAYMENT_USER_DROPPED_WEBHOOK',
 ]);
+/** Cashfree events that represent a refund status update. */
+const REFUND_EVENTS = new Set(['REFUND_STATUS_WEBHOOK']);
+/** Cashfree events that represent a dispute / chargeback status update. */
+const DISPUTE_EVENTS = new Set(['DISPUTE_STATUS_WEBHOOK']);
+
+const CASHFREE_DISPUTE_STATUS_MAP: Record<string, 'OPEN' | 'WON' | 'LOST'> = {
+  DISPUTE_CREATED: 'OPEN',
+  OPEN: 'OPEN',
+  ACTION_REQUIRED: 'OPEN',
+  UNDER_REVIEW: 'OPEN',
+  CHARGEBACK_INITIATED: 'OPEN',
+  DISPUTE_WON: 'WON',
+  WON: 'WON',
+  MERCHANT_WON: 'WON',
+  CLOSED_IN_FAVOR_OF_MERCHANT: 'WON',
+  DISPUTE_LOST: 'LOST',
+  LOST: 'LOST',
+  CUSTOMER_WON: 'LOST',
+  CLOSED_IN_FAVOR_OF_CUSTOMER: 'LOST',
+  CHARGEBACK_DEBITED: 'LOST',
+};
 
 /**
  * Processes inbound Cashfree webhook events.
@@ -48,12 +70,26 @@ export class CashfreePaymentHandler extends BaseHandler {
     const eventType = dto.type ?? dto.event_type;
     return (
       Boolean(eventType) &&
-      (CAPTURE_EVENTS.has(eventType!) || FAILURE_EVENTS.has(eventType!))
+      (CAPTURE_EVENTS.has(eventType!) ||
+        FAILURE_EVENTS.has(eventType!) ||
+        REFUND_EVENTS.has(eventType!) ||
+        DISPUTE_EVENTS.has(eventType!))
     );
   }
 
   async handle(dto: CashfreeWebhookRequestDto): Promise<void> {
     const eventType = dto.type ?? dto.event_type;
+
+    if (eventType && REFUND_EVENTS.has(eventType)) {
+      await this.handleRefundWebhook(dto, eventType);
+      return;
+    }
+
+    if (eventType && DISPUTE_EVENTS.has(eventType)) {
+      await this.handleDisputeWebhook(dto, eventType);
+      return;
+    }
+
     const orderId = dto.data?.order?.order_id;
     const payment = dto.data?.payment;
     const paymentId = payment?.cf_payment_id
@@ -195,6 +231,106 @@ export class CashfreePaymentHandler extends BaseHandler {
         err: serializeError(error),
       });
     }
+  }
+
+  private async handleRefundWebhook(
+    dto: CashfreeWebhookRequestDto,
+    eventType: string,
+  ): Promise<void> {
+    const refund = dto.data?.refund;
+    const gatewayRefundId = refund?.cf_refund_id ?? refund?.refund_id;
+    const ctx = {
+      event: eventType,
+      gatewayRefundId,
+      paymentId: refund?.cf_payment_id,
+      orderId: refund?.order_id ?? dto.data?.order?.order_id,
+      refundStatus: refund?.refund_status,
+      step: 'cashfree_refund_handler',
+    };
+
+    if (!gatewayRefundId) {
+      this.logger.warn('Cashfree refund webhook missing refund ID', ctx);
+      return;
+    }
+
+    if (refund?.refund_status?.toUpperCase() !== 'SUCCESS') {
+      this.logger.debug(
+        'Cashfree refund webhook not in SUCCESS status — skipping',
+        ctx,
+      );
+      return;
+    }
+
+    const amountInSmallestUnit =
+      typeof refund.refund_amount === 'number'
+        ? Math.round(refund.refund_amount * 100)
+        : 0;
+    const rawTime = refund.created_at ?? dto.event_time;
+
+    await this.paymentsService.processRefund({
+      gateway: PaymentGateway.CASHFREE,
+      gatewayRefundId,
+      gatewayPaymentId: refund.cf_payment_id,
+      gatewayOrderId: refund.order_id ?? dto.data?.order?.order_id,
+      amount: amountInSmallestUnit,
+      currency: refund.refund_currency,
+      reason: refund.refund_note,
+      occurredAt: rawTime ? DateUtil.parse(rawTime) : DateUtil.now(),
+      rawPayload: dto as unknown as Record<string, unknown>,
+    });
+
+    this.logger.log('Cashfree webhook: refund processed', ctx);
+  }
+
+  private async handleDisputeWebhook(
+    dto: CashfreeWebhookRequestDto,
+    eventType: string,
+  ): Promise<void> {
+    const dispute = dto.data?.dispute;
+    const normalizedStatus = dispute?.dispute_status?.toUpperCase() ?? '';
+    const action = CASHFREE_DISPUTE_STATUS_MAP[normalizedStatus];
+    const ctx = {
+      event: eventType,
+      disputeId: dispute?.dispute_id,
+      disputeStatus: dispute?.dispute_status,
+      paymentId: dispute?.cf_payment_id,
+      orderId: dispute?.order_id ?? dto.data?.order?.order_id,
+      step: 'cashfree_dispute_handler',
+    };
+
+    if (!dispute?.dispute_id) {
+      this.logger.warn('Cashfree dispute webhook missing dispute_id', ctx);
+      return;
+    }
+
+    if (!action) {
+      this.logger.debug(
+        'Cashfree dispute webhook status unmapped — skipping',
+        ctx,
+      );
+      return;
+    }
+
+    const amountInSmallestUnit =
+      typeof dispute.dispute_amount === 'number'
+        ? Math.round(dispute.dispute_amount * 100)
+        : undefined;
+    const rawTime = dispute.created_at ?? dto.event_time;
+
+    await this.paymentsService.processDispute({
+      gateway: PaymentGateway.CASHFREE,
+      gatewayDisputeId: dispute.dispute_id,
+      action,
+      gatewayPaymentId: dispute.cf_payment_id,
+      gatewayOrderId: dispute.order_id ?? dto.data?.order?.order_id,
+      amount: amountInSmallestUnit,
+      currency: dispute.dispute_amount_currency,
+      reason: dispute.reason_description,
+      occurredAt: rawTime ? DateUtil.parse(rawTime) : DateUtil.now(),
+      rawPayload: dto as unknown as Record<string, unknown>,
+    });
+
+    this.logger.log(`Cashfree webhook: dispute ${action} processed`, ctx);
   }
 
   private isDuplicate(error: unknown): boolean {

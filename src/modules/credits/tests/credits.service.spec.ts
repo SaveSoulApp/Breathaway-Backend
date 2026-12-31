@@ -1354,4 +1354,220 @@ describe('CreditsService', () => {
       expect(eventEmitter.emit).toHaveBeenCalledTimes(15);
     });
   });
+
+  describe('revokeCreditsForPaymentEvent', () => {
+    it('claws back 5 credits leaving balance 3 and 0 shortfall (5 existing + 5 bought - 2 used)', async () => {
+      (prisma.$transaction as jest.Mock).mockImplementation(async (cb) =>
+        cb(prisma),
+      );
+      prisma.creditLedger.findMany.mockResolvedValueOnce([
+        {
+          id: 'c1',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.BONUS,
+          referenceId: null,
+          expiresAt: null,
+          createdAt: new Date('2026-08-01T00:00:00Z'),
+        },
+        {
+          id: 'c2',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.PURCHASE,
+          referenceId: 'tx_2',
+          expiresAt: null,
+          createdAt: new Date('2026-08-02T00:00:00Z'),
+        },
+        {
+          id: 'd1',
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 1,
+          source: CreditSource.LIKE_USAGE,
+          referenceId: 'like_1',
+          expiresAt: null,
+          createdAt: new Date('2026-08-03T00:00:00Z'),
+        },
+        {
+          id: 'd2',
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 1,
+          source: CreditSource.LIKE_USAGE,
+          referenceId: 'like_2',
+          expiresAt: null,
+          createdAt: new Date('2026-08-04T00:00:00Z'),
+        },
+      ] as never);
+      prisma.creditLedger.create.mockResolvedValueOnce({
+        id: 'debit_revoke_1',
+      } as never);
+
+      const result = await service.revokeCreditsForPaymentEvent({
+        userId,
+        maxAmount: 5,
+        source: CreditSource.CHARGEBACK,
+        referenceId: 'tx_cb_1',
+      });
+
+      expect(result).toEqual({
+        requestedAmount: 5,
+        revokedAmount: 5,
+        shortfall: 0,
+        balanceAfter: 3,
+        candidateVoidLikeIds: [],
+      });
+      expect(prisma.creditLedger.create).toHaveBeenCalledWith({
+        data: {
+          userId,
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 5,
+          source: CreditSource.CHARGEBACK,
+          referenceId: 'tx_cb_1',
+        },
+        select: { id: true },
+      });
+    });
+
+    it('claws back 4 credits to 0 and identifies the 1 shortfall like (5 + 5 - 6 used)', async () => {
+      (prisma.$transaction as jest.Mock).mockImplementation(async (cb) =>
+        cb(prisma),
+      );
+      const usages = Array.from({ length: 6 }, (_, i) => ({
+        id: `d_${i + 1}`,
+        transactionType: CreditTransactionType.DEBIT,
+        amount: 1,
+        source: CreditSource.LIKE_USAGE,
+        referenceId: `like_${i + 1}`,
+        expiresAt: null,
+        createdAt: new Date(`2026-08-0${i + 3}T00:00:00Z`),
+      }));
+      prisma.creditLedger.findMany.mockResolvedValueOnce([
+        {
+          id: 'c1',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.BONUS,
+          referenceId: null,
+          expiresAt: null,
+          createdAt: new Date('2026-08-01T00:00:00Z'),
+        },
+        {
+          id: 'c2',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.PURCHASE,
+          referenceId: 'tx_2',
+          expiresAt: null,
+          createdAt: new Date('2026-08-02T00:00:00Z'),
+        },
+        ...usages,
+      ] as never);
+      prisma.creditLedger.create.mockResolvedValueOnce({
+        id: 'debit_revoke_2',
+      } as never);
+
+      const result = await service.revokeCreditsForPaymentEvent({
+        userId,
+        maxAmount: 5,
+        source: CreditSource.CHARGEBACK,
+        referenceId: 'tx_cb_2',
+      });
+
+      expect(result).toEqual({
+        requestedAmount: 5,
+        revokedAmount: 4,
+        shortfall: 1,
+        balanceAfter: 0,
+        candidateVoidLikeIds: ['like_6'],
+      });
+    });
+
+    it('skips DB debit when balance is already 0 and returns all shortfall candidate likes', async () => {
+      prisma.creditLedger.findMany.mockResolvedValueOnce([
+        {
+          id: 'c1',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 2,
+          source: CreditSource.PURCHASE,
+          referenceId: 'tx_1',
+          expiresAt: null,
+          createdAt: new Date('2026-08-01T00:00:00Z'),
+        },
+        {
+          id: 'd1',
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 1,
+          source: CreditSource.LIKE_USAGE,
+          referenceId: 'like_1',
+          expiresAt: null,
+          createdAt: new Date('2026-08-02T00:00:00Z'),
+        },
+        {
+          id: 'd2',
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 1,
+          source: CreditSource.LIKE_USAGE,
+          referenceId: 'like_2',
+          expiresAt: null,
+          createdAt: new Date('2026-08-03T00:00:00Z'),
+        },
+      ] as never);
+
+      const result = await service.revokeCreditsForPaymentEvent(
+        {
+          userId,
+          maxAmount: 2,
+          source: CreditSource.CHARGEBACK,
+          referenceId: 'tx_cb_3',
+        },
+        prisma,
+      );
+
+      expect(result).toEqual({
+        requestedAmount: 2,
+        revokedAmount: 0,
+        shortfall: 2,
+        balanceAfter: 0,
+        candidateVoidLikeIds: ['like_2', 'like_1'],
+      });
+      expect(prisma.creditLedger.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('restoreCreditsForDisputeWin', () => {
+    it('grants permanent DISPUTE_REVERSAL credit entry', async () => {
+      prisma.creditLedger.create.mockResolvedValueOnce({
+        id: 'credit_restore_1',
+      } as never);
+
+      await service.restoreCreditsForDisputeWin(
+        {
+          userId,
+          amount: 4,
+          referenceId: 'disp_1',
+        },
+        prisma,
+      );
+
+      expect(prisma.creditLedger.create).toHaveBeenCalledWith({
+        data: {
+          userId,
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 4,
+          source: CreditSource.DISPUTE_REVERSAL,
+          referenceId: 'disp_1',
+          expiresAt: null,
+        },
+      });
+    });
+
+    it('is a no-op when restore amount is 0', async () => {
+      const result = await service.restoreCreditsForDisputeWin(
+        { userId, amount: 0, referenceId: 'disp_0' },
+        prisma,
+      );
+      expect(result).toBeNull();
+      expect(prisma.creditLedger.create).not.toHaveBeenCalled();
+    });
+  });
 });

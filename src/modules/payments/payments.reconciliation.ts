@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   CreditSource,
   PaymentGateway,
+  PaymentOrderEventType,
   PaymentOrderStatus,
   Prisma,
   TransactionChannel,
@@ -31,6 +32,7 @@ import {
 import { CashfreeGateway } from './gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
 import { StripeGateway } from './gateways/stripe/stripe.gateway';
+import { PaymentLifecycleService } from './payment-lifecycle.service';
 
 /** PENDING orders older than this are eligible for reconciliation. */
 const STALE_AFTER_MINUTES = 15;
@@ -74,6 +76,7 @@ export class PaymentsReconciliationService extends BaseService {
     private readonly razorpayGateway: RazorpayGateway,
     private readonly cashfreeGateway: CashfreeGateway,
     private readonly stripeGateway: StripeGateway,
+    private readonly paymentLifecycleService: PaymentLifecycleService,
   ) {
     super(logger);
     this.gatewayMap = new Map<string, PaymentGatewayAdapter>([
@@ -180,16 +183,41 @@ export class PaymentsReconciliationService extends BaseService {
               summary.status === GatewayOrderStatus.FAILED ||
               summary.status === GatewayOrderStatus.CANCELLED
             ) {
-              await this.prisma.paymentOrder.update({
-                where: { id: order.id, status: PaymentOrderStatus.PENDING },
-                data: { status: PaymentOrderStatus.FAILED },
+              await this.prisma.$transaction(async (tx) => {
+                await tx.paymentOrder.update({
+                  where: { id: order.id, status: PaymentOrderStatus.PENDING },
+                  data: { status: PaymentOrderStatus.FAILED },
+                });
+                await this.paymentLifecycleService.recordOrderEvent(tx, {
+                  paymentOrderId: order.id,
+                  eventType: PaymentOrderEventType.PAYMENT_FAILED,
+                  previousStatus: PaymentOrderStatus.PENDING,
+                  newStatus: PaymentOrderStatus.FAILED,
+                  gatewayEventId: order.gatewayOrderId,
+                  amount: order.amount,
+                  metadata: {
+                    source: 'reconciliation',
+                    gatewayStatus: summary.status,
+                  },
+                });
               });
               this.logger.log('Reconciliation: order marked FAILED', ctx);
               return 'failed' as const;
             } else if (order.createdAt < expireThreshold) {
-              await this.prisma.paymentOrder.update({
-                where: { id: order.id, status: PaymentOrderStatus.PENDING },
-                data: { status: PaymentOrderStatus.EXPIRED },
+              await this.prisma.$transaction(async (tx) => {
+                await tx.paymentOrder.update({
+                  where: { id: order.id, status: PaymentOrderStatus.PENDING },
+                  data: { status: PaymentOrderStatus.EXPIRED },
+                });
+                await this.paymentLifecycleService.recordOrderEvent(tx, {
+                  paymentOrderId: order.id,
+                  eventType: PaymentOrderEventType.PAYMENT_EXPIRED,
+                  previousStatus: PaymentOrderStatus.PENDING,
+                  newStatus: PaymentOrderStatus.EXPIRED,
+                  gatewayEventId: order.gatewayOrderId,
+                  amount: order.amount,
+                  metadata: { source: 'reconciliation_ttl' },
+                });
               });
               this.logger.log('Reconciliation: order expired', ctx);
               return 'expired' as const;
@@ -203,9 +231,20 @@ export class PaymentsReconciliationService extends BaseService {
 
             if (order.createdAt < hardExpireThreshold) {
               try {
-                await this.prisma.paymentOrder.update({
-                  where: { id: order.id, status: PaymentOrderStatus.PENDING },
-                  data: { status: PaymentOrderStatus.EXPIRED },
+                await this.prisma.$transaction(async (tx) => {
+                  await tx.paymentOrder.update({
+                    where: { id: order.id, status: PaymentOrderStatus.PENDING },
+                    data: { status: PaymentOrderStatus.EXPIRED },
+                  });
+                  await this.paymentLifecycleService.recordOrderEvent(tx, {
+                    paymentOrderId: order.id,
+                    eventType: PaymentOrderEventType.PAYMENT_EXPIRED,
+                    previousStatus: PaymentOrderStatus.PENDING,
+                    newStatus: PaymentOrderStatus.EXPIRED,
+                    gatewayEventId: order.gatewayOrderId,
+                    amount: order.amount,
+                    metadata: { source: 'reconciliation_hard_ttl' },
+                  });
                 });
                 this.logger.warn(
                   'Reconciliation: order hard-expired after gateway polling failure',
@@ -339,6 +378,18 @@ export class PaymentsReconciliationService extends BaseService {
           },
           tx,
         );
+
+        await this.paymentLifecycleService.recordOrderEvent(tx, {
+          paymentOrderId: order.id,
+          eventType: PaymentOrderEventType.PAYMENT_CAPTURED,
+          previousStatus: PaymentOrderStatus.PENDING,
+          newStatus: PaymentOrderStatus.PAID,
+          transactionId: transaction.id,
+          gatewayEventId: gatewayPaymentId,
+          amount: order.amount,
+          creditsDelta: order.plan.creditsGranted,
+          metadata: { source: 'reconciliation', gateway: order.gateway },
+        });
       });
 
       this.eventEmitter.emit(

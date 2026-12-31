@@ -18,7 +18,9 @@ describe('CashfreePaymentHandler', () => {
   let transactionsService: jest.Mocked<
     Pick<TransactionsService, 'findByGatewayTransaction' | 'attachRawPayload'>
   >;
-  let paymentsService: jest.Mocked<Pick<PaymentsService, 'fulfil'>>;
+  let paymentsService: jest.Mocked<
+    Pick<PaymentsService, 'fulfil' | 'processRefund' | 'processDispute'>
+  >;
 
   const mockWebhookDto = (
     eventType: string,
@@ -53,6 +55,8 @@ describe('CashfreePaymentHandler', () => {
 
     paymentsService = {
       fulfil: jest.fn().mockResolvedValue(10),
+      processRefund: jest.fn().mockResolvedValue(undefined),
+      processDispute: jest.fn().mockResolvedValue(undefined),
     };
 
     const mockLogger = {
@@ -258,6 +262,123 @@ describe('CashfreePaymentHandler', () => {
 
       await expect(handler.handle(dto)).rejects.toThrow(
         'Database connection dropped',
+      );
+    });
+  });
+
+  describe('handle - refund and dispute events', () => {
+    it('should recognize REFUND_STATUS_WEBHOOK and DISPUTE_STATUS_WEBHOOK in canHandle', () => {
+      expect(handler.canHandle(mockWebhookDto('REFUND_STATUS_WEBHOOK'))).toBe(
+        true,
+      );
+      expect(handler.canHandle(mockWebhookDto('DISPUTE_STATUS_WEBHOOK'))).toBe(
+        true,
+      );
+    });
+
+    it('should route REFUND_STATUS_WEBHOOK with SUCCESS to processRefund and ignore PENDING', async () => {
+      await handler.handle({
+        type: 'REFUND_STATUS_WEBHOOK',
+        data: {
+          refund: {
+            cf_refund_id: 'cf_ref_1',
+            cf_payment_id: '987654321',
+            order_id: 'rcpt_cf_123',
+            refund_amount: 199.5,
+            refund_currency: 'INR',
+            refund_status: 'PENDING',
+          },
+        },
+      });
+      expect(paymentsService.processRefund).not.toHaveBeenCalled();
+
+      await handler.handle({
+        type: 'REFUND_STATUS_WEBHOOK',
+        data: {
+          refund: {
+            cf_refund_id: 'cf_ref_1',
+            cf_payment_id: '987654321',
+            order_id: 'rcpt_cf_123',
+            refund_amount: 199.5,
+            refund_currency: 'INR',
+            refund_status: 'SUCCESS',
+            refund_note: 'Customer requested',
+          },
+        },
+      });
+
+      expect(paymentsService.processRefund).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gateway: PaymentGateway.CASHFREE,
+          gatewayRefundId: 'cf_ref_1',
+          gatewayPaymentId: '987654321',
+          gatewayOrderId: 'rcpt_cf_123',
+          amount: 19950,
+          currency: 'INR',
+          reason: 'Customer requested',
+        }),
+      );
+    });
+
+    it('should route DISPUTE_STATUS_WEBHOOK statuses to processDispute OPEN/WON/LOST', async () => {
+      await handler.handle({
+        type: 'DISPUTE_STATUS_WEBHOOK',
+        data: {
+          dispute: {
+            dispute_id: 'cf_disp_1',
+            dispute_status: 'DISPUTE_CREATED',
+            cf_payment_id: '987654321',
+            order_id: 'rcpt_cf_123',
+            dispute_amount: 399,
+            dispute_amount_currency: 'INR',
+            reason_description: 'Unauthorized transaction',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gateway: PaymentGateway.CASHFREE,
+          gatewayDisputeId: 'cf_disp_1',
+          action: 'OPEN',
+          amount: 39900,
+        }),
+      );
+
+      await handler.handle({
+        type: 'DISPUTE_STATUS_WEBHOOK',
+        data: {
+          dispute: {
+            dispute_id: 'cf_disp_1',
+            dispute_status: 'CLOSED_IN_FAVOR_OF_MERCHANT',
+            cf_payment_id: '987654321',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'cf_disp_1',
+          action: 'WON',
+        }),
+      );
+
+      await handler.handle({
+        type: 'DISPUTE_STATUS_WEBHOOK',
+        data: {
+          dispute: {
+            dispute_id: 'cf_disp_1',
+            dispute_status: 'DISPUTE_LOST',
+            cf_payment_id: '987654321',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'cf_disp_1',
+          action: 'LOST',
+        }),
       );
     });
   });

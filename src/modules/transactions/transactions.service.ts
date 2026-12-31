@@ -14,6 +14,7 @@ import { BaseService } from '@core/base';
 import { CryptoUtils } from '@core/crypto/crypto.utils';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { enqueuePostCommit } from '@infrastructure/database/transaction.utils';
 import { AuditActionType } from '@modules/audit/dto';
 
 import { TransactionNotFoundException } from './application/exceptions';
@@ -161,28 +162,120 @@ export class TransactionsService extends BaseService {
 
     // The audit event requires an actor; an unresolved purchase has none yet.
     if (transaction.userId) {
-      this.emitAuditLog({
-        actionType: AuditActionType.PURCHASE_TRIGGERED,
-        userId: transaction.userId,
-        resourceId: transaction.id,
-        metadata: {
-          gateway: transaction.gateway,
-          gatewayTransactionId: transaction.gatewayTransactionId,
-          channel: transaction.channel,
-          productId: transaction.productId,
-          creditsGranted: transaction.creditsGranted,
-          environment: transaction.environment,
-        },
+      const actionType =
+        transaction.type === TransactionType.REFUND
+          ? AuditActionType.PAYMENT_REFUNDED
+          : transaction.type === TransactionType.CHARGEBACK
+            ? AuditActionType.PAYMENT_DISPUTED
+            : AuditActionType.PURCHASE_TRIGGERED;
+
+      enqueuePostCommit(client, () => {
+        this.emitAuditLog({
+          actionType,
+          userId: transaction.userId!,
+          resourceId: transaction.id,
+          metadata: {
+            gateway: transaction.gateway,
+            gatewayTransactionId: transaction.gatewayTransactionId,
+            type: transaction.type,
+            channel: transaction.channel,
+            productId: transaction.productId,
+            creditsGranted: transaction.creditsGranted,
+            environment: transaction.environment,
+          },
+        });
       });
     }
 
-    this.logger.event(LOG_EVENT.TRANSACTION_RECORDED, {
-      ...ctx,
-      transactionId: transaction.id,
-      userId: transaction.userId,
+    enqueuePostCommit(client, () => {
+      this.logger.event(LOG_EVENT.TRANSACTION_RECORDED, {
+        ...ctx,
+        transactionId: transaction.id,
+        userId: transaction.userId,
+        type: transaction.type,
+      });
     });
 
     return transaction;
+  }
+
+  /**
+   * Resolves the owning `PaymentOrder` (with plan, purchase transaction, refunds,
+   * and disputes) from either the gateway payment ID (`pi_...` / `pay_...` /
+   * `cf_payment_id`) or fallback gateway order ID (`cs_...` / `order_...`).
+   */
+  async findOrderByGatewayPayment(
+    gateway: PaymentGateway,
+    gatewayPaymentId?: string,
+    gatewayOrderId?: string,
+    tx?: Prisma.TransactionClient,
+  ) {
+    const client = tx ?? this.prisma;
+
+    const orderInclude = {
+      plan: { select: { id: true, creditsGranted: true } },
+      transaction: true,
+      refunds: {
+        select: {
+          id: true,
+          amount: true,
+          creditsRevoked: true,
+          gatewayRefundId: true,
+        },
+      },
+      disputes: {
+        select: {
+          id: true,
+          status: true,
+          gatewayDisputeId: true,
+          creditsRevoked: true,
+          amount: true,
+        },
+      },
+    } satisfies Prisma.PaymentOrderInclude;
+
+    if (gatewayPaymentId) {
+      const purchaseTx = await client.transaction.findUnique({
+        where: {
+          gateway_gatewayTransactionId_type: {
+            gateway,
+            gatewayTransactionId: gatewayPaymentId,
+            type: TransactionType.PURCHASE,
+          },
+        },
+        select: {
+          paymentOrder: { include: orderInclude },
+        },
+      });
+
+      if (purchaseTx?.paymentOrder) {
+        return purchaseTx.paymentOrder;
+      }
+    }
+
+    if (gatewayOrderId) {
+      return client.paymentOrder.findUnique({
+        where: {
+          gateway_gatewayOrderId: {
+            gateway,
+            gatewayOrderId,
+          },
+        },
+        include: orderInclude,
+      });
+    }
+
+    return null;
+  }
+
+  /**
+   * Strips PII from a raw gateway payload before persisting it in diagnostic
+   * tables (`PaymentRefund`, `PaymentDispute`, `PaymentOrderEvent`).
+   */
+  sanitizePayloadForStorage(
+    payload: Record<string, unknown>,
+  ): Prisma.InputJsonValue {
+    return this.sanitizePayload(payload) as Prisma.InputJsonValue;
   }
 
   /**

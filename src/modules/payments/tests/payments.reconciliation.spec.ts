@@ -27,6 +27,7 @@ import { GatewayOrderStatus } from '../gateways/payment-gateway.interface';
 import { CashfreeGateway } from '../gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from '../gateways/razorpay/razorpay.gateway';
 import { StripeGateway } from '../gateways/stripe/stripe.gateway';
+import { PaymentLifecycleService } from '../payment-lifecycle.service';
 import { PaymentsReconciliationService } from '../payments.reconciliation';
 
 describe('PaymentsReconciliationService', () => {
@@ -113,6 +114,12 @@ describe('PaymentsReconciliationService', () => {
         { provide: RazorpayGateway, useValue: razorpayGatewayMock },
         { provide: CashfreeGateway, useValue: cashfreeGatewayMock },
         { provide: StripeGateway, useValue: stripeGatewayMock },
+        {
+          provide: PaymentLifecycleService,
+          useValue: {
+            recordOrderEvent: jest.fn().mockResolvedValue(undefined),
+          },
+        },
         { provide: EventEmitter2, useValue: eventEmitterMock },
         { provide: LoggerService, useValue: loggerServiceMock },
       ],

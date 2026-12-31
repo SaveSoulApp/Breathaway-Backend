@@ -318,6 +318,34 @@ export class StripeGateway implements PaymentGatewayAdapter {
     );
   }
 
+  /**
+   * Resolves the parent PaymentIntent ID (`pi_...`) for a Stripe Charge (`ch_...`),
+   * used when `charge.dispute.*` webhooks omit `payment_intent`.
+   */
+  async resolvePaymentIntentFromCharge(
+    chargeId: string,
+  ): Promise<string | null> {
+    if (!this.client) {
+      return null;
+    }
+
+    try {
+      const charge = await this.client.charges.retrieve(chargeId);
+      if (typeof charge.payment_intent === 'string') {
+        return charge.payment_intent;
+      }
+      return charge.payment_intent?.id ?? null;
+    } catch (error) {
+      this.logger.warn('Failed to resolve PaymentIntent from Stripe charge', {
+        chargeId,
+        step: 'stripe_resolve_charge_pi',
+        err: serializeError(error),
+        ...this.extractStripeErrorMeta(error),
+      });
+      return null;
+    }
+  }
+
   private toStripeUnitAmount(amount: number, currency: string): number {
     const code = currency.toUpperCase();
     if (STRIPE_ZERO_DECIMAL_CURRENCIES.has(code)) {

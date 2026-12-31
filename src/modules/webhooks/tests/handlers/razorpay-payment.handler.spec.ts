@@ -18,7 +18,9 @@ describe('RazorpayPaymentHandler', () => {
   let transactionsService: jest.Mocked<
     Pick<TransactionsService, 'findByGatewayTransaction' | 'attachRawPayload'>
   >;
-  let paymentsService: jest.Mocked<Pick<PaymentsService, 'fulfil'>>;
+  let paymentsService: jest.Mocked<
+    Pick<PaymentsService, 'fulfil' | 'processRefund' | 'processDispute'>
+  >;
 
   const mockWebhookDto = (
     event: string,
@@ -52,6 +54,8 @@ describe('RazorpayPaymentHandler', () => {
 
     paymentsService = {
       fulfil: jest.fn().mockResolvedValue(10),
+      processRefund: jest.fn().mockResolvedValue(undefined),
+      processDispute: jest.fn().mockResolvedValue(undefined),
     };
 
     const mockLogger = {
@@ -281,6 +285,119 @@ describe('RazorpayPaymentHandler', () => {
       await expect(
         handler.handle(mockWebhookDto('payment.captured')),
       ).rejects.toThrow('Database offline');
+    });
+  });
+
+  describe('handle - refund and dispute events', () => {
+    it('should recognize refund.processed and payment.dispute.* in canHandle', () => {
+      expect(handler.canHandle(mockWebhookDto('refund.processed'))).toBe(true);
+      expect(handler.canHandle(mockWebhookDto('payment.dispute.created'))).toBe(
+        true,
+      );
+      expect(handler.canHandle(mockWebhookDto('payment.dispute.won'))).toBe(
+        true,
+      );
+      expect(handler.canHandle(mockWebhookDto('payment.dispute.lost'))).toBe(
+        true,
+      );
+    });
+
+    it('should route refund.processed to paymentsService.processRefund', async () => {
+      await handler.handle({
+        event: 'refund.processed',
+        entity: 'event',
+        event_id: 'evt_rzp_ref',
+        payload: {
+          refund: {
+            entity: {
+              id: 'rfnd_123',
+              payment_id: 'pay_rzp_123',
+              amount: 49900,
+              currency: 'INR',
+              status: 'processed',
+              created_at: 1700000000,
+            },
+          },
+        },
+      });
+
+      expect(paymentsService.processRefund).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gateway: PaymentGateway.RAZORPAY,
+          gatewayRefundId: 'rfnd_123',
+          gatewayPaymentId: 'pay_rzp_123',
+          amount: 49900,
+          currency: 'INR',
+        }),
+      );
+    });
+
+    it('should route payment.dispute.created, won, and lost to processDispute', async () => {
+      await handler.handle({
+        event: 'payment.dispute.created',
+        entity: 'event',
+        event_id: 'evt_rzp_disp_1',
+        payload: {
+          dispute: {
+            entity: {
+              id: 'disp_123',
+              payment_id: 'pay_rzp_123',
+              amount: 49900,
+              currency: 'INR',
+              reason_code: 'chargeback',
+            },
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gateway: PaymentGateway.RAZORPAY,
+          gatewayDisputeId: 'disp_123',
+          action: 'OPEN',
+          gatewayPaymentId: 'pay_rzp_123',
+        }),
+      );
+
+      await handler.handle({
+        event: 'payment.dispute.won',
+        entity: 'event',
+        payload: {
+          dispute: {
+            entity: {
+              id: 'disp_123',
+              payment_id: 'pay_rzp_123',
+            },
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'disp_123',
+          action: 'WON',
+        }),
+      );
+
+      await handler.handle({
+        event: 'payment.dispute.lost',
+        entity: 'event',
+        payload: {
+          dispute: {
+            entity: {
+              id: 'disp_123',
+              payment_id: 'pay_rzp_123',
+            },
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'disp_123',
+          action: 'LOST',
+        }),
+      );
     });
   });
 });

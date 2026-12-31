@@ -54,6 +54,9 @@ enum CreditSource {
   ADMIN
   EXPIRED
   SUBSCRIPTION
+  REFUND
+  CHARGEBACK
+  DISPUTE_REVERSAL
 }
 
 enum DevicePlatform {
@@ -114,6 +117,8 @@ model User {
   subscriptions            UserSubscription[]
   transactions             Transaction[]
   paymentOrders            PaymentOrder[]
+  paymentRefunds           PaymentRefund[]
+  paymentDisputes          PaymentDispute[]
   notifications            Notification[]
   sessions                 UserSession[]
   consentLedger            ConsentLedger[]
@@ -549,6 +554,7 @@ enum TransactionChannel {
 enum TransactionType {
   PURCHASE
   REFUND
+  CHARGEBACK
 }
 
 enum TransactionStatus {
@@ -556,6 +562,8 @@ enum TransactionStatus {
   COMPLETED
   FAILED
   REFUNDED
+  DISPUTED
+  CHARGED_BACK
 }
 
 enum TransactionEnvironment {
@@ -615,6 +623,15 @@ model Transaction {
   /// Back-reference to the PaymentOrder that triggered this transaction (web only).
   paymentOrder PaymentOrder?
 
+  /// Back-reference to the PaymentRefund record when type = REFUND.
+  paymentRefund PaymentRefund?
+
+  /// Back-reference to the PaymentDispute record when type = CHARGEBACK.
+  paymentDispute PaymentDispute?
+
+  /// Timeline events referencing this transaction.
+  orderEvents PaymentOrderEvent[]
+
   createdAt DateTime @default(now()) @db.Timestamptz
   updatedAt DateTime @updatedAt @db.Timestamptz
 
@@ -647,8 +664,37 @@ enum PaymentOrderStatus {
   FAILED
   /// Reconciliation timeout — no payment after 30 min
   EXPIRED
-  /// Post-capture refund
+  /// Partial post-capture refund processed
+  PARTIALLY_REFUNDED
+  /// Full post-capture refund processed
   REFUNDED
+  /// Active customer chargeback/dispute under investigation
+  DISPUTED
+  /// Dispute lost by BreathAway (funds permanently returned to customer)
+  CHARGED_BACK
+}
+
+enum DisputeStatus {
+  OPEN
+  WON
+  LOST
+}
+
+enum PaymentOrderEventType {
+  ORDER_CREATED
+  PAYMENT_CAPTURED
+  PAYMENT_FAILED
+  PAYMENT_EXPIRED
+  REFUND_PROCESSED
+  DISPUTE_OPENED
+  CREDITS_REVOKED
+  LIKES_VOIDED
+  LIKES_RESTORED
+  ACCOUNT_SUSPENDED
+  DISPUTE_WON
+  DISPUTE_LOST
+  CREDITS_RESTORED
+  ACCOUNT_RESTORED
 }
 
 /// Provider-agnostic payment order created by the backend before the user
@@ -685,6 +731,10 @@ model PaymentOrder {
   /// When the gateway-side order was created (echoed back from the gateway response)
   gatewayCreatedAt DateTime? @db.Timestamptz
 
+  refunds  PaymentRefund[]
+  disputes PaymentDispute[]
+  events   PaymentOrderEvent[]
+
   createdAt DateTime @default(now()) @db.Timestamptz
   updatedAt DateTime @updatedAt @db.Timestamptz
 
@@ -692,6 +742,121 @@ model PaymentOrder {
   @@index([userId, createdAt(sort: Desc)])
   @@index([status])
   @@index([status, createdAt])
+}
+
+/// Records every partial or full refund linked to a web PaymentOrder and its
+/// corresponding REFUND Transaction row without bloating the Transaction ledger.
+model PaymentRefund {
+  id String @id @default(ulid())
+
+  paymentOrderId String
+  paymentOrder   PaymentOrder @relation(fields: [paymentOrderId], references: [id], onDelete: Cascade)
+
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  refundTransactionId String      @unique
+  refundTransaction   Transaction @relation(fields: [refundTransactionId], references: [id])
+
+  gateway         PaymentGateway
+  gatewayRefundId String
+
+  /// Refunded amount in smallest currency unit (e.g. paise / cents)
+  amount         Int
+  currency       String  @db.Char(3)
+  creditsRevoked Int     @default(0)
+  reason         String? @db.VarChar(255)
+
+  occurredAt DateTime @db.Timestamptz
+  rawPayload Json?
+
+  events PaymentOrderEvent[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  @@unique([gateway, gatewayRefundId])
+  @@index([paymentOrderId, occurredAt])
+  @@index([userId, createdAt(sort: Desc)])
+}
+
+/// Tracks the full lifecycle of a customer chargeback / dispute (`OPEN` -> `WON` | `LOST`),
+/// where `WON` means BreathAway won and `LOST` means BreathAway lost.
+model PaymentDispute {
+  id String @id @default(ulid())
+
+  paymentOrderId String
+  paymentOrder   PaymentOrder @relation(fields: [paymentOrderId], references: [id], onDelete: Cascade)
+
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  chargebackTransactionId String?      @unique
+  chargebackTransaction   Transaction? @relation(fields: [chargebackTransactionId], references: [id])
+
+  gateway          PaymentGateway
+  gatewayDisputeId String
+  status           DisputeStatus  @default(OPEN)
+
+  /// Disputed amount in smallest currency unit (e.g. paise / cents)
+  amount   Int
+  currency String  @db.Char(3)
+  reason   String? @db.VarChar(255)
+
+  creditsRequested    Int      @default(0)
+  creditsRevoked      Int      @default(0)
+  likesVoidedCount    Int      @default(0)
+  voidedLikeIds       String[] @default([])
+  voidedMatchIds      String[] @default([])
+  /// Snapshot of voided likes and dissolved matches for exact reversal if dispute is WON
+  voidedLikeSnapshots Json?
+  accountHeld         Boolean  @default(false)
+
+  openedAt   DateTime  @db.Timestamptz
+  closedAt   DateTime? @db.Timestamptz
+  rawPayload Json?
+
+  events PaymentOrderEvent[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  @@unique([gateway, gatewayDisputeId])
+  @@index([paymentOrderId, openedAt])
+  @@index([userId, status])
+  @@index([status, openedAt])
+  @@index([openedAt(sort: Desc)])
+}
+
+/// Immutable append-only timeline recording every step in a PaymentOrder's lifecycle
+/// inside the same database transaction as the state change so no event can be lost.
+model PaymentOrderEvent {
+  id String @id @default(ulid())
+
+  paymentOrderId String
+  paymentOrder   PaymentOrder @relation(fields: [paymentOrderId], references: [id], onDelete: Cascade)
+
+  transactionId String?
+  transaction   Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  refundId String?
+  refund   PaymentRefund? @relation(fields: [refundId], references: [id], onDelete: SetNull)
+
+  disputeId String?
+  dispute   PaymentDispute? @relation(fields: [disputeId], references: [id], onDelete: SetNull)
+
+  eventType      PaymentOrderEventType
+  previousStatus PaymentOrderStatus?
+  newStatus      PaymentOrderStatus?
+  gatewayEventId String?               @db.VarChar(128)
+  amount         Int?
+  creditsDelta   Int?
+  metadata       Json?
+
+  occurredAt DateTime @db.Timestamptz
+  createdAt  DateTime @default(now()) @db.Timestamptz
+
+  @@index([paymentOrderId, createdAt, id])
+  @@index([eventType, createdAt])
 }
 
 /// Editable routing table that maps (country, gateway) → priority.

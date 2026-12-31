@@ -1,10 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { PaymentGateway, PaymentOrderStatus, Prisma } from '@prisma/client';
 
+import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { BaseHandler } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { StripeGateway } from '@modules/payments/gateways/stripe/stripe.gateway';
 import { PaymentsService } from '@modules/payments/payments.service';
 import { TransactionsService } from '@modules/transactions/transactions.service';
 
@@ -19,6 +21,13 @@ const CAPTURE_EVENTS = new Set([
 const FAILURE_EVENTS = new Set(['checkout.session.async_payment_failed']);
 /** Stripe Checkout Session events that represent an expired session. */
 const EXPIRE_EVENTS = new Set(['checkout.session.expired']);
+/** Stripe Charge events that represent a refund. */
+const REFUND_EVENTS = new Set(['charge.refunded']);
+/** Stripe Dispute events that represent chargeback lifecycle transitions. */
+const DISPUTE_EVENTS = new Set([
+  'charge.dispute.created',
+  'charge.dispute.closed',
+]);
 
 /**
  * Processes inbound Stripe Checkout Session webhook events.
@@ -38,6 +47,7 @@ export class StripePaymentHandler extends BaseHandler {
     private readonly prisma: PrismaService,
     private readonly transactionsService: TransactionsService,
     private readonly paymentsService: PaymentsService,
+    @Optional() private readonly stripeGateway?: StripeGateway,
   ) {
     super(logger);
   }
@@ -47,7 +57,9 @@ export class StripePaymentHandler extends BaseHandler {
       Boolean(dto.type) &&
       (CAPTURE_EVENTS.has(dto.type!) ||
         FAILURE_EVENTS.has(dto.type!) ||
-        EXPIRE_EVENTS.has(dto.type!))
+        EXPIRE_EVENTS.has(dto.type!) ||
+        REFUND_EVENTS.has(dto.type!) ||
+        DISPUTE_EVENTS.has(dto.type!))
     );
   }
 
@@ -66,7 +78,19 @@ export class StripePaymentHandler extends BaseHandler {
     };
 
     if (!sessionId) {
-      this.logger.warn('Stripe webhook missing Checkout Session ID', ctx);
+      this.logger.warn('Stripe webhook missing object ID', ctx);
+      return;
+    }
+
+    // ── Refund path ─────────────────────────────────────────────────────────
+    if (eventType && REFUND_EVENTS.has(eventType)) {
+      await this.handleChargeRefunded(dto, ctx);
+      return;
+    }
+
+    // ── Dispute / chargeback path ───────────────────────────────────────────
+    if (eventType && DISPUTE_EVENTS.has(eventType)) {
+      await this.handleChargeDispute(dto, ctx);
       return;
     }
 
@@ -226,6 +250,127 @@ export class StripePaymentHandler extends BaseHandler {
         },
       );
     }
+  }
+
+  private async handleChargeRefunded(
+    dto: StripeWebhookRequestDto,
+    ctx: Record<string, unknown>,
+  ): Promise<void> {
+    const charge = dto.data?.object;
+    if (!charge?.id) {
+      return;
+    }
+
+    const succeededRefunds = (charge.refunds?.data ?? [])
+      .filter((r) => !r.status || r.status === 'succeeded')
+      .sort((a, b) => (a.created ?? 0) - (b.created ?? 0));
+
+    if (succeededRefunds.length > 0) {
+      for (const refund of succeededRefunds) {
+        const gatewayRefundId = refund.id ?? charge.id;
+        const amount = refund.amount ?? 0;
+        await this.paymentsService.processRefund({
+          gateway: PaymentGateway.STRIPE,
+          gatewayRefundId,
+          gatewayPaymentId: charge.payment_intent ?? charge.id,
+          gatewayEventId: dto.id,
+          amount,
+          currency: refund.currency ?? charge.currency,
+          reason: refund.reason,
+          occurredAt: refund.created
+            ? new Date(refund.created * 1000)
+            : DateUtil.now(),
+          rawPayload: dto as unknown as Record<string, unknown>,
+        });
+      }
+
+      this.logger.log('Stripe webhook: refund(s) processed', {
+        ...ctx,
+        refundCount: succeededRefunds.length,
+      });
+      return;
+    }
+
+    const amount = charge.amount_refunded ?? charge.amount ?? 0;
+    await this.paymentsService.processRefund({
+      gateway: PaymentGateway.STRIPE,
+      gatewayRefundId: charge.id,
+      gatewayPaymentId: charge.payment_intent ?? charge.id,
+      gatewayEventId: dto.id,
+      amount,
+      currency: charge.currency,
+      occurredAt: charge.created
+        ? new Date(charge.created * 1000)
+        : DateUtil.now(),
+      rawPayload: dto as unknown as Record<string, unknown>,
+    });
+
+    this.logger.log('Stripe webhook: refund processed', {
+      ...ctx,
+      gatewayRefundId: charge.id,
+      amount,
+    });
+  }
+
+  private async handleChargeDispute(
+    dto: StripeWebhookRequestDto,
+    ctx: Record<string, unknown>,
+  ): Promise<void> {
+    const dispute = dto.data?.object;
+    if (!dispute?.id) {
+      return;
+    }
+
+    let action: 'OPEN' | 'WON' | 'LOST' | null = null;
+    if (dto.type === 'charge.dispute.created') {
+      action = 'OPEN';
+    } else if (dto.type === 'charge.dispute.closed') {
+      if (dispute.status === 'won') {
+        action = 'WON';
+      } else if (dispute.status === 'lost') {
+        action = 'LOST';
+      }
+    }
+
+    if (!action) {
+      this.logger.debug(
+        'Stripe dispute closed with non-terminal status — skip',
+        {
+          ...ctx,
+          disputeStatus: dispute.status,
+        },
+      );
+      return;
+    }
+
+    const resolvedPaymentId =
+      dispute.payment_intent ??
+      (dispute.charge
+        ? ((await this.stripeGateway?.resolvePaymentIntentFromCharge(
+            dispute.charge,
+          )) ?? dispute.charge)
+        : undefined);
+
+    await this.paymentsService.processDispute({
+      gateway: PaymentGateway.STRIPE,
+      gatewayDisputeId: dispute.id,
+      action,
+      gatewayPaymentId: resolvedPaymentId,
+      gatewayEventId: dto.id,
+      amount: dispute.amount,
+      currency: dispute.currency,
+      reason: dispute.reason,
+      occurredAt: dispute.created
+        ? new Date(dispute.created * 1000)
+        : DateUtil.now(),
+      rawPayload: dto as unknown as Record<string, unknown>,
+    });
+
+    this.logger.log(`Stripe webhook: dispute ${action} processed`, {
+      ...ctx,
+      gatewayDisputeId: dispute.id,
+      action,
+    });
   }
 
   private isDuplicate(error: unknown): boolean {

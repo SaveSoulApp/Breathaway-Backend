@@ -96,12 +96,16 @@ const PAYMENT_ORDER_STATUS_LABELS: Record<PaymentOrderStatus, string> = {
   [PaymentOrderStatus.PAID]: 'Paid',
   [PaymentOrderStatus.FAILED]: 'Failed',
   [PaymentOrderStatus.EXPIRED]: 'Expired',
+  [PaymentOrderStatus.PARTIALLY_REFUNDED]: 'Partially refunded',
   [PaymentOrderStatus.REFUNDED]: 'Refunded',
+  [PaymentOrderStatus.DISPUTED]: 'Disputed',
+  [PaymentOrderStatus.CHARGED_BACK]: 'Charged back',
 };
 
 const TRANSACTION_TYPE_LABELS: Record<TransactionType, string> = {
   [TransactionType.PURCHASE]: 'Purchase',
   [TransactionType.REFUND]: 'Refund',
+  [TransactionType.CHARGEBACK]: 'Chargeback',
 };
 
 const TRANSACTION_STATUS_LABELS: Record<TransactionStatus, string> = {
@@ -109,6 +113,8 @@ const TRANSACTION_STATUS_LABELS: Record<TransactionStatus, string> = {
   [TransactionStatus.COMPLETED]: 'Completed',
   [TransactionStatus.FAILED]: 'Failed',
   [TransactionStatus.REFUNDED]: 'Refunded',
+  [TransactionStatus.DISPUTED]: 'Disputed',
+  [TransactionStatus.CHARGED_BACK]: 'Charged back',
 };
 
 const TRANSACTION_CHANNEL_LABELS: Record<TransactionChannel, string> = {
@@ -130,6 +136,9 @@ const CREDIT_SOURCE_LABELS: Record<CreditSource, string> = {
   [CreditSource.ADMIN]: 'Support adjustment',
   [CreditSource.EXPIRED]: 'Expired',
   [CreditSource.SUBSCRIPTION]: 'Subscription',
+  [CreditSource.REFUND]: 'Refund clawback',
+  [CreditSource.CHARGEBACK]: 'Chargeback clawback',
+  [CreditSource.DISPUTE_REVERSAL]: 'Dispute reversal',
 };
 
 const CONSENT_CHANNEL_LABELS: Record<ConsentChannel, string> = {

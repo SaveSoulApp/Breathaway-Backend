@@ -7,6 +7,7 @@ import {
   createPrismaMock,
   MockPrismaService,
 } from '@infrastructure/database/tests/mocks/prisma.mock';
+import { StripeGateway } from '@modules/payments/gateways/stripe/stripe.gateway';
 import { PaymentsService } from '@modules/payments/payments.service';
 import { TransactionsService } from '@modules/transactions/transactions.service';
 
@@ -19,7 +20,12 @@ describe('StripePaymentHandler', () => {
   let transactionsService: jest.Mocked<
     Pick<TransactionsService, 'findByGatewayTransaction' | 'attachRawPayload'>
   >;
-  let paymentsService: jest.Mocked<Pick<PaymentsService, 'fulfil'>>;
+  let paymentsService: jest.Mocked<
+    Pick<PaymentsService, 'fulfil' | 'processRefund' | 'processDispute'>
+  >;
+  let stripeGateway: jest.Mocked<
+    Pick<StripeGateway, 'resolvePaymentIntentFromCharge'>
+  >;
 
   const mockWebhookDto = (
     type: string,
@@ -51,6 +57,12 @@ describe('StripePaymentHandler', () => {
 
     paymentsService = {
       fulfil: jest.fn().mockResolvedValue(10),
+      processRefund: jest.fn().mockResolvedValue(undefined),
+      processDispute: jest.fn().mockResolvedValue(undefined),
+    };
+
+    stripeGateway = {
+      resolvePaymentIntentFromCharge: jest.fn().mockResolvedValue(null),
     };
 
     const mockLogger = {
@@ -70,6 +82,7 @@ describe('StripePaymentHandler', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: TransactionsService, useValue: transactionsService },
         { provide: PaymentsService, useValue: paymentsService },
+        { provide: StripeGateway, useValue: stripeGateway },
       ],
     }).compile();
 
@@ -290,6 +303,208 @@ describe('StripePaymentHandler', () => {
       await expect(
         handler.handle(mockWebhookDto('checkout.session.completed')),
       ).resolves.not.toThrow();
+    });
+  });
+
+  describe('handle - refund and dispute events', () => {
+    it('should recognize charge.refunded, charge.dispute.created, and charge.dispute.closed in canHandle', () => {
+      expect(handler.canHandle(mockWebhookDto('charge.refunded'))).toBe(true);
+      expect(handler.canHandle(mockWebhookDto('charge.dispute.created'))).toBe(
+        true,
+      );
+      expect(handler.canHandle(mockWebhookDto('charge.dispute.closed'))).toBe(
+        true,
+      );
+    });
+
+    it('should route charge.refunded to paymentsService.processRefund', async () => {
+      const dto: StripeWebhookRequestDto = {
+        id: 'evt_ref_1',
+        type: 'charge.refunded',
+        data: {
+          object: {
+            id: 'ch_123',
+            payment_intent: 'pi_123',
+            amount: 39900,
+            amount_refunded: 39900,
+            currency: 'usd',
+            refunds: {
+              data: [
+                {
+                  id: 're_123',
+                  amount: 39900,
+                  currency: 'usd',
+                  reason: 'requested_by_customer',
+                  status: 'succeeded',
+                  created: 1700000000,
+                },
+              ],
+            },
+          },
+        },
+      };
+
+      await handler.handle(dto);
+
+      expect(paymentsService.processRefund).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gateway: PaymentGateway.STRIPE,
+          gatewayRefundId: 're_123',
+          gatewayPaymentId: 'pi_123',
+          amount: 39900,
+          currency: 'usd',
+          reason: 'requested_by_customer',
+        }),
+      );
+    });
+
+    it('should process all succeeded refunds chronologically when charge.refunded carries multiple items', async () => {
+      const dto: StripeWebhookRequestDto = {
+        id: 'evt_ref_batch',
+        type: 'charge.refunded',
+        data: {
+          object: {
+            id: 'ch_123',
+            payment_intent: 'pi_123',
+            amount: 39900,
+            amount_refunded: 39900,
+            currency: 'usd',
+            refunds: {
+              data: [
+                {
+                  id: 're_second',
+                  amount: 19900,
+                  currency: 'usd',
+                  status: 'succeeded',
+                  created: 1700000200,
+                },
+                {
+                  id: 're_first',
+                  amount: 20000,
+                  currency: 'usd',
+                  status: 'succeeded',
+                  created: 1700000100,
+                },
+              ],
+            },
+          },
+        },
+      };
+
+      await handler.handle(dto);
+
+      expect(paymentsService.processRefund).toHaveBeenCalledTimes(2);
+      expect(paymentsService.processRefund).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ gatewayRefundId: 're_first', amount: 20000 }),
+      );
+      expect(paymentsService.processRefund).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          gatewayRefundId: 're_second',
+          amount: 19900,
+        }),
+      );
+    });
+
+    it('should route charge.dispute.created and charge.dispute.closed (won/lost) to processDispute', async () => {
+      await handler.handle({
+        id: 'evt_disp_open',
+        type: 'charge.dispute.created',
+        data: {
+          object: {
+            id: 'dp_123',
+            payment_intent: 'pi_123',
+            amount: 39900,
+            currency: 'usd',
+            reason: 'fraudulent',
+            status: 'needs_response',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gateway: PaymentGateway.STRIPE,
+          gatewayDisputeId: 'dp_123',
+          action: 'OPEN',
+          gatewayPaymentId: 'pi_123',
+        }),
+      );
+
+      await handler.handle({
+        id: 'evt_disp_won',
+        type: 'charge.dispute.closed',
+        data: {
+          object: {
+            id: 'dp_123',
+            payment_intent: 'pi_123',
+            amount: 39900,
+            currency: 'usd',
+            status: 'won',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'dp_123',
+          action: 'WON',
+        }),
+      );
+
+      await handler.handle({
+        id: 'evt_disp_lost',
+        type: 'charge.dispute.closed',
+        data: {
+          object: {
+            id: 'dp_123',
+            payment_intent: 'pi_123',
+            amount: 39900,
+            currency: 'usd',
+            status: 'lost',
+          },
+        },
+      });
+
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'dp_123',
+          action: 'LOST',
+        }),
+      );
+    });
+
+    it('should resolve PaymentIntent from Stripe charge when dispute payload omits payment_intent', async () => {
+      stripeGateway.resolvePaymentIntentFromCharge.mockResolvedValueOnce(
+        'pi_resolved_999',
+      );
+
+      await handler.handle({
+        id: 'evt_disp_charge_only',
+        type: 'charge.dispute.created',
+        data: {
+          object: {
+            id: 'dp_charge_only',
+            charge: 'ch_999',
+            amount: 39900,
+            currency: 'usd',
+            reason: 'fraudulent',
+            status: 'needs_response',
+          },
+        },
+      });
+
+      expect(stripeGateway.resolvePaymentIntentFromCharge).toHaveBeenCalledWith(
+        'ch_999',
+      );
+      expect(paymentsService.processDispute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayDisputeId: 'dp_charge_only',
+          gatewayPaymentId: 'pi_resolved_999',
+          action: 'OPEN',
+        }),
+      );
     });
   });
 });
