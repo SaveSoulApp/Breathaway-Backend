@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   CreditSource,
@@ -28,6 +28,7 @@ import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import {
   enqueuePostCommit,
+  lockPaymentOrderForUpdate,
   runInTransactionWithPostCommit,
 } from '@infrastructure/database/transaction.utils';
 import { AuditActionType } from '@modules/audit/dto';
@@ -56,7 +57,10 @@ import {
   PaymentDisputeResolvedEvent,
   PaymentRefundedEvent,
 } from './events';
-import { internalAmountToMajorDecimal } from './utils/currency-units.utils';
+import {
+  internalAmountToMajorDecimal,
+  SmallestUnitAmount,
+} from './utils/currency-units.utils';
 
 const DISPUTE_HOLD_REASON_PREFIX = 'Payment dispute opened';
 const PENDING_ORDER_RETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -76,7 +80,7 @@ export interface ProcessRefundParams {
   gatewayOrderId?: string;
   gatewayEventId?: string;
   /** Refunded amount in internal `price * 100` smallest currency unit. */
-  amount: number;
+  amount: SmallestUnitAmount | number;
   currency?: string;
   reason?: string;
   refundType?: PaymentRefundType;
@@ -96,7 +100,7 @@ export interface ProcessDisputeParams {
   gatewayOrderId?: string;
   gatewayEventId?: string;
   /** Disputed amount in internal `price * 100` smallest currency unit. */
-  amount?: number;
+  amount?: SmallestUnitAmount | number;
   currency?: string;
   reason?: string;
   disputeType?: DisputeType;
@@ -262,9 +266,7 @@ export class PaymentLifecycleService extends BaseService {
 
     try {
       await runInTransactionWithPostCommit(this.prisma, async (tx) => {
-        if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "PaymentOrder" WHERE id = ${orderId} FOR UPDATE`;
-        }
+        await lockPaymentOrderForUpdate(tx, orderId);
 
         const lockedOrder = await tx.paymentOrder.findUnique({
           where: { id: orderId },
@@ -823,17 +825,25 @@ export class PaymentLifecycleService extends BaseService {
       return;
     }
 
-    const environment = this.isProduction
-      ? TransactionEnvironment.PRODUCTION
-      : TransactionEnvironment.SANDBOX;
-
     let shouldRevokeAuthCache = false;
     let heldUserId: string | null = null;
 
     try {
       await runInTransactionWithPostCommit(this.prisma, async (tx) => {
-        if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "PaymentOrder" WHERE id = ${orderId} FOR UPDATE`;
+        await lockPaymentOrderForUpdate(tx, orderId);
+
+        const existingInTx = await tx.paymentDispute.findUnique({
+          where: {
+            gateway_gatewayDisputeId: { gateway, gatewayDisputeId },
+          },
+          select: { id: true },
+        });
+        if (existingInTx) {
+          this.logger.debug(
+            'Dispute already recorded inside lock — idempotent skip',
+            ctx,
+          );
+          return;
         }
 
         const lockedOrder = await tx.paymentOrder.findUnique({
@@ -890,110 +900,20 @@ export class PaymentLifecycleService extends BaseService {
           currency ?? lockedOrder.currency
         ).toUpperCase();
 
-        const chargebackTx = await this.transactionsService.record(
-          {
-            userId: lockedOrder.userId ?? undefined,
-            gateway,
-            gatewayTransactionId: gatewayDisputeId,
-            gatewayEventId:
-              gatewayEventId ?? gatewayOrderId ?? lockedOrder.gatewayOrderId,
-            type: TransactionType.CHARGEBACK,
-            status: TransactionStatus.COMPLETED,
-            environment,
-            channel: TransactionChannel.WEB,
-            productId: lockedOrder.planId,
-            creditsGranted: 0,
-            amount: internalAmountToMajorDecimal(
-              disputedAmount,
-              normalizedCurrency,
-            ),
-            currency: normalizedCurrency,
-            countryCode: lockedOrder.countryCode,
-            occurredAt: occurredAt.toISOString(),
-            rawPayload,
-          },
+        const clawback = await this.executeChargebackClawbackAndHoldTx({
           tx,
-        );
-
-        const alreadyRevoked =
-          lockedOrder.refunds.reduce((sum, r) => sum + r.creditsRevoked, 0) +
-          lockedOrder.disputes
-            .filter((d) => d.status !== DisputeStatus.WON)
-            .reduce((sum, d) => sum + d.creditsRevoked, 0);
-        const remainingRevocable = Math.max(
-          0,
-          lockedOrder.plan.creditsGranted - alreadyRevoked,
-        );
-        const proportionalCredits =
-          lockedOrder.amount > 0
-            ? Math.floor(
-                lockedOrder.plan.creditsGranted *
-                  (disputedAmount / lockedOrder.amount),
-              )
-            : lockedOrder.plan.creditsGranted;
-        const creditsRequested = Math.min(
-          remainingRevocable,
-          Math.max(0, proportionalCredits),
-        );
-
-        let revokedAmount = 0;
-        let voidedLikeIds: string[] = [];
-        let voidedMatchIds: string[] = [];
-        let voidedLikeSnapshots: VoidedLikeSnapshot[] = [];
-        let accountHeld = false;
-
-        const activeUser =
-          lockedOrder.user && !lockedOrder.user.deletedAt
-            ? lockedOrder.user
-            : null;
-
-        if (activeUser && creditsRequested > 0) {
-          const revokeResult =
-            await this.creditsService.revokeCreditsForPaymentEvent(
-              {
-                userId: activeUser.id,
-                maxAmount: creditsRequested,
-                source: CreditSource.CHARGEBACK,
-                referenceId: chargebackTx.id,
-              },
-              tx,
-            );
-          revokedAmount = revokeResult.revokedAmount;
-
-          const candidates =
-            revokeResult.candidateVoidLikes &&
-            revokeResult.candidateVoidLikes.length > 0
-              ? revokeResult.candidateVoidLikes
-              : revokeResult.candidateVoidLikeIds.map((likeId) => ({
-                  likeId,
-                  amount: LikesConfig.CREDITS_PER_LIKE,
-                }));
-
-          if (candidates.length > 0) {
-            const voided = await this.voidLikesAndMatchesForDispute(
-              tx,
-              activeUser.id,
-              candidates,
-              revokeResult.shortfall,
-              occurredAt,
-            );
-            voidedLikeIds = voided.voidedLikeIds;
-            voidedMatchIds = voided.voidedMatchIds;
-            voidedLikeSnapshots = voided.snapshots;
-          }
-        }
-
-        if (activeUser && activeUser.status !== UserStatus.BANNED) {
-          const holdOutcome = await this.applyDisputeAccountHoldTx(
-            tx,
-            activeUser,
-            gatewayDisputeId,
-            occurredAt,
-          );
-          accountHeld = holdOutcome.accountHeld;
-          shouldRevokeAuthCache = holdOutcome.shouldRevokeAuthCache;
-          heldUserId = holdOutcome.heldUserId;
-        }
+          order: lockedOrder,
+          disputedAmount,
+          normalizedCurrency,
+          gateway,
+          gatewayDisputeId,
+          gatewayEventId:
+            gatewayEventId ?? gatewayOrderId ?? lockedOrder.gatewayOrderId,
+          occurredAt,
+          rawPayload,
+        });
+        shouldRevokeAuthCache = clawback.shouldRevokeAuthCache;
+        heldUserId = clawback.heldUserId;
 
         const sanitizedPayload = rawPayload
           ? this.transactionsService.sanitizePayloadForStorage(rawPayload)
@@ -1003,7 +923,7 @@ export class PaymentLifecycleService extends BaseService {
           data: {
             paymentOrderId: lockedOrder.id,
             userId: lockedOrder.userId,
-            chargebackTransactionId: chargebackTx.id,
+            chargebackTransactionId: clawback.chargebackTx.id,
             gateway,
             gatewayDisputeId,
             disputeType,
@@ -1014,16 +934,16 @@ export class PaymentLifecycleService extends BaseService {
             feeAmount: feeAmount ?? null,
             currency: normalizedCurrency,
             reason: reason?.slice(0, 255) ?? null,
-            creditsRequested,
-            creditsRevoked: revokedAmount,
-            likesVoidedCount: voidedLikeIds.length,
-            voidedLikeIds,
-            voidedMatchIds,
+            creditsRequested: clawback.creditsRequested,
+            creditsRevoked: clawback.revokedAmount,
+            likesVoidedCount: clawback.voidedLikeIds.length,
+            voidedLikeIds: clawback.voidedLikeIds,
+            voidedMatchIds: clawback.voidedMatchIds,
             voidedLikeSnapshots:
-              voidedLikeSnapshots.length > 0
-                ? (voidedLikeSnapshots as unknown as Prisma.InputJsonValue)
+              clawback.voidedLikeSnapshots.length > 0
+                ? (clawback.voidedLikeSnapshots as unknown as Prisma.InputJsonValue)
                 : Prisma.DbNull,
-            accountHeld,
+            accountHeld: clawback.accountHeld,
             openedAt: occurredAt,
             respondBy: respondBy ?? null,
             rawPayload: sanitizedPayload,
@@ -1049,7 +969,7 @@ export class PaymentLifecycleService extends BaseService {
           actorId: actorId ?? null,
           previousStatus: lockedOrder.status,
           newStatus: PaymentOrderStatus.DISPUTED,
-          transactionId: chargebackTx.id,
+          transactionId: clawback.chargebackTx.id,
           disputeId: disputeRow.id,
           gatewayEventId: gatewayEventId ?? gatewayDisputeId,
           amount: disputedAmount,
@@ -1061,56 +981,21 @@ export class PaymentLifecycleService extends BaseService {
             paymentMethod: paymentMethod ?? null,
             respondBy: respondBy?.toISOString() ?? null,
             reason: reason ?? null,
-            creditsRequested,
+            creditsRequested: clawback.creditsRequested,
           },
         });
 
-        if (revokedAmount > 0) {
-          await this.recordOrderEvent(tx, {
-            paymentOrderId: lockedOrder.id,
-            eventType: PaymentOrderEventType.CREDITS_REVOKED,
-            actorType,
-            actorId: actorId ?? null,
-            transactionId: chargebackTx.id,
-            disputeId: disputeRow.id,
-            creditsDelta: -revokedAmount,
-            occurredAt,
-            metadata: {
-              source: CreditSource.CHARGEBACK,
-              creditsRequested,
-            },
-          });
-        }
-
-        if (voidedLikeIds.length > 0) {
-          await this.recordOrderEvent(tx, {
-            paymentOrderId: lockedOrder.id,
-            eventType: PaymentOrderEventType.LIKES_VOIDED,
-            actorType,
-            actorId: actorId ?? null,
-            disputeId: disputeRow.id,
-            occurredAt,
-            metadata: {
-              voidedLikeIds,
-              voidedMatchIds,
-            },
-          });
-        }
-
-        if (accountHeld && heldUserId) {
-          await this.recordOrderEvent(tx, {
-            paymentOrderId: lockedOrder.id,
-            eventType: PaymentOrderEventType.ACCOUNT_SUSPENDED,
-            actorType,
-            actorId: actorId ?? null,
-            disputeId: disputeRow.id,
-            occurredAt,
-            metadata: {
-              userId: heldUserId,
-              reason: `${DISPUTE_HOLD_REASON_PREFIX} (${gatewayDisputeId})`,
-            },
-          });
-        }
+        await this.recordChargebackClawbackEventsTx({
+          tx,
+          paymentOrderId: lockedOrder.id,
+          disputeId: disputeRow.id,
+          chargebackTransactionId: clawback.chargebackTx.id,
+          gatewayDisputeId,
+          actorType,
+          actorId: actorId ?? null,
+          occurredAt,
+          clawback,
+        });
 
         enqueuePostCommit(tx, () =>
           this.emitDisputeOpenedSideEffects({
@@ -1122,11 +1007,11 @@ export class PaymentLifecycleService extends BaseService {
             disputeId: disputeRow.id,
             disputedAmount,
             currency: disputeRow.currency,
-            revokedAmount,
-            voidedLikeIds,
-            voidedMatchIds,
-            voidedLikeSnapshots,
-            accountHeld,
+            revokedAmount: clawback.revokedAmount,
+            voidedLikeIds: clawback.voidedLikeIds,
+            voidedMatchIds: clawback.voidedMatchIds,
+            voidedLikeSnapshots: clawback.voidedLikeSnapshots,
+            accountHeld: clawback.accountHeld,
             disputeType,
             respondBy: respondBy ?? null,
           }),
@@ -1166,6 +1051,7 @@ export class PaymentLifecycleService extends BaseService {
       action,
       gatewayEventId,
       gatewayStatus,
+      reason,
       resolutionSource = PaymentResolutionSource.WEBHOOK,
       actorType = PaymentEventActorType.WEBHOOK,
       actorId,
@@ -1209,9 +1095,7 @@ export class PaymentLifecycleService extends BaseService {
     }
 
     await runInTransactionWithPostCommit(this.prisma, async (tx) => {
-      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "PaymentOrder" WHERE id = ${dispute.paymentOrderId} FOR UPDATE`;
-      }
+      await lockPaymentOrderForUpdate(tx, dispute.paymentOrderId);
 
       const freshDispute = await tx.paymentDispute.findUnique({
         where: { id: dispute.id },
@@ -1296,6 +1180,18 @@ export class PaymentLifecycleService extends BaseService {
         });
       }
 
+      // Exclude won disputes from totalChargebacks in financial reports by
+      // marking the provisional CHARGEBACK transaction FAILED rather than COMPLETED.
+      if (
+        targetDisputeStatus === DisputeStatus.WON &&
+        freshDispute.chargebackTransactionId
+      ) {
+        await tx.transaction.update({
+          where: { id: freshDispute.chargebackTransactionId },
+          data: { status: TransactionStatus.FAILED },
+        });
+      }
+
       await this.recordOrderEvent(tx, {
         paymentOrderId: order.id,
         eventType:
@@ -1318,6 +1214,7 @@ export class PaymentLifecycleService extends BaseService {
           outcome: targetDisputeStatus,
           resolutionSource,
           gatewayStatus: gatewayStatus ?? null,
+          ...(reason ? { adminReason: reason } : {}),
         },
       });
 
@@ -1449,6 +1346,7 @@ export class PaymentLifecycleService extends BaseService {
               outcome: targetDisputeStatus,
               resolutionSource,
               actorType,
+              ...(reason ? { adminReason: reason } : {}),
               creditsRestored,
               likesRestoredCount,
               matchesRestoredCount,
@@ -2089,8 +1987,16 @@ export class PaymentLifecycleService extends BaseService {
 
     try {
       await runInTransactionWithPostCommit(this.prisma, async (tx) => {
-        if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "PaymentOrder" WHERE id = ${orderId} FOR UPDATE`;
+        await lockPaymentOrderForUpdate(tx, orderId);
+
+        const existingInTx = await tx.paymentDispute.findUnique({
+          where: {
+            gateway_gatewayDisputeId: { gateway, gatewayDisputeId },
+          },
+          select: { id: true },
+        });
+        if (existingInTx) {
+          return;
         }
 
         const lockedOrder = await tx.paymentOrder.findUnique({
@@ -2129,6 +2035,8 @@ export class PaymentLifecycleService extends BaseService {
           currency ?? lockedOrder.currency
         ).toUpperCase();
 
+        // Recorded with FAILED status so won out-of-order disputes preserve
+        // gateway idempotency without subtracting from net revenue reports.
         const chargebackTx = await this.transactionsService.record(
           {
             userId: lockedOrder.userId ?? undefined,
@@ -2137,7 +2045,7 @@ export class PaymentLifecycleService extends BaseService {
             gatewayEventId:
               gatewayEventId ?? gatewayOrderId ?? lockedOrder.gatewayOrderId,
             type: TransactionType.CHARGEBACK,
-            status: TransactionStatus.COMPLETED,
+            status: TransactionStatus.FAILED,
             environment,
             channel: TransactionChannel.WEB,
             productId: lockedOrder.planId,
@@ -2318,9 +2226,7 @@ export class PaymentLifecycleService extends BaseService {
 
     try {
       await runInTransactionWithPostCommit(this.prisma, async (tx) => {
-        if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "PaymentOrder" WHERE id = ${orderId} FOR UPDATE`;
-        }
+        await lockPaymentOrderForUpdate(tx, orderId);
 
         const lockedOrder = await tx.paymentOrder.findUnique({
           where: { id: orderId },
@@ -2525,9 +2431,7 @@ export class PaymentLifecycleService extends BaseService {
     let heldUserId: string | null = null;
 
     await runInTransactionWithPostCommit(this.prisma, async (tx) => {
-      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "PaymentOrder" WHERE id = ${existing.paymentOrderId} FOR UPDATE`;
-      }
+      await lockPaymentOrderForUpdate(tx, existing.paymentOrderId);
 
       const freshDispute = await tx.paymentDispute.findUnique({
         where: { id: existing.id },
@@ -2563,118 +2467,26 @@ export class PaymentLifecycleService extends BaseService {
         escalatingFromInquiry &&
         freshDispute.disputeType === DisputeType.INQUIRY
       ) {
-        const environment = this.isProduction
-          ? TransactionEnvironment.PRODUCTION
-          : TransactionEnvironment.SANDBOX;
-        const chargebackTx = await this.transactionsService.record(
-          {
-            userId: order.userId ?? undefined,
-            gateway,
-            gatewayTransactionId: gatewayDisputeId,
-            gatewayEventId: gatewayEventId ?? order.gatewayOrderId,
-            type: TransactionType.CHARGEBACK,
-            status: TransactionStatus.COMPLETED,
-            environment,
-            channel: TransactionChannel.WEB,
-            productId: order.planId,
-            creditsGranted: 0,
-            amount: internalAmountToMajorDecimal(
-              freshDispute.amount,
-              freshDispute.currency,
-            ),
-            currency: freshDispute.currency,
-            countryCode: order.countryCode,
-            occurredAt: occurredAt.toISOString(),
-            rawPayload,
-          },
+        const clawback = await this.executeChargebackClawbackAndHoldTx({
           tx,
-        );
-
-        const alreadyRevoked =
-          order.refunds.reduce((sum, r) => sum + r.creditsRevoked, 0) +
-          order.disputes
-            .filter(
-              (d) => d.id !== freshDispute.id && d.status !== DisputeStatus.WON,
-            )
-            .reduce((sum, d) => sum + d.creditsRevoked, 0);
-        const remainingRevocable = Math.max(
-          0,
-          order.plan.creditsGranted - alreadyRevoked,
-        );
-        const proportionalCredits =
-          order.amount > 0
-            ? Math.floor(
-                order.plan.creditsGranted *
-                  (freshDispute.amount / order.amount),
-              )
-            : order.plan.creditsGranted;
-        const creditsRequested = Math.min(
-          remainingRevocable,
-          Math.max(0, proportionalCredits),
-        );
-
-        let revokedAmount = 0;
-        let voidedLikeIds: string[] = [];
-        let voidedMatchIds: string[] = [];
-        let voidedLikeSnapshots: VoidedLikeSnapshot[] = [];
-        let accountHeld = false;
-
-        const activeUser =
-          order.user && !order.user.deletedAt ? order.user : null;
-        if (activeUser && creditsRequested > 0) {
-          const revokeResult =
-            await this.creditsService.revokeCreditsForPaymentEvent(
-              {
-                userId: activeUser.id,
-                maxAmount: creditsRequested,
-                source: CreditSource.CHARGEBACK,
-                referenceId: chargebackTx.id,
-                purchaseTransactionId: order.transactionId ?? undefined,
-              },
-              tx,
-            );
-          revokedAmount = revokeResult.revokedAmount;
-
-          const candidates =
-            revokeResult.candidateVoidLikes &&
-            revokeResult.candidateVoidLikes.length > 0
-              ? revokeResult.candidateVoidLikes
-              : revokeResult.candidateVoidLikeIds.map((likeId) => ({
-                  likeId,
-                  amount: LikesConfig.CREDITS_PER_LIKE,
-                }));
-
-          if (candidates.length > 0) {
-            const voided = await this.voidLikesAndMatchesForDispute(
-              tx,
-              activeUser.id,
-              candidates,
-              revokeResult.shortfall,
-              occurredAt,
-            );
-            voidedLikeIds = voided.voidedLikeIds;
-            voidedMatchIds = voided.voidedMatchIds;
-            voidedLikeSnapshots = voided.snapshots;
-          }
-        }
-
-        if (activeUser && activeUser.status !== UserStatus.BANNED) {
-          const holdOutcome = await this.applyDisputeAccountHoldTx(
-            tx,
-            activeUser,
-            gatewayDisputeId,
-            occurredAt,
-          );
-          accountHeld = holdOutcome.accountHeld;
-          shouldRevokeAuthCache = holdOutcome.shouldRevokeAuthCache;
-          heldUserId = holdOutcome.heldUserId;
-        }
+          order,
+          disputedAmount: freshDispute.amount,
+          normalizedCurrency: freshDispute.currency,
+          gateway,
+          gatewayDisputeId,
+          gatewayEventId: gatewayEventId ?? order.gatewayOrderId,
+          occurredAt,
+          rawPayload,
+          excludeDisputeId: freshDispute.id,
+        });
+        shouldRevokeAuthCache = clawback.shouldRevokeAuthCache;
+        heldUserId = clawback.heldUserId;
 
         await tx.paymentDispute.update({
           where: { id: freshDispute.id },
           data: {
             disputeType: DisputeType.CHARGEBACK,
-            chargebackTransactionId: chargebackTx.id,
+            chargebackTransactionId: clawback.chargebackTx.id,
             ...(gatewayStatus
               ? { gatewayStatus: gatewayStatus.slice(0, 64) }
               : {}),
@@ -2682,16 +2494,16 @@ export class PaymentLifecycleService extends BaseService {
               ? { paymentMethod: paymentMethod.slice(0, 32) }
               : {}),
             ...(respondBy ? { respondBy } : {}),
-            creditsRequested,
-            creditsRevoked: revokedAmount,
-            likesVoidedCount: voidedLikeIds.length,
-            voidedLikeIds,
-            voidedMatchIds,
+            creditsRequested: clawback.creditsRequested,
+            creditsRevoked: clawback.revokedAmount,
+            likesVoidedCount: clawback.voidedLikeIds.length,
+            voidedLikeIds: clawback.voidedLikeIds,
+            voidedMatchIds: clawback.voidedMatchIds,
             voidedLikeSnapshots:
-              voidedLikeSnapshots.length > 0
-                ? (voidedLikeSnapshots as unknown as Prisma.InputJsonValue)
+              clawback.voidedLikeSnapshots.length > 0
+                ? (clawback.voidedLikeSnapshots as unknown as Prisma.InputJsonValue)
                 : Prisma.DbNull,
-            accountHeld,
+            accountHeld: clawback.accountHeld,
           },
         });
 
@@ -2714,7 +2526,7 @@ export class PaymentLifecycleService extends BaseService {
           actorId: actorId ?? null,
           previousStatus: order.status,
           newStatus: PaymentOrderStatus.DISPUTED,
-          transactionId: chargebackTx.id,
+          transactionId: clawback.chargebackTx.id,
           disputeId: freshDispute.id,
           gatewayEventId: gatewayEventId ?? gatewayDisputeId,
           amount: freshDispute.amount,
@@ -2722,8 +2534,20 @@ export class PaymentLifecycleService extends BaseService {
           metadata: {
             escalatedFromInquiry: true,
             gatewayStatus: gatewayStatus ?? null,
-            creditsRequested,
+            creditsRequested: clawback.creditsRequested,
           },
+        });
+
+        await this.recordChargebackClawbackEventsTx({
+          tx,
+          paymentOrderId: order.id,
+          disputeId: freshDispute.id,
+          chargebackTransactionId: clawback.chargebackTx.id,
+          gatewayDisputeId,
+          actorType,
+          actorId: actorId ?? null,
+          occurredAt,
+          clawback,
         });
 
         enqueuePostCommit(tx, () =>
@@ -2736,11 +2560,11 @@ export class PaymentLifecycleService extends BaseService {
             disputeId: freshDispute.id,
             disputedAmount: freshDispute.amount,
             currency: freshDispute.currency,
-            revokedAmount,
-            voidedLikeIds,
-            voidedMatchIds,
-            voidedLikeSnapshots,
-            accountHeld,
+            revokedAmount: clawback.revokedAmount,
+            voidedLikeIds: clawback.voidedLikeIds,
+            voidedMatchIds: clawback.voidedMatchIds,
+            voidedLikeSnapshots: clawback.voidedLikeSnapshots,
+            accountHeld: clawback.accountHeld,
             disputeType: DisputeType.CHARGEBACK,
             respondBy: respondBy ?? freshDispute.respondBy ?? null,
           }),
@@ -2818,9 +2642,7 @@ export class PaymentLifecycleService extends BaseService {
     }
 
     await runInTransactionWithPostCommit(this.prisma, async (tx) => {
-      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "PaymentOrder" WHERE id = ${existing.paymentOrderId} FOR UPDATE`;
-      }
+      await lockPaymentOrderForUpdate(tx, existing.paymentOrderId);
 
       const freshDispute = await tx.paymentDispute.findUnique({
         where: { id: existing.id },
@@ -2890,7 +2712,7 @@ export class PaymentLifecycleService extends BaseService {
   }
 
   /**
-   * Allows an authorized administrator to manually resolve an `OPEN` dispute
+   * Allows an authorized administrator to manually resolve an `OPEN` formal dispute
    * (`WON` or `LOST`) with full `PaymentOrderEvent` and audit attribution.
    */
   async resolveDisputeByAdmin(params: {
@@ -2900,19 +2722,29 @@ export class PaymentLifecycleService extends BaseService {
     gatewayNote?: string;
     restoreAccountHold?: boolean;
     adminActorId: string;
-  }): Promise<{ disputeId: string; status: DisputeStatus }> {
+  }): Promise<{
+    disputeId: string;
+    status: typeof DisputeStatus.WON | typeof DisputeStatus.LOST;
+  }> {
     const dispute = await this.prisma.paymentDispute.findUnique({
       where: { id: params.disputeId },
       select: {
         id: true,
         gateway: true,
         gatewayDisputeId: true,
+        disputeType: true,
         status: true,
       },
     });
 
     if (!dispute) {
       throw new PaymentDisputeNotFoundException(params.disputeId);
+    }
+
+    if (dispute.disputeType === DisputeType.INQUIRY) {
+      throw new BadRequestException(
+        'Pre-dispute inquiries cannot be resolved as WON or LOST',
+      );
     }
 
     if (dispute.status !== DisputeStatus.OPEN) {
@@ -2949,7 +2781,9 @@ export class PaymentLifecycleService extends BaseService {
 
   /**
    * Lifts a dispute-induced `SUSPENDED` hold cleanly with a mandatory reason
-   * and writes an immutable `ADMIN_HOLD_LIFTED` timeline entry.
+   * and writes an immutable `ADMIN_HOLD_LIFTED` timeline entry. Only clears
+   * suspensions caused by a payment dispute hold so unrelated moderation
+   * suspensions are never accidentally bypassed.
    */
   async liftDisputeHoldByAdmin(params: {
     disputeId: string;
@@ -2974,11 +2808,9 @@ export class PaymentLifecycleService extends BaseService {
     const now = DateUtil.now();
 
     await runInTransactionWithPostCommit(this.prisma, async (tx) => {
-      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "PaymentOrder" WHERE id = ${dispute.paymentOrderId} FOR UPDATE`;
-      }
+      await lockPaymentOrderForUpdate(tx, dispute.paymentOrderId);
 
-      if (dispute.userId) {
+      if (dispute.userId && dispute.accountHeld) {
         const user = await tx.user.findUnique({
           where: { id: dispute.userId },
           select: {
@@ -2989,7 +2821,12 @@ export class PaymentLifecycleService extends BaseService {
           },
         });
 
-        if (user && !user.deletedAt && user.status === UserStatus.SUSPENDED) {
+        if (
+          user &&
+          !user.deletedAt &&
+          user.status === UserStatus.SUSPENDED &&
+          Boolean(user.statusReason?.startsWith(DISPUTE_HOLD_REASON_PREFIX))
+        ) {
           await tx.user.update({
             where: { id: user.id },
             data: {
@@ -3034,5 +2871,272 @@ export class PaymentLifecycleService extends BaseService {
     });
 
     return { disputeId: dispute.id, accountRestored };
+  }
+
+  /**
+   * Shared transactional clawback + account-hold worker invoked when a formal
+   * dispute opens directly or when an `INQUIRY` escalates to a `CHARGEBACK`.
+   */
+  private async executeChargebackClawbackAndHoldTx(params: {
+    tx: Prisma.TransactionClient;
+    order: {
+      id: string;
+      userId: string | null;
+      planId: string;
+      amount: number;
+      countryCode: string;
+      gatewayOrderId: string;
+      transactionId: string | null;
+      plan: { id: string; creditsGranted: number };
+      refunds: Array<{ id: string; creditsRevoked: number }>;
+      disputes: Array<{
+        id: string;
+        status: DisputeStatus;
+        creditsRevoked: number;
+      }>;
+      user: {
+        id: string;
+        status: UserStatus;
+        suspendedUntil: Date | null;
+        statusReason: string | null;
+        deletedAt: Date | null;
+      } | null;
+    };
+    disputedAmount: number;
+    normalizedCurrency: string;
+    gateway: PaymentGateway;
+    gatewayDisputeId: string;
+    gatewayEventId: string;
+    occurredAt: Date;
+    rawPayload?: Record<string, unknown>;
+    excludeDisputeId?: string;
+  }): Promise<{
+    chargebackTx: { id: string };
+    creditsRequested: number;
+    revokedAmount: number;
+    voidedLikeIds: string[];
+    voidedMatchIds: string[];
+    voidedLikeSnapshots: VoidedLikeSnapshot[];
+    accountHeld: boolean;
+    shouldRevokeAuthCache: boolean;
+    heldUserId: string | null;
+  }> {
+    const {
+      tx,
+      order,
+      disputedAmount,
+      normalizedCurrency,
+      gateway,
+      gatewayDisputeId,
+      gatewayEventId,
+      occurredAt,
+      rawPayload,
+      excludeDisputeId,
+    } = params;
+
+    const environment = this.isProduction
+      ? TransactionEnvironment.PRODUCTION
+      : TransactionEnvironment.SANDBOX;
+
+    const chargebackTx = await this.transactionsService.record(
+      {
+        userId: order.userId ?? undefined,
+        gateway,
+        gatewayTransactionId: gatewayDisputeId,
+        gatewayEventId,
+        type: TransactionType.CHARGEBACK,
+        status: TransactionStatus.COMPLETED,
+        environment,
+        channel: TransactionChannel.WEB,
+        productId: order.planId,
+        creditsGranted: 0,
+        amount: internalAmountToMajorDecimal(
+          disputedAmount,
+          normalizedCurrency,
+        ),
+        currency: normalizedCurrency,
+        countryCode: order.countryCode,
+        occurredAt: occurredAt.toISOString(),
+        rawPayload,
+      },
+      tx,
+    );
+
+    const alreadyRevoked =
+      order.refunds.reduce((sum, r) => sum + r.creditsRevoked, 0) +
+      order.disputes
+        .filter(
+          (d) => d.id !== excludeDisputeId && d.status !== DisputeStatus.WON,
+        )
+        .reduce((sum, d) => sum + d.creditsRevoked, 0);
+    const remainingRevocable = Math.max(
+      0,
+      order.plan.creditsGranted - alreadyRevoked,
+    );
+    const proportionalCredits =
+      order.amount > 0
+        ? Math.floor(
+            order.plan.creditsGranted * (disputedAmount / order.amount),
+          )
+        : order.plan.creditsGranted;
+    const creditsRequested = Math.min(
+      remainingRevocable,
+      Math.max(0, proportionalCredits),
+    );
+
+    let revokedAmount = 0;
+    let voidedLikeIds: string[] = [];
+    let voidedMatchIds: string[] = [];
+    let voidedLikeSnapshots: VoidedLikeSnapshot[] = [];
+    let accountHeld = false;
+    let shouldRevokeAuthCache = false;
+    let heldUserId: string | null = null;
+
+    const activeUser = order.user && !order.user.deletedAt ? order.user : null;
+
+    if (activeUser && creditsRequested > 0) {
+      const revokeResult =
+        await this.creditsService.revokeCreditsForPaymentEvent(
+          {
+            userId: activeUser.id,
+            maxAmount: creditsRequested,
+            source: CreditSource.CHARGEBACK,
+            referenceId: chargebackTx.id,
+            ...(order.transactionId
+              ? { purchaseTransactionId: order.transactionId }
+              : {}),
+          },
+          tx,
+        );
+      revokedAmount = revokeResult.revokedAmount;
+
+      const candidates =
+        revokeResult.candidateVoidLikes &&
+        revokeResult.candidateVoidLikes.length > 0
+          ? revokeResult.candidateVoidLikes
+          : revokeResult.candidateVoidLikeIds.map((likeId) => ({
+              likeId,
+              amount: LikesConfig.CREDITS_PER_LIKE,
+            }));
+
+      if (candidates.length > 0) {
+        const voided = await this.voidLikesAndMatchesForDispute(
+          tx,
+          activeUser.id,
+          candidates,
+          revokeResult.shortfall,
+          occurredAt,
+        );
+        voidedLikeIds = voided.voidedLikeIds;
+        voidedMatchIds = voided.voidedMatchIds;
+        voidedLikeSnapshots = voided.snapshots;
+      }
+    }
+
+    if (activeUser && activeUser.status !== UserStatus.BANNED) {
+      const holdOutcome = await this.applyDisputeAccountHoldTx(
+        tx,
+        activeUser,
+        gatewayDisputeId,
+        occurredAt,
+      );
+      accountHeld = holdOutcome.accountHeld;
+      shouldRevokeAuthCache = holdOutcome.shouldRevokeAuthCache;
+      heldUserId = holdOutcome.heldUserId;
+    }
+
+    return {
+      chargebackTx,
+      creditsRequested,
+      revokedAmount,
+      voidedLikeIds,
+      voidedMatchIds,
+      voidedLikeSnapshots,
+      accountHeld,
+      shouldRevokeAuthCache,
+      heldUserId,
+    };
+  }
+
+  /**
+   * Emits the secondary `PaymentOrderEvent` rows (`CREDITS_REVOKED`,
+   * `LIKES_VOIDED`, `ACCOUNT_SUSPENDED`) for a chargeback clawback.
+   */
+  private async recordChargebackClawbackEventsTx(params: {
+    tx: Prisma.TransactionClient;
+    paymentOrderId: string;
+    disputeId: string;
+    chargebackTransactionId: string;
+    gatewayDisputeId: string;
+    actorType: PaymentEventActorType;
+    actorId: string | null;
+    occurredAt: Date;
+    clawback: {
+      creditsRequested: number;
+      revokedAmount: number;
+      voidedLikeIds: string[];
+      voidedMatchIds: string[];
+      accountHeld: boolean;
+      heldUserId: string | null;
+    };
+  }): Promise<void> {
+    const {
+      tx,
+      paymentOrderId,
+      disputeId,
+      chargebackTransactionId,
+      gatewayDisputeId,
+      actorType,
+      actorId,
+      occurredAt,
+      clawback,
+    } = params;
+
+    if (clawback.revokedAmount > 0) {
+      await this.recordOrderEvent(tx, {
+        paymentOrderId,
+        eventType: PaymentOrderEventType.CREDITS_REVOKED,
+        actorType,
+        actorId,
+        transactionId: chargebackTransactionId,
+        disputeId,
+        creditsDelta: -clawback.revokedAmount,
+        occurredAt,
+        metadata: {
+          source: CreditSource.CHARGEBACK,
+          creditsRequested: clawback.creditsRequested,
+        },
+      });
+    }
+
+    if (clawback.voidedLikeIds.length > 0) {
+      await this.recordOrderEvent(tx, {
+        paymentOrderId,
+        eventType: PaymentOrderEventType.LIKES_VOIDED,
+        actorType,
+        actorId,
+        disputeId,
+        occurredAt,
+        metadata: {
+          voidedLikeIds: clawback.voidedLikeIds,
+          voidedMatchIds: clawback.voidedMatchIds,
+        },
+      });
+    }
+
+    if (clawback.accountHeld && clawback.heldUserId) {
+      await this.recordOrderEvent(tx, {
+        paymentOrderId,
+        eventType: PaymentOrderEventType.ACCOUNT_SUSPENDED,
+        actorType,
+        actorId,
+        disputeId,
+        occurredAt,
+        metadata: {
+          userId: clawback.heldUserId,
+          reason: `${DISPUTE_HOLD_REASON_PREFIX} (${gatewayDisputeId})`,
+        },
+      });
+    }
   }
 }

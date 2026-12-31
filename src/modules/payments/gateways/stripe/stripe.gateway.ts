@@ -308,7 +308,7 @@ export class StripeGateway implements PaymentGatewayAdapter {
         err: serializeError(error),
         ...this.extractStripeErrorMeta(error),
       });
-      return null;
+      throw error;
     }
   }
 

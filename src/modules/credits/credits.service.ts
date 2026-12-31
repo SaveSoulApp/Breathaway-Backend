@@ -247,7 +247,18 @@ export class CreditsService extends BaseService {
       }
 
       let remainingToDrain = ev.amount;
-      for (const bucket of activeBuckets) {
+      // Refund debits reverse permanent purchase grants; drain non-expiring
+      // buckets first so an expiring BONUS bundle cannot shield or absorb a
+      // refund of a permanent purchase.
+      const drainOrder =
+        ev.source === CreditSource.REFUND
+          ? [
+              ...activeBuckets.filter((b) => b.expiresAt === null),
+              ...activeBuckets.filter((b) => b.expiresAt !== null),
+            ]
+          : activeBuckets;
+
+      for (const bucket of drainOrder) {
         if (remainingToDrain <= 0) break;
         if (bucket.remaining <= 0) continue;
         const consumed = Math.min(bucket.remaining, remainingToDrain);

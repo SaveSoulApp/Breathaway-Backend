@@ -28,10 +28,12 @@ import { AdminOidcAuthGuard } from '@modules/admin/guards/admin-oidc-auth.guard'
 
 import {
   LiftDisputeHoldRequestDto,
+  LiftDisputeHoldResponseDto,
   ListPaymentDisputesQueryDto,
   PaginatedPaymentDisputesResponseDto,
   PaymentOrderTimelineResponseDto,
   ResolvePaymentDisputeRequestDto,
+  ResolvePaymentDisputeResponseDto,
 } from './dto';
 import { PaymentsService } from './payments.service';
 
@@ -131,6 +133,11 @@ export class PaymentsAdminController extends BaseController {
   @ApiResponse({
     status: HttpStatus.OK,
     description: 'Dispute resolved successfully.',
+    type: ResolvePaymentDisputeResponseDto,
+  })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: 'Pre-dispute inquiries cannot be resolved as WON or LOST.',
   })
   @ApiResponse({
     status: HttpStatus.NOT_FOUND,
@@ -140,10 +147,11 @@ export class PaymentsAdminController extends BaseController {
     status: HttpStatus.CONFLICT,
     description: 'Payment dispute is already in a terminal status.',
   })
+  @SerializeExpose(ResolvePaymentDisputeResponseDto)
   async resolveDispute(
     @Param('disputeId', ParseUlidPipe) disputeId: string,
     @Body() dto: ResolvePaymentDisputeRequestDto,
-  ) {
+  ): Promise<ResolvePaymentDisputeResponseDto> {
     const adminActorId =
       this.cls.get<string | undefined>('adminEmailHash') ??
       this.cls.get<string | undefined>('adminSub') ??
@@ -177,15 +185,17 @@ export class PaymentsAdminController extends BaseController {
   @ApiResponse({
     status: HttpStatus.OK,
     description: 'Dispute hold processed.',
+    type: LiftDisputeHoldResponseDto,
   })
   @ApiResponse({
     status: HttpStatus.NOT_FOUND,
     description: 'Payment dispute not found.',
   })
+  @SerializeExpose(LiftDisputeHoldResponseDto)
   async liftDisputeHold(
     @Param('disputeId', ParseUlidPipe) disputeId: string,
     @Body() dto: LiftDisputeHoldRequestDto,
-  ) {
+  ): Promise<LiftDisputeHoldResponseDto> {
     const adminActorId =
       this.cls.get<string | undefined>('adminEmailHash') ??
       this.cls.get<string | undefined>('adminSub') ??

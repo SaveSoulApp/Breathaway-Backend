@@ -42,6 +42,18 @@ import {
 } from './dto';
 
 /**
+ * Purchase transaction statuses included in gross revenue so refund/dispute
+ * deductions in `getFinancialReport` never double-subtract refunded or disputed orders,
+ * and summary/total/timeframe reports remain consistent with `getFinancialReport`.
+ */
+const GROSS_PURCHASE_STATUSES: TransactionStatus[] = [
+  TransactionStatus.COMPLETED,
+  TransactionStatus.REFUNDED,
+  TransactionStatus.DISPUTED,
+  TransactionStatus.CHARGED_BACK,
+];
+
+/**
  * Aggregates administrative KPIs, demographic breakdowns, social funnel conversion,
  * financial revenue/subscription metrics, and SQL time-series trends from PostgreSQL.
  */
@@ -128,14 +140,14 @@ export class ReportsService extends BaseService {
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: { in: GROSS_PURCHASE_STATUSES },
         },
         _sum: { amount: true },
       }),
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: { in: GROSS_PURCHASE_STATUSES },
           occurredAt: timeframeFilter,
         },
         _sum: { amount: true },
@@ -1438,7 +1450,7 @@ export class ReportsService extends BaseService {
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: { in: GROSS_PURCHASE_STATUSES },
         },
         _sum: { amount: true },
       }),
@@ -1927,7 +1939,7 @@ export class ReportsService extends BaseService {
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: { in: GROSS_PURCHASE_STATUSES },
           occurredAt: timeframeFilter,
         },
         _sum: { amount: true },

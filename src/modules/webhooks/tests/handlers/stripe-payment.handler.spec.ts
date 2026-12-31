@@ -700,5 +700,64 @@ describe('StripePaymentHandler', () => {
         }),
       ).rejects.toThrow('Stripe API 429');
     });
+
+    it('should list refunds via StripeGateway when charge.refunded omits refunds.data so refund ID is not keyed by charge.id', async () => {
+      stripeGateway.listSucceededRefundsForCharge.mockResolvedValueOnce([
+        {
+          id: 're_fetched_1',
+          amount: 39900,
+          currency: 'usd',
+          status: 'succeeded',
+          created: 1700000100,
+        },
+      ]);
+
+      await handler.handle({
+        id: 'evt_ref_empty_data',
+        type: 'charge.refunded',
+        data: {
+          object: {
+            id: 'ch_empty',
+            payment_intent: 'pi_empty',
+            amount: 39900,
+            amount_refunded: 39900,
+            currency: 'usd',
+            refunds: { data: [] },
+          },
+        },
+      });
+
+      expect(stripeGateway.listSucceededRefundsForCharge).toHaveBeenCalledWith(
+        'ch_empty',
+      );
+      expect(paymentsService.processRefund).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gatewayRefundId: 're_fetched_1',
+          amount: 39900,
+        }),
+      );
+    });
+
+    it('should propagate Stripe charge lookup failures on charge.dispute.created so Stripe retries', async () => {
+      stripeGateway.resolvePaymentIntentFromCharge.mockRejectedValueOnce(
+        new Error('Stripe API timeout'),
+      );
+
+      await expect(
+        handler.handle({
+          id: 'evt_disp_err',
+          type: 'charge.dispute.created',
+          data: {
+            object: {
+              id: 'dp_err',
+              charge: 'ch_err',
+              amount: 39900,
+              currency: 'usd',
+              status: 'needs_response',
+            },
+          },
+        }),
+      ).rejects.toThrow('Stripe API timeout');
+    });
   });
 });

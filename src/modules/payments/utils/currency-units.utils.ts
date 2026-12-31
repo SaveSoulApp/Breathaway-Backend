@@ -1,6 +1,30 @@
 import { PaymentGateway } from '@prisma/client';
 
 /**
+ * Branded numeric type representing BreathAway's internal `price * 100`
+ * smallest-unit integer amount, preventing accidental mixing with major-unit
+ * decimal amounts.
+ */
+export type SmallestUnitAmount = number & {
+  readonly __brand: 'SmallestUnitAmount';
+};
+
+/**
+ * Branded numeric type representing a major-unit currency decimal amount
+ * (e.g., `49.99` USD or `500` JPY).
+ */
+export type MajorUnitAmount = number & {
+  readonly __brand: 'MajorUnitAmount';
+};
+
+/**
+ * Tags a validated internal integer amount as `SmallestUnitAmount`.
+ */
+export function asSmallestUnitAmount(amount: number): SmallestUnitAmount {
+  return Math.round(amount) as SmallestUnitAmount;
+}
+
+/**
  * ISO-4217 currencies treated as zero-decimal by payment gateways
  * (e.g., ¥500 is transmitted as `500`, not `50000`).
  *
@@ -75,18 +99,18 @@ export function fromGatewayUnitAmount(
   gatewayAmount: number,
   currency: string | undefined,
   mode: 'smallest' | 'decimal',
-): number {
+): SmallestUnitAmount {
   if (mode === 'decimal') {
-    return Math.round(gatewayAmount * 100);
+    return Math.round(gatewayAmount * 100) as SmallestUnitAmount;
   }
   const code = (currency ?? '').toUpperCase();
   if (ZERO_DECIMAL_CURRENCIES.has(code)) {
-    return Math.round(gatewayAmount * 100);
+    return Math.round(gatewayAmount * 100) as SmallestUnitAmount;
   }
   if (THREE_DECIMAL_CURRENCIES.has(code)) {
-    return Math.round(gatewayAmount / 10);
+    return Math.round(gatewayAmount / 10) as SmallestUnitAmount;
   }
-  return Math.round(gatewayAmount);
+  return Math.round(gatewayAmount) as SmallestUnitAmount;
 }
 
 /**
@@ -94,18 +118,18 @@ export function fromGatewayUnitAmount(
  * decimal preserving full precision for zero-, two-, and three-decimal currencies.
  */
 export function internalAmountToMajorDecimal(
-  internalAmount: number,
+  internalAmount: SmallestUnitAmount | number,
   currency?: string,
-): number {
+): MajorUnitAmount {
   const code = (currency ?? '').toUpperCase();
   const major = internalAmount / 100;
   if (ZERO_DECIMAL_CURRENCIES.has(code)) {
-    return Math.round(major);
+    return Math.round(major) as MajorUnitAmount;
   }
   if (THREE_DECIMAL_CURRENCIES.has(code)) {
-    return Number(major.toFixed(3));
+    return Number(major.toFixed(3)) as MajorUnitAmount;
   }
-  return Number(major.toFixed(2));
+  return Number(major.toFixed(2)) as MajorUnitAmount;
 }
 
 /**

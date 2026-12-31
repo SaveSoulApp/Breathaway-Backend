@@ -433,5 +433,46 @@ describe('PaymentsReconciliationService', () => {
       expect(prisma.paymentOrder.update).not.toHaveBeenCalled();
       expect(result).toEqual({ total: 1, settled: 0, failed: 0, expired: 0 });
     });
+
+    it('should preserve 3-decimal currency precision via internalAmountToMajorDecimal when reconciling captured orders', async () => {
+      const staleCreatedAt = DateUtil.dayjs(DateUtil.now())
+        .subtract(20, 'minute')
+        .toDate();
+
+      (prisma.paymentOrder.findMany as jest.Mock).mockResolvedValue([
+        {
+          id: 'order_kwd_1',
+          userId: 'user_1',
+          planId: 'plan_1',
+          amount: 1500,
+          currency: 'KWD',
+          countryCode: 'KW',
+          gateway: PaymentGateway.STRIPE,
+          gatewayOrderId: 'cs_kwd_1',
+          status: PaymentOrderStatus.PENDING,
+          createdAt: staleCreatedAt,
+          plan: { id: 'plan_1', creditsGranted: 10 },
+        },
+      ]);
+      stripeGatewayMock.fetchOrderSummary.mockResolvedValue({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_kwd_1',
+      });
+      (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
+      transactionsServiceMock.record.mockResolvedValue({
+        id: 'tx_kwd_1',
+      } as never);
+
+      const result = await service.reconcileStaleOrders();
+
+      expect(result).toEqual({ total: 1, settled: 1, failed: 0, expired: 0 });
+      expect(transactionsServiceMock.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount: 15,
+          currency: 'KWD',
+        }),
+        prisma,
+      );
+    });
   });
 });

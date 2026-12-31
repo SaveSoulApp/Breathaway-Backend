@@ -33,6 +33,7 @@ import { CashfreeGateway } from './gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
 import { StripeGateway } from './gateways/stripe/stripe.gateway';
 import { PaymentLifecycleService } from './payment-lifecycle.service';
+import { internalAmountToMajorDecimal } from './utils/currency-units.utils';
 
 /** PENDING orders older than this are eligible for reconciliation. */
 const STALE_AFTER_MINUTES = 15;
@@ -350,7 +351,7 @@ export class PaymentsReconciliationService extends BaseService {
             channel: TransactionChannel.WEB,
             productId: order.planId,
             creditsGranted: order.plan.creditsGranted,
-            amount: order.amount / 100,
+            amount: internalAmountToMajorDecimal(order.amount, order.currency),
             currency: order.currency,
             countryCode: order.countryCode,
             occurredAt: DateUtil.now().toISOString(),

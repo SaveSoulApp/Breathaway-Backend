@@ -90,7 +90,9 @@ Step 3: Replay each event at timestamp t:
         - First prune/expire any active bucket whose expiresAt <= t (so a debit occurring
           AFTER a bundle expired can never be absorbed by that already-lapsed bundle).
         - If CREDIT: push into activeBuckets and sort by earliest expiresAt first (null last).
-        - If DEBIT: drain amount across activeBuckets in earliest-expiry-first order.
+        - If DEBIT: drain amount across activeBuckets in earliest-expiry-first order
+          (for CreditSource.REFUND debits, drain non-expiring buckets first so an
+          expiring BONUS bundle cannot absorb a refund of a permanent purchase).
 
 Step 4: Flush buckets expired at asOf.
         - getBalance() returns sum(activeBuckets.remaining).

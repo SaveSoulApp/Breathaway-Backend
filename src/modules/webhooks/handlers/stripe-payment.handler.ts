@@ -310,7 +310,7 @@ export class StripePaymentHandler extends BaseHandler {
       created?: number;
     }> = charge.refunds?.data ?? [];
 
-    if (charge.refunds?.has_more) {
+    if (charge.refunds?.has_more || refundItems.length === 0) {
       const fullList = await this.stripeGateway.listSucceededRefundsForCharge(
         charge.id,
       );

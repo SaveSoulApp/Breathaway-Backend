@@ -1683,5 +1683,86 @@ describe('CreditsService', () => {
       expect(result.shortfall).toBe(4);
       expect(result.balanceAfter).toBe(5);
     });
+
+    it('drains permanent PURCHASE buckets before expiring BONUS buckets on REFUND debits', async () => {
+      prisma.creditLedger.findMany.mockResolvedValueOnce([
+        {
+          id: 'bonus_expiring',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.BONUS,
+          referenceId: null,
+          expiresAt: new Date('2026-08-20T00:00:00Z'),
+          createdAt: new Date('2026-08-01T00:00:00Z'),
+        },
+        {
+          id: 'purchase_perm',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.PURCHASE,
+          referenceId: 'tx_purchase_perm',
+          expiresAt: null,
+          createdAt: new Date('2026-08-02T00:00:00Z'),
+        },
+        {
+          id: 'refund_perm',
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 5,
+          source: CreditSource.REFUND,
+          referenceId: 'tx_refund_perm',
+          expiresAt: null,
+          createdAt: new Date('2026-08-03T00:00:00Z'),
+        },
+      ] as never);
+
+      const expiring = await service.getExpiringCredits(
+        userId,
+        undefined,
+        new Date('2026-08-10T00:00:00Z'),
+      );
+      expect(expiring).toEqual([
+        {
+          creditId: 'bonus_expiring',
+          remainingBalance: 5,
+          expiresAt: new Date('2026-08-20T00:00:00Z'),
+        },
+      ]);
+
+      prisma.creditLedger.findMany.mockResolvedValueOnce([
+        {
+          id: 'bonus_expiring',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.BONUS,
+          referenceId: null,
+          expiresAt: new Date('2026-08-20T00:00:00Z'),
+          createdAt: new Date('2026-08-01T00:00:00Z'),
+        },
+        {
+          id: 'purchase_perm',
+          transactionType: CreditTransactionType.CREDIT,
+          amount: 5,
+          source: CreditSource.PURCHASE,
+          referenceId: 'tx_purchase_perm',
+          expiresAt: null,
+          createdAt: new Date('2026-08-02T00:00:00Z'),
+        },
+        {
+          id: 'refund_perm',
+          transactionType: CreditTransactionType.DEBIT,
+          amount: 5,
+          source: CreditSource.REFUND,
+          referenceId: 'tx_refund_perm',
+          expiresAt: null,
+          createdAt: new Date('2026-08-03T00:00:00Z'),
+        },
+      ] as never);
+      const afterBonusExpiry = await service.getExpiringCredits(
+        userId,
+        undefined,
+        new Date('2026-08-21T00:00:00Z'),
+      );
+      expect(afterBonusExpiry).toEqual([]);
+    });
   });
 });

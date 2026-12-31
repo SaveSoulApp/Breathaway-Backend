@@ -1,15 +1,18 @@
+import { BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   CreditSource,
   DisputeStatus,
+  DisputeType,
   LikeStatus,
   MatchStatus,
   PaymentGateway,
   PaymentOrderEventType,
   PaymentOrderStatus,
   Prisma,
+  TransactionStatus,
   TransactionType,
   UserStatus,
 } from '@prisma/client';
@@ -1180,6 +1183,261 @@ describe('PaymentLifecycleService', () => {
           }),
         }),
       );
+    });
+
+    it('WON: marks provisional CHARGEBACK transaction FAILED so financial reports exclude won disputes', async () => {
+      (prisma.paymentDispute.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 'disp_won_tx',
+          status: DisputeStatus.OPEN,
+          paymentOrderId: orderId,
+        })
+        .mockResolvedValueOnce({
+          id: 'disp_won_tx',
+          gatewayDisputeId: 'dp_won_tx',
+          chargebackTransactionId: 'tx_cb_won',
+          status: DisputeStatus.OPEN,
+          amount: 5000,
+          creditsRevoked: 0,
+          accountHeld: false,
+          voidedLikeSnapshots: null,
+          paymentOrder: {
+            id: orderId,
+            userId,
+            amount: 5000,
+            transactionId: 'tx_purchase_won',
+            status: PaymentOrderStatus.DISPUTED,
+            refunds: [],
+            disputes: [{ id: 'disp_won_tx', status: DisputeStatus.OPEN }],
+            user: {
+              id: userId,
+              status: UserStatus.ACTIVE,
+              statusReason: null,
+              deletedAt: null,
+            },
+          },
+        });
+
+      await service.processDispute({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_won_tx',
+        action: 'WON',
+      });
+
+      expect(prisma.transaction.update).toHaveBeenCalledWith({
+        where: { id: 'tx_cb_won' },
+        data: { status: TransactionStatus.FAILED },
+      });
+    });
+
+    it('resolveDisputeByAdmin: rejects INQUIRY disputes and persists adminReason on formal disputes', async () => {
+      (prisma.paymentDispute.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'disp_inq_reject',
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_inq_reject',
+        disputeType: DisputeType.INQUIRY,
+        status: DisputeStatus.OPEN,
+      });
+
+      await expect(
+        service.resolveDisputeByAdmin({
+          disputeId: 'disp_inq_reject',
+          outcome: DisputeStatus.LOST,
+          reason: 'Should fail on inquiries',
+          adminActorId: 'admin_hash_123',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      (prisma.paymentDispute.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 'disp_formal_1',
+          gateway: PaymentGateway.STRIPE,
+          gatewayDisputeId: 'dp_formal_1',
+          disputeType: DisputeType.CHARGEBACK,
+          status: DisputeStatus.OPEN,
+        })
+        .mockResolvedValueOnce({
+          id: 'disp_formal_1',
+          status: DisputeStatus.OPEN,
+          paymentOrderId: orderId,
+        })
+        .mockResolvedValueOnce({
+          id: 'disp_formal_1',
+          gatewayDisputeId: 'dp_formal_1',
+          chargebackTransactionId: 'tx_cb_formal',
+          status: DisputeStatus.OPEN,
+          amount: 5000,
+          creditsRevoked: 0,
+          accountHeld: false,
+          voidedLikeSnapshots: null,
+          paymentOrder: {
+            id: orderId,
+            userId,
+            amount: 5000,
+            transactionId: 'tx_purchase_formal',
+            status: PaymentOrderStatus.DISPUTED,
+            refunds: [],
+            disputes: [{ id: 'disp_formal_1', status: DisputeStatus.OPEN }],
+            user: {
+              id: userId,
+              status: UserStatus.ACTIVE,
+              statusReason: null,
+              deletedAt: null,
+            },
+          },
+        });
+
+      const resolved = await service.resolveDisputeByAdmin({
+        disputeId: 'disp_formal_1',
+        outcome: DisputeStatus.WON,
+        reason: 'Confirmed won in Stripe dashboard',
+        adminActorId: 'admin_hash_123',
+      });
+
+      expect(resolved).toEqual({
+        disputeId: 'disp_formal_1',
+        status: DisputeStatus.WON,
+      });
+      expect(prisma.paymentOrderEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            eventType: PaymentOrderEventType.ADMIN_DISPUTE_RESOLVED,
+            metadata: expect.objectContaining({
+              adminReason: 'Confirmed won in Stripe dashboard',
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('liftDisputeHoldByAdmin: refuses to unsuspend unrelated moderation holds', async () => {
+      (prisma.paymentDispute.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'disp_unrelated_hold',
+        paymentOrderId: orderId,
+        userId,
+        accountHeld: true,
+      });
+      (prisma.user.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: userId,
+        status: UserStatus.SUSPENDED,
+        statusReason: 'Trust & Safety policy violation',
+        deletedAt: null,
+      });
+
+      const result = await service.liftDisputeHoldByAdmin({
+        disputeId: 'disp_unrelated_hold',
+        reason: 'Checking hold status',
+        adminActorId: 'admin_hash_123',
+      });
+
+      expect(result).toEqual({
+        disputeId: 'disp_unrelated_hold',
+        accountRestored: false,
+      });
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('INQUIRY escalation: records CREDITS_REVOKED, LIKES_VOIDED, and ACCOUNT_SUSPENDED timeline events without leaking PII in audit logs', async () => {
+      const emitAuditSpy = jest.spyOn(
+        service as unknown as { emitAuditLog: jest.Mock },
+        'emitAuditLog',
+      );
+
+      (prisma.paymentDispute.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 'disp_esc_1',
+          paymentOrderId: orderId,
+          status: DisputeStatus.OPEN,
+          disputeType: DisputeType.INQUIRY,
+          userId,
+          amount: 5000,
+          currency: 'USD',
+        })
+        .mockResolvedValueOnce({
+          id: 'disp_esc_1',
+          gatewayDisputeId: 'dp_esc_1',
+          status: DisputeStatus.OPEN,
+          disputeType: DisputeType.INQUIRY,
+          amount: 5000,
+          currency: 'USD',
+          respondBy: null,
+          paymentOrder: {
+            id: orderId,
+            userId,
+            planId,
+            amount: 5000,
+            countryCode: 'US',
+            gatewayOrderId: 'cs_esc_1',
+            transactionId: 'tx_purchase_esc',
+            status: PaymentOrderStatus.PAID,
+            plan: { id: planId, creditsGranted: 5 },
+            refunds: [],
+            disputes: [
+              {
+                id: 'disp_esc_1',
+                status: DisputeStatus.OPEN,
+                creditsRevoked: 0,
+              },
+            ],
+            user: {
+              id: userId,
+              status: UserStatus.ACTIVE,
+              suspendedUntil: null,
+              statusReason: null,
+              deletedAt: null,
+            },
+          },
+        });
+      (transactionsServiceMock.record as jest.Mock).mockResolvedValueOnce({
+        id: 'tx_cb_esc',
+      });
+      (
+        creditsServiceMock.revokeCreditsForPaymentEvent as jest.Mock
+      ).mockResolvedValueOnce({
+        requestedAmount: 5,
+        revokedAmount: 3,
+        shortfall: 2,
+        balanceAfter: 0,
+        candidateVoidLikeIds: ['like_esc_1'],
+        candidateVoidLikes: [{ likeId: 'like_esc_1', amount: 2 }],
+      });
+      (prisma.like.findMany as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 'like_esc_1',
+          status: LikeStatus.PENDING,
+          matchAsLikeOne: null,
+          matchAsLikeTwo: null,
+        },
+      ]);
+
+      await service.processDispute({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_esc_1',
+        action: 'UPDATE',
+        disputeType: DisputeType.CHARGEBACK,
+        gatewayStatus: 'needs_response',
+        rawPayload: { customer_email: 'pii@example.com' },
+      });
+
+      const recordedEventTypes = (
+        prisma.paymentOrderEvent.create as jest.Mock
+      ).mock.calls.map(
+        (call) => call[0].data.eventType as PaymentOrderEventType,
+      );
+      expect(recordedEventTypes).toEqual(
+        expect.arrayContaining([
+          PaymentOrderEventType.DISPUTE_OPENED,
+          PaymentOrderEventType.CREDITS_REVOKED,
+          PaymentOrderEventType.LIKES_VOIDED,
+          PaymentOrderEventType.ACCOUNT_SUSPENDED,
+        ]),
+      );
+
+      for (const call of emitAuditSpy.mock.calls) {
+        const serialized = JSON.stringify(call[0].metadata ?? {});
+        expect(serialized).not.toContain('pii@example.com');
+        expect(serialized).not.toContain('customer_email');
+      }
     });
   });
 });

@@ -7,6 +7,7 @@ export * from './request/reorder-payment-routes.request.dto';
 export * from './request/resolve-payment-dispute.request.dto';
 export * from './request/update-payment-route.request.dto';
 export * from './request/verify-order.request.dto';
+export * from './response/admin-dispute-action.response.dto';
 export * from './response/create-order.response.dto';
 export * from './response/order-status.response.dto';
 export * from './response/payment-dispute.response.dto';
