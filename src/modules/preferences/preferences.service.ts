@@ -1,4 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { ConsentChannel, ConsentSource, Prisma } from '@prisma/client';
 
 import { serializeError } from '@common/utils/error.utils';
@@ -11,8 +16,10 @@ import {
   ConsentLedgerQueryRequestDto,
   PaginatedConsentLedgerResponseDto,
   PreferencesResponseDto,
+  UnsubscribeResponseDto,
   UpdatePreferencesRequestDto,
 } from './dto';
+import { UnsubscribeTokenService } from './unsubscribe-token.service';
 
 /**
  * Manages user notification preference records, providing retrieval with
@@ -35,6 +42,8 @@ export class PreferencesService extends BaseService {
   constructor(
     logger: LoggerService,
     private readonly prisma: PrismaService,
+    @Optional()
+    private readonly unsubscribeTokenService?: UnsubscribeTokenService,
   ) {
     super(logger);
   }
@@ -260,6 +269,132 @@ export class PreferencesService extends BaseService {
       this.logger.error('Failed to update notification preferences', {
         ...ctx,
         step: 'persist_preferences',
+        err: serializeError(error),
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Processes a public one-click email unsubscribe request using a signed HMAC token.
+   *
+   * Idempotently sets `emailEnabled = false`, records `ConsentSource.UNSUBSCRIBE_LINK` in
+   * `ConsentLedger` only when transitioning from enabled to disabled, and emits an audit event.
+   *
+   * @param token - Signed compact unsubscribe token from email link or List-Unsubscribe header.
+   * @returns Summary of the unsubscribe operation and resulting email preference state.
+   */
+  async unsubscribeEmailByToken(
+    token: string,
+  ): Promise<UnsubscribeResponseDto> {
+    if (!token || typeof token !== 'string' || !token.trim()) {
+      throw new BadRequestException('Unsubscribe token is required');
+    }
+
+    if (!this.unsubscribeTokenService) {
+      throw new Error('UnsubscribeTokenService is not available');
+    }
+
+    const claims = this.unsubscribeTokenService.verifyToken(token);
+    const userId = claims.sub;
+    const ctx = { userId, source: ConsentSource.UNSUBSCRIBE_LINK };
+
+    this.logger.log('One-click email unsubscribe started', {
+      ...ctx,
+      step: 'init',
+    });
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, deletedAt: true },
+    });
+
+    if (!user || user.deletedAt) {
+      this.logger.warn('Unsubscribe target user not found or deleted', {
+        ...ctx,
+        step: 'verify_user',
+      });
+      throw new NotFoundException('User account was not found');
+    }
+
+    try {
+      const { wasEmailEnabled } = await this.prisma.$transaction(async (tx) => {
+        const existing = await tx.notificationPreference.findUnique({
+          where: { userId },
+        });
+
+        const ipAddress = this.cls?.get<string | undefined>('ipAddress');
+        const userAgent = this.cls?.get<string | undefined>('userAgent');
+        const previouslyEnabled = existing ? existing.emailEnabled : true;
+
+        await tx.notificationPreference.upsert({
+          where: { userId },
+          update: { emailEnabled: false },
+          create: {
+            userId,
+            pushEnabled: true,
+            whatsappEnabled: true,
+            smsEnabled: true,
+            emailEnabled: false,
+          },
+        });
+
+        if (previouslyEnabled) {
+          await tx.consentLedger.create({
+            data: {
+              userId,
+              channel: ConsentChannel.EMAIL,
+              consentGranted: false,
+              source: ConsentSource.UNSUBSCRIBE_LINK,
+              ipAddress,
+              userAgent,
+            },
+          });
+        }
+
+        return { wasEmailEnabled: previouslyEnabled };
+      });
+
+      if (wasEmailEnabled) {
+        this.emitAuditLog({
+          actionType: AuditActionType.PREFERENCES_UPDATED,
+          userId,
+          metadata: {
+            source: ConsentSource.UNSUBSCRIBE_LINK,
+            updatedCategories: ['emailEnabled'],
+            consentDeltas: [
+              {
+                channel: ConsentChannel.EMAIL,
+                consentGranted: false,
+              },
+            ],
+          },
+        });
+
+        this.logger.event(LOG_EVENT.PREFERENCES_UPDATED, {
+          ...ctx,
+        });
+      }
+
+      this.logger.log('One-click email unsubscribe completed', {
+        ...ctx,
+        alreadyUnsubscribed: !wasEmailEnabled,
+        step: 'complete',
+      });
+
+      return {
+        unsubscribed: true,
+        channel: ConsentChannel.EMAIL,
+        emailEnabled: false,
+        alreadyUnsubscribed: !wasEmailEnabled,
+        message: wasEmailEnabled
+          ? 'You have been unsubscribed from BreathAway emails.'
+          : 'You are already unsubscribed from BreathAway emails.',
+      };
+    } catch (error) {
+      this.logger.error('Failed to process one-click email unsubscribe', {
+        ...ctx,
+        step: 'persist_unsubscribe',
         err: serializeError(error),
       });
       throw error;

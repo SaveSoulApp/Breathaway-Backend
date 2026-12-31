@@ -15,6 +15,7 @@ export DSAR_EXPORT_BUCKET_NAME='breathaway-development-dsar-exports'
 export CORS_ORIGINS='["http://localhost:3000","http://localhost:5173","https://dev.breathaway.app"]'
 export JWT_ISSUER='https://dev.breathaway.app'
 export APP_URL='https://dev.breathaway.app/app'
+export API_URL='https://backend-service-54c574542a-el.a.run.app'
 
 # Google Cloud OIDC Audience (Internal Services)
 export GCP_OIDC_AUDIENCE='https://backend-service-54c574542a-el.a.run.app,https://maintenance-service-54c574542a-el.a.run.app'

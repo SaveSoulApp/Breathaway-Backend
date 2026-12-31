@@ -34,6 +34,10 @@ describe('envValidationSchema', () => {
       expect(value.DEPLOYMENT_ENV).toBe('gcp');
       expect(value.APP_NAME).toBe('BreathAway');
       expect(value.APP_URL).toBe('https://breathaway.app/app');
+      expect(value.API_URL).toBe(
+        'https://backend-service-iluznymhka-el.a.run.app',
+      );
+      expect(value.UNSUBSCRIBE_TOKEN_TTL_DAYS).toBe(90);
       expect(value.WEBPUSH_ICON_URL).toBeUndefined();
       expect(value.WEBPUSH_BADGE_URL).toBeUndefined();
       expect(value.EMAIL_LOGO_URL).toBeUndefined();

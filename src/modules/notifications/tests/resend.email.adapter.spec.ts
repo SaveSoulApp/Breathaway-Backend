@@ -312,5 +312,31 @@ describe('ResendEmailAdapter', () => {
         expect.objectContaining({ timeout: 2500 }),
       );
     });
+
+    it('forwards custom headers such as List-Unsubscribe when provided', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 200,
+        data: { id: 're_unsub' },
+      });
+
+      const headers = {
+        'List-Unsubscribe':
+          '<https://api.breathaway.app/api/v1/preferences/unsubscribe?token=abc>',
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      };
+
+      await adapter.send({
+        to: 'user@example.com',
+        subject: 'Update',
+        html: '<p>Update</p>',
+        headers,
+      });
+
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://api.resend.com/emails',
+        expect.objectContaining({ headers }),
+        expect.anything(),
+      );
+    });
   });
 });

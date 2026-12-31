@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 
-import { InternalServerErrorException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DeepMockProxy, mockDeep, MockProxy } from 'jest-mock-extended';
@@ -18,6 +18,7 @@ import {
 } from '@modules/notifications/email/email.service';
 import { EmailType } from '@modules/notifications/enums/email-type.enum';
 import { NotificationRecipientResolverService } from '@modules/notifications/recipient/notification-recipient-resolver.service';
+import { UnsubscribeTokenService } from '@modules/preferences/unsubscribe-token.service';
 
 // Mock fs to avoid actual file reads in unit tests
 jest.mock('fs');
@@ -887,6 +888,117 @@ describe('EmailService', () => {
       expect(
         (freshService as unknown as { templatesDir: string }).templatesDir,
       ).toContain('modules/notifications/templates');
+    });
+  });
+
+  describe('RFC 8058 unsubscribe headers & footer injection', () => {
+    it('generates per-recipient unsubscribeToken, unsubscribeUrl, and List-Unsubscribe headers on send()', async () => {
+      const mockTokenService = {
+        generateToken: jest.fn((userId: string) => `tok.${userId}`),
+      };
+      const mockConfig = {
+        get: jest.fn((key: string) => {
+          if (key === 'API_URL') return 'https://api.breathaway.app/';
+          if (key === 'APP_URL') return 'https://breathaway.app/app';
+          return undefined;
+        }),
+      };
+
+      mockFs.readFileSync.mockImplementation((filePath: unknown) => {
+        const fp = String(filePath);
+        if (fp.includes('layout.hbs')) {
+          return '<!DOCTYPE html><html><body>{{{body}}}<a href="{{{unsubscribeUrl}}}">Unsubscribe</a></body></html>';
+        }
+        return '<p>Hello {{name}}</p>';
+      });
+
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          EmailService,
+          { provide: LoggerService, useValue: mockLogger },
+          {
+            provide: NotificationRecipientResolverService,
+            useValue: mockRecipientResolver,
+          },
+          { provide: EMAIL_ADAPTER_TOKEN, useValue: mockAdapter },
+          { provide: ConfigService, useValue: mockConfig },
+          { provide: UnsubscribeTokenService, useValue: mockTokenService },
+          { provide: ClsService, useValue: { get: jest.fn() } },
+          { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        ],
+      }).compile();
+
+      const emailSvc = moduleRef.get<EmailService>(EmailService);
+      emailSvc.onModuleInit();
+
+      mockRecipientResolver.resolveEmails.mockResolvedValue(
+        new Map([
+          [
+            'user-1',
+            {
+              userId: 'user-1',
+              email: 'alice@example.com',
+              firstName: 'Alice',
+            },
+          ],
+        ]),
+      );
+      mockAdapter.send.mockResolvedValue(undefined);
+
+      await emailSvc.send({
+        emailType: EmailType.WELCOME,
+        userIds: ['user-1'],
+        templateData: {},
+      });
+
+      const expectedUrl =
+        'https://api.breathaway.app/api/v1/preferences/unsubscribe?token=tok.user-1';
+      expect(mockTokenService.generateToken).toHaveBeenCalledWith('user-1');
+      expect(mockAdapter.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'alice@example.com',
+          html: expect.stringContaining(expectedUrl),
+          headers: {
+            'List-Unsubscribe': `<${expectedUrl}>`,
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+          },
+        }),
+      );
+    });
+
+    it('does not attach List-Unsubscribe headers on sendDirect()', async () => {
+      const mockTokenService = {
+        generateToken: jest.fn(),
+      };
+
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          EmailService,
+          { provide: LoggerService, useValue: mockLogger },
+          {
+            provide: NotificationRecipientResolverService,
+            useValue: mockRecipientResolver,
+          },
+          { provide: EMAIL_ADAPTER_TOKEN, useValue: mockAdapter },
+          { provide: UnsubscribeTokenService, useValue: mockTokenService },
+          { provide: ClsService, useValue: { get: jest.fn() } },
+          { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        ],
+      }).compile();
+
+      const emailSvc = moduleRef.get<EmailService>(EmailService);
+      emailSvc.onModuleInit();
+      mockAdapter.send.mockResolvedValue(undefined);
+
+      await emailSvc.sendDirect({
+        to: 'verify@example.com',
+        emailType: EmailType.EMAIL_VERIFICATION_OTP,
+        templateData: { otp: '123456', expiresInMinutes: 10 },
+      });
+
+      expect(mockTokenService.generateToken).not.toHaveBeenCalled();
+      const sentPayload = mockAdapter.send.mock.calls[0][0];
+      expect(sentPayload.headers).toBeUndefined();
     });
   });
 });

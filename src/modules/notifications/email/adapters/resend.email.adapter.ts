@@ -81,6 +81,9 @@ export class ResendEmailAdapter extends BaseService implements IEmailAdapter {
     const senderName = payload.fromName ?? this.fromName;
     const from = senderName ? `${senderName} <${senderEmail}>` : senderEmail;
 
+    const hasCustomHeaders =
+      payload.headers && Object.keys(payload.headers).length > 0;
+
     try {
       const response = await this.httpClient.post<{ id?: string }>(
         'https://api.resend.com/emails',
@@ -89,6 +92,7 @@ export class ResendEmailAdapter extends BaseService implements IEmailAdapter {
           to: [payload.to],
           subject: payload.subject,
           html: payload.html,
+          ...(hasCustomHeaders ? { headers: payload.headers } : {}),
         },
         {
           headers: {

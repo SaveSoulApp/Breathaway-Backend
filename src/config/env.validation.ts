@@ -51,6 +51,9 @@ export const envValidationSchema = Joi.object({
     .default('gcp'),
   APP_NAME: Joi.string().default('BreathAway'),
   APP_URL: Joi.string().uri().default('https://breathaway.app/app'),
+  API_URL: Joi.string()
+    .uri()
+    .default('https://backend-service-iluznymhka-el.a.run.app'),
   APP_VERSION: Joi.string().default('1.0.0'),
   MIN_APP_VERSION: Joi.string().default('1.0.0'),
   REQUIRED_PLATFORMS: Joi.string().default('["ios","android","web","postman"]'),
@@ -241,6 +244,12 @@ export const envValidationSchema = Joi.object({
     .min(500)
     .max(30000)
     .optional(),
+  UNSUBSCRIBE_TOKEN_SECRET: Joi.string().min(32).empty('').optional(),
+  UNSUBSCRIBE_TOKEN_TTL_DAYS: Joi.number()
+    .integer()
+    .min(30)
+    .max(3650)
+    .default(90),
 
   // ============================================================================
   // 9. Observability, Logging & Cloud Pub/Sub
