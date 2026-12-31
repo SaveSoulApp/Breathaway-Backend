@@ -22,6 +22,8 @@ export interface EmailPayload {
   apiKeyOverride?: string;
   /** Optional per-call HTTP timeout override in milliseconds */
   timeoutMs?: number;
+  /** Optional custom MIME headers (e.g. List-Unsubscribe, List-Unsubscribe-Post) */
+  headers?: Record<string, string>;
 }
 
 /**

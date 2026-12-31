@@ -9,6 +9,7 @@ const SYSTEM_INJECTED_KEYS = new Set([
   'logoUrl',
   'currentYear',
   'unsubscribeToken',
+  'unsubscribeUrl',
   'body',
   'else',
 ]);

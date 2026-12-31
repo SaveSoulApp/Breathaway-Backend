@@ -30,6 +30,7 @@ fi
 # Application & Logging Defaults
 export APP_NAME="${APP_NAME:-BreathAway}"
 export APP_URL="${APP_URL:-https://breathaway.app/app}"
+export API_URL="${API_URL:-https://backend-service-iluznymhka-el.a.run.app}"
 export DEPLOYMENT_ENV="${DEPLOYMENT_ENV:-gcp}"
 export TRUST_PROXY_HOPS="${TRUST_PROXY_HOPS:-1}"
 export LOG_LEVEL="${LOG_LEVEL:-info}"

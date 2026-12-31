@@ -10,6 +10,7 @@ import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { EmailType } from '@modules/notifications/enums/email-type.enum';
+import { UnsubscribeTokenService } from '@modules/preferences/unsubscribe-token.service';
 
 import { registerNotificationHandlebarsHelpers } from '../handlebars.helpers';
 import { NotificationRecipientResolverService } from '../recipient/notification-recipient-resolver.service';
@@ -92,6 +93,8 @@ export class EmailService extends BaseService implements OnModuleInit {
     private readonly emailAdapter: IEmailAdapter,
     @Optional()
     private readonly configService?: ConfigService,
+    @Optional()
+    private readonly unsubscribeTokenService?: UnsubscribeTokenService,
   ) {
     super(loggerService);
     this.templatesDir = this.resolveTemplatesDir();
@@ -223,11 +226,20 @@ export class EmailService extends BaseService implements OnModuleInit {
           recipientTemplateData.name = recipient.firstName;
         }
 
+        const unsubscribeMetadata = this.buildUnsubscribeMetadata(
+          recipient.userId,
+        );
+        if (unsubscribeMetadata) {
+          recipientTemplateData.unsubscribeToken = unsubscribeMetadata.token;
+          recipientTemplateData.unsubscribeUrl = unsubscribeMetadata.url;
+        }
+
         return this.renderAndSend(
           to,
           templateConfig.subject,
           contentTemplate,
           recipientTemplateData,
+          unsubscribeMetadata?.headers,
         );
       }),
     );
@@ -435,14 +447,54 @@ export class EmailService extends BaseService implements OnModuleInit {
     subjectTemplate: string,
     contentTemplate: Handlebars.TemplateDelegate,
     data: Record<string, unknown>,
+    headers?: Record<string, string>,
   ): Promise<void> {
     const payload = this.buildRenderedEmailPayload(
       to,
       subjectTemplate,
       contentTemplate,
       data,
+      headers,
     );
     await this.emailAdapter.send(payload);
+  }
+
+  private buildUnsubscribeMetadata(userId: string): {
+    token: string;
+    url: string;
+    headers: Record<string, string>;
+  } | null {
+    if (!this.unsubscribeTokenService) {
+      return null;
+    }
+
+    try {
+      const token = this.unsubscribeTokenService.generateToken(userId);
+      const rawApiUrl =
+        this.configService?.get<string>('API_URL') ||
+        'https://backend-service-iluznymhka-el.a.run.app';
+      const apiUrl = rawApiUrl.replace(/\/+$/, '');
+      const url = `${apiUrl}/api/v1/preferences/unsubscribe?token=${encodeURIComponent(token)}`;
+
+      return {
+        token,
+        url,
+        headers: {
+          'List-Unsubscribe': `<${url}>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
+      };
+    } catch (error) {
+      this.logger.warn(
+        'Skipping unsubscribe headers: unable to generate unsubscribe token',
+        {
+          userId,
+          step: 'build_unsubscribe_metadata',
+          err: serializeError(error),
+        },
+      );
+      return null;
+    }
   }
 
   private buildRenderedEmailPayload(
@@ -450,6 +502,7 @@ export class EmailService extends BaseService implements OnModuleInit {
     subjectTemplate: string,
     contentTemplate: Handlebars.TemplateDelegate,
     data: Record<string, unknown>,
+    headers?: Record<string, string>,
   ): EmailPayload {
     const rawAppUrl =
       this.configService?.get<string>('APP_URL') ||
@@ -494,7 +547,12 @@ export class EmailService extends BaseService implements OnModuleInit {
     const contentHtml = contentTemplate(mergedData);
     const html = this.layoutTemplate({ ...mergedData, body: contentHtml });
 
-    return { to, subject, html };
+    return {
+      to,
+      subject,
+      html,
+      ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+    };
   }
 
   private getOrCompileTemplate(

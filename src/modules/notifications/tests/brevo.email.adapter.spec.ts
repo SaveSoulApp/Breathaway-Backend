@@ -276,5 +276,31 @@ describe('BrevoEmailAdapter', () => {
         expect.objectContaining({ timeout: 2500 }),
       );
     });
+
+    it('forwards custom headers such as List-Unsubscribe when provided', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 201,
+        data: { messageId: '<brevo-unsub>' },
+      });
+
+      const headers = {
+        'List-Unsubscribe':
+          '<https://api.breathaway.app/api/v1/preferences/unsubscribe?token=abc>',
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      };
+
+      await adapter.send({
+        to: 'user@example.com',
+        subject: 'Update',
+        html: '<p>Update</p>',
+        headers,
+      });
+
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://api.brevo.com/v3/smtp/email',
+        expect.objectContaining({ headers }),
+        expect.anything(),
+      );
+    });
   });
 });

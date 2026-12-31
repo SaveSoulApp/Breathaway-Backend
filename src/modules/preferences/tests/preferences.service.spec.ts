@@ -1,3 +1,4 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConsentChannel, ConsentSource } from '@prisma/client';
@@ -9,6 +10,7 @@ import {
   createPrismaMock,
   MockPrismaService,
 } from '@infrastructure/database/tests/mocks/prisma.mock';
+import { AuditActionType } from '@modules/audit/dto';
 
 import {
   ConsentLedgerResponseDto,
@@ -16,11 +18,14 @@ import {
   UpdatePreferencesRequestDto,
 } from '../dto';
 import { PreferencesService } from '../preferences.service';
+import { UnsubscribeTokenService } from '../unsubscribe-token.service';
 
 describe('PreferencesService', () => {
   let service: PreferencesService;
   let prisma: MockPrismaService;
   let clsMock: { get: jest.Mock };
+  let eventEmitterMock: { emit: jest.Mock };
+  let unsubscribeTokenServiceMock: { verifyToken: jest.Mock };
 
   const userId = 'user-id-123';
 
@@ -56,13 +61,29 @@ describe('PreferencesService', () => {
       log: jest.fn(),
     };
 
+    eventEmitterMock = { emit: jest.fn() };
+    unsubscribeTokenServiceMock = {
+      verifyToken: jest.fn().mockReturnValue({
+        v: 1,
+        sub: userId,
+        ch: ConsentChannel.EMAIL,
+        purpose: 'email_unsubscribe',
+        iat: 1700000000,
+        exp: 1707776000,
+      }),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         { provide: ClsService, useValue: clsMock },
-        { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        { provide: EventEmitter2, useValue: eventEmitterMock },
         PreferencesService,
         { provide: PrismaService, useValue: createPrismaMock() },
         { provide: LoggerService, useValue: loggerServiceMock },
+        {
+          provide: UnsubscribeTokenService,
+          useValue: unsubscribeTokenServiceMock,
+        },
       ],
     }).compile();
 
@@ -283,6 +304,107 @@ describe('PreferencesService', () => {
           createdAt: true,
         },
       });
+    });
+  });
+
+  describe('unsubscribeEmailByToken', () => {
+    it('disables emailEnabled and records ConsentSource.UNSUBSCRIBE_LINK when email was enabled', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: userId,
+        deletedAt: null,
+      } as never);
+      prisma.notificationPreference.findUnique.mockResolvedValue(
+        mockPreference,
+      );
+      prisma.notificationPreference.upsert.mockResolvedValue({
+        ...mockPreference,
+        emailEnabled: false,
+      });
+      prisma.consentLedger.create.mockResolvedValue({
+        id: 'ledger-1',
+      } as never);
+
+      const result = await service.unsubscribeEmailByToken('signed.token');
+
+      expect(unsubscribeTokenServiceMock.verifyToken).toHaveBeenCalledWith(
+        'signed.token',
+      );
+      expect(prisma.notificationPreference.upsert).toHaveBeenCalledWith({
+        where: { userId },
+        update: { emailEnabled: false },
+        create: {
+          userId,
+          pushEnabled: true,
+          whatsappEnabled: true,
+          smsEnabled: true,
+          emailEnabled: false,
+        },
+      });
+      expect(prisma.consentLedger.create).toHaveBeenCalledWith({
+        data: {
+          userId,
+          channel: ConsentChannel.EMAIL,
+          consentGranted: false,
+          source: ConsentSource.UNSUBSCRIBE_LINK,
+          ipAddress: '192.168.1.1',
+          userAgent: 'BreathAway-iOS/1.0',
+        },
+      });
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: AuditActionType.PREFERENCES_UPDATED,
+          userId,
+          metadata: expect.objectContaining({
+            source: ConsentSource.UNSUBSCRIBE_LINK,
+          }),
+        }),
+      );
+      expect(result).toEqual({
+        unsubscribed: true,
+        channel: ConsentChannel.EMAIL,
+        emailEnabled: false,
+        alreadyUnsubscribed: false,
+        message: 'You have been unsubscribed from BreathAway emails.',
+      });
+    });
+
+    it('is idempotent when emailEnabled is already false (skips duplicate ConsentLedger row)', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: userId,
+        deletedAt: null,
+      } as never);
+      prisma.notificationPreference.findUnique.mockResolvedValue({
+        ...mockPreference,
+        emailEnabled: false,
+      });
+      prisma.notificationPreference.upsert.mockResolvedValue({
+        ...mockPreference,
+        emailEnabled: false,
+      });
+
+      const result = await service.unsubscribeEmailByToken('signed.token');
+
+      expect(prisma.consentLedger.create).not.toHaveBeenCalled();
+      expect(eventEmitterMock.emit).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        unsubscribed: true,
+        channel: ConsentChannel.EMAIL,
+        emailEnabled: false,
+        alreadyUnsubscribed: true,
+        message: 'You are already unsubscribed from BreathAway emails.',
+      });
+    });
+
+    it('throws BadRequestException when token is empty and NotFoundException when user does not exist', async () => {
+      await expect(service.unsubscribeEmailByToken('  ')).rejects.toThrow(
+        BadRequestException,
+      );
+
+      prisma.user.findUnique.mockResolvedValue(null);
+      await expect(
+        service.unsubscribeEmailByToken('signed.token'),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 });

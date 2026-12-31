@@ -239,5 +239,31 @@ describe('SendGridEmailAdapter', () => {
         }),
       );
     });
+
+    it('forwards custom headers such as List-Unsubscribe when provided', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 202,
+        headers: { 'x-message-id': 'sg_unsub' },
+      });
+
+      const headers = {
+        'List-Unsubscribe':
+          '<https://api.breathaway.app/api/v1/preferences/unsubscribe?token=abc>',
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      };
+
+      await adapter.send({
+        to: 'recipient@example.com',
+        subject: 'Update',
+        html: '<p>Update</p>',
+        headers,
+      });
+
+      expect(mockHttpClient.post).toHaveBeenCalledWith(
+        'https://api.sendgrid.com/v3/mail/send',
+        expect.objectContaining({ headers }),
+        expect.anything(),
+      );
+    });
   });
 });

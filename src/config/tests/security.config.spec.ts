@@ -2,8 +2,10 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 
 import {
   API_CSP_DIRECTIVES,
+  UNSUBSCRIBE_HTML_CSP_DIRECTIVES,
   configureSecurity,
   createSecurityMiddleware,
+  isPublicUnsubscribePath,
 } from '../security.config';
 import { isDocumentationPath } from '../swagger.constants';
 
@@ -178,6 +180,32 @@ describe('Security Configuration (SEC-08)', () => {
       middleware(req as never, res as never, (err?: unknown) => {
         expect(err).toBeUndefined();
         expect(res.getHeader('content-security-policy')).toBeUndefined();
+        done();
+      });
+    });
+
+    it('should allow inline styles while blocking scripts on public unsubscribe HTML endpoint', (done) => {
+      const req = {
+        originalUrl: '/api/v1/preferences/unsubscribe?token=abc',
+        url: '/api/v1/preferences/unsubscribe?token=abc',
+        method: 'GET',
+        headers: {},
+      };
+      const res = createMockResponse();
+
+      middleware(req as never, res as never, (err?: unknown) => {
+        expect(err).toBeUndefined();
+
+        const csp = res.getHeader('content-security-policy');
+        expect(csp).toBeDefined();
+        expect(csp).toContain("default-src 'none'");
+        expect(csp).toContain("style-src 'unsafe-inline'");
+        expect(csp).toContain("script-src 'none'");
+        expect(csp).toContain("frame-ancestors 'none'");
+        expect(isPublicUnsubscribePath('/api/v1/preferences/unsubscribe')).toBe(
+          true,
+        );
+        expect(UNSUBSCRIBE_HTML_CSP_DIRECTIVES.scriptSrc).toEqual(["'none'"]);
         done();
       });
     });

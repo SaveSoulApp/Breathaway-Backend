@@ -9,3 +9,4 @@ export * from './request/update-preferences.request.dto';
 export * from './response/consent-ledger.response.dto';
 export * from './response/paginated-consent-ledger.response.dto';
 export * from './response/preferences.response.dto';
+export * from './response/unsubscribe.response.dto';

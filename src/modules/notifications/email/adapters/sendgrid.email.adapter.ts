@@ -82,6 +82,9 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
 
     const senderName = payload.fromName ?? this.fromName;
 
+    const hasCustomHeaders =
+      payload.headers && Object.keys(payload.headers).length > 0;
+
     try {
       const response = await this.httpClient.post<unknown>(
         SENDGRID_MAIL_SEND_URL,
@@ -92,6 +95,7 @@ export class SendGridEmailAdapter extends BaseService implements IEmailAdapter {
             : { email: senderEmail },
           subject: payload.subject,
           content: [{ type: 'text/html', value: payload.html }],
+          ...(hasCustomHeaders ? { headers: payload.headers } : {}),
         },
         {
           headers: {
