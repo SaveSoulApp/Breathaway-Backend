@@ -96,7 +96,7 @@ describe('UnsubscribeTokenService', () => {
       );
     });
 
-    it('rejects missing, empty, or malformed tokens', () => {
+    it('rejects missing, empty, oversized, or malformed tokens', () => {
       expect(() => service.verifyToken(undefined)).toThrow(
         UnauthorizedException,
       );
@@ -105,6 +105,9 @@ describe('UnsubscribeTokenService', () => {
         UnauthorizedException,
       );
       expect(() => service.verifyToken('a.b.c')).toThrow(UnauthorizedException);
+      expect(() => service.verifyToken(`${'a'.repeat(1020)}.sig`)).toThrow(
+        UnauthorizedException,
+      );
     });
 
     it('rejects tokens with tampered payload or tampered signature', () => {

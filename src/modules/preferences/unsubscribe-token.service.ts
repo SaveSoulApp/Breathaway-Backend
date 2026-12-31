@@ -40,6 +40,7 @@ export interface UnsubscribeTokenPayload {
 export class UnsubscribeTokenService extends BaseService {
   private static readonly TOKEN_FORMAT_REGEX =
     /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+  private static readonly MAX_TOKEN_LENGTH = 1024;
   private static readonly TOKEN_PURPOSE = 'email_unsubscribe' as const;
   private static readonly KEY_DERIVATION_CONTEXT =
     'breathaway:email-unsubscribe:v1';
@@ -121,7 +122,10 @@ export class UnsubscribeTokenService extends BaseService {
     }
 
     const trimmedToken = token.trim();
-    if (!UnsubscribeTokenService.TOKEN_FORMAT_REGEX.test(trimmedToken)) {
+    if (
+      trimmedToken.length > UnsubscribeTokenService.MAX_TOKEN_LENGTH ||
+      !UnsubscribeTokenService.TOKEN_FORMAT_REGEX.test(trimmedToken)
+    ) {
       throw new UnauthorizedException('Invalid or expired unsubscribe token');
     }
 

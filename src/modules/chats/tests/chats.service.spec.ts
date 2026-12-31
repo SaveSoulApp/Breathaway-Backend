@@ -66,6 +66,7 @@ describe('ChatsService', () => {
       select: jest.fn().mockReturnThis(),
       eq: jest.fn().mockReturnThis(),
       or: jest.fn().mockReturnThis(),
+      order: jest.fn().mockReturnThis(),
       limit: jest.fn().mockReturnThis(),
       single: jest.fn(),
       maybeSingle: jest.fn(),
@@ -84,12 +85,14 @@ describe('ChatsService', () => {
       gt: jest.fn().mockReturnThis(),
       insert: jest.fn().mockReturnThis(),
       single: jest.fn(),
+      maybeSingle: jest.fn(),
       update: jest.fn().mockReturnThis(),
       delete: jest.fn().mockReturnThis(),
       neq: jest.fn().mockReturnThis(),
       is: jest.fn().mockReturnThis(),
       lte: jest.fn().mockReturnThis(),
       in: jest.fn().mockReturnThis(),
+      range: jest.fn().mockReturnThis(),
     };
 
     mockSupabaseClient = {
@@ -687,6 +690,55 @@ describe('ChatsService', () => {
           updatedAt: expect.any(String),
         }),
       );
+      expect(mockChatRoomQuery.update).toHaveBeenCalledWith({
+        updatedAt: expect.any(String),
+      });
+    });
+
+    it('should log warning and still succeed when updating ChatRoom.updatedAt fails after send', async () => {
+      blocksService.isBlocked.mockResolvedValueOnce(false);
+      (prisma.match.findFirst as jest.Mock).mockResolvedValueOnce({
+        id: 'match-1',
+      });
+
+      mockChatRoomQuery.maybeSingle.mockResolvedValueOnce({
+        data: {
+          id: 'room-1',
+          userOneId: 'user-1',
+          userTwoId: 'user-2',
+          wrappedRoomKey: 'mock-wrapped-key',
+          roomKeyId: 'chat-v1',
+        },
+        error: null,
+      });
+      mockMessageQuery.single.mockResolvedValueOnce({
+        data: {
+          id: 'msg-1',
+          content: 'enc:v1:iv:tag:hello',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        error: null,
+      });
+      mockChatRoomQuery.eq
+        .mockReturnValueOnce(mockChatRoomQuery)
+        .mockReturnValueOnce(mockChatRoomQuery)
+        .mockResolvedValueOnce({
+          error: { message: 'Non-fatal update failure' },
+        });
+
+      const result = await service.sendMessage('user-1', {
+        targetUserId: 'user-2',
+        content: 'hello',
+      });
+
+      expect(result.content).toBe('hello');
+      expect(contextualLogger.warn).toHaveBeenCalledWith(
+        'Failed to update ChatRoom.updatedAt after send',
+        expect.objectContaining({
+          roomId: 'room-1',
+          step: 'touch_room_updated_at',
+        }),
+      );
     });
 
     it('should throw InternalServerErrorException on room resolution failure', async () => {
@@ -1193,6 +1245,195 @@ describe('ChatsService', () => {
         firstName: 'Alice',
         lastName: 'Smith',
       });
+      expect(result.rooms[0].unreadCount).toBe(0);
+      expect(result.rooms[0].lastMessage).toBeNull();
+      expect(mockChatRoomQuery.order).toHaveBeenCalledWith('updatedAt', {
+        ascending: false,
+      });
+    });
+
+    it('should enrich rooms with unreadCount, decrypted lastMessage, and sort by latest activity DESC', async () => {
+      const mockRooms = [
+        {
+          id: 'room-older',
+          userOneId: 'user-1',
+          userTwoId: 'user-2',
+          wrappedRoomKey: 'mock-wrapped-key',
+          roomKeyId: 'chat-v1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-02T00:00:00.000Z',
+        },
+        {
+          id: 'room-newer',
+          userOneId: 'user-1',
+          userTwoId: 'user-3',
+          wrappedRoomKey: 'mock-wrapped-key',
+          roomKeyId: 'chat-v1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-03T00:00:00.000Z',
+        },
+      ];
+
+      mockChatRoomQuery.limit.mockResolvedValueOnce({
+        data: mockRooms,
+        error: null,
+      });
+
+      (prisma.block.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.userProfile.findMany as jest.Mock).mockResolvedValueOnce([
+        { userId: 'user-2', firstName: 'Alice', lastName: null },
+        { userId: 'user-3', firstName: 'Bob', lastName: 'Lee' },
+      ]);
+
+      // Unread count rows (2 unread in room-newer, 0 in room-older)
+      mockMessageQuery.is.mockResolvedValueOnce({
+        data: [{ roomId: 'room-newer' }, { roomId: 'room-newer' }],
+        error: null,
+      });
+
+      // Latest message per room
+      mockMessageQuery.maybeSingle
+        .mockResolvedValueOnce({
+          data: {
+            id: 'msg-old',
+            roomId: 'room-older',
+            senderId: 'user-1',
+            content: 'enc:v1:iv:tag:Hey Alice',
+            createdAt: '2026-01-02T00:00:00.000Z',
+            readAt: '2026-01-02T01:00:00.000Z',
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: 'msg-new',
+            roomId: 'room-newer',
+            senderId: 'user-3',
+            content: 'enc:v1:iv:tag:Hi there!',
+            createdAt: '2026-01-03T12:00:00.000Z',
+            readAt: null,
+          },
+          error: null,
+        });
+
+      const result = await service.getRooms('user-1', { limit: 20 });
+
+      expect(result.rooms.map((r) => r.id)).toEqual([
+        'room-newer',
+        'room-older',
+      ]);
+      expect(result.rooms[0]).toMatchObject({
+        id: 'room-newer',
+        unreadCount: 2,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-03T00:00:00.000Z'),
+        lastMessage: {
+          id: 'msg-new',
+          senderId: 'user-3',
+          content: 'Hi there!',
+          createdAt: new Date('2026-01-03T12:00:00.000Z'),
+          readAt: null,
+        },
+      });
+      expect(result.rooms[1]).toMatchObject({
+        id: 'room-older',
+        unreadCount: 0,
+        lastMessage: {
+          id: 'msg-old',
+          senderId: 'user-1',
+          content: 'Hey Alice',
+          createdAt: new Date('2026-01-02T00:00:00.000Z'),
+          readAt: new Date('2026-01-02T01:00:00.000Z'),
+        },
+      });
+    });
+
+    it('should use get_room_previews RPC single-round-trip path when available', async () => {
+      mockSupabaseClient.rpc = jest.fn().mockResolvedValueOnce({
+        data: [
+          {
+            roomId: 'room-1',
+            unreadCount: 3,
+            lastMessageId: 'msg-rpc-1',
+            lastMessageSenderId: 'user-2',
+            lastMessageContent: 'enc:v1:iv:tag:Hello via RPC',
+            lastMessageCreatedAt: '2026-01-04T10:00:00.000Z',
+            lastMessageReadAt: null,
+          },
+        ],
+        error: null,
+      });
+
+      mockChatRoomQuery.limit.mockResolvedValueOnce({
+        data: [
+          {
+            id: 'room-1',
+            userOneId: 'user-1',
+            userTwoId: 'user-2',
+            wrappedRoomKey: 'mock-wrapped-key',
+            roomKeyId: 'chat-v1',
+          },
+        ],
+        error: null,
+      });
+      (prisma.block.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.userProfile.findMany as jest.Mock).mockResolvedValueOnce([]);
+
+      const result = await service.getRooms('user-1', { limit: 20 });
+
+      expect(mockSupabaseClient.rpc).toHaveBeenCalledWith('get_room_previews', {
+        p_user_id: 'user-1',
+        p_room_ids: ['room-1'],
+      });
+      expect(mockMessageQuery.maybeSingle).not.toHaveBeenCalled();
+      expect(result.rooms[0]).toMatchObject({
+        id: 'room-1',
+        unreadCount: 3,
+        lastMessage: {
+          id: 'msg-rpc-1',
+          senderId: 'user-2',
+          content: 'Hello via RPC',
+          createdAt: new Date('2026-01-04T10:00:00.000Z'),
+          readAt: null,
+        },
+      });
+
+      delete mockSupabaseClient.rpc;
+    });
+
+    it('should gracefully fallback lastMessage content when room encryption key is missing', async () => {
+      mockChatRoomQuery.limit.mockResolvedValueOnce({
+        data: [
+          {
+            id: 'room-corrupt',
+            userOneId: 'user-1',
+            userTwoId: 'user-2',
+            wrappedRoomKey: null,
+            roomKeyId: null,
+          },
+        ],
+        error: null,
+      });
+      (prisma.block.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.userProfile.findMany as jest.Mock).mockResolvedValueOnce([]);
+      mockMessageQuery.is.mockResolvedValueOnce({ data: [], error: null });
+      mockMessageQuery.maybeSingle.mockResolvedValueOnce({
+        data: {
+          id: 'msg-1',
+          roomId: 'room-corrupt',
+          senderId: 'user-2',
+          content: 'enc:v1:iv:tag:secret',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          readAt: null,
+        },
+        error: null,
+      });
+
+      const result = await service.getRooms('user-1', { limit: 20 });
+
+      expect(result.rooms[0].lastMessage?.content).toBe(
+        '[Message unavailable]',
+      );
     });
 
     it('should throw InternalServerErrorException if fetching rooms throws an error', async () => {
@@ -1227,6 +1468,98 @@ describe('ChatsService', () => {
       );
 
       await expect(service.getRooms('user-1', { limit: 20 })).rejects.toThrow(
+        InternalServerErrorException,
+      );
+    });
+  });
+
+  describe('getUnreadCount', () => {
+    it('should return zero counts when user has no unblocked rooms', async () => {
+      mockChatRoomQuery.or.mockResolvedValueOnce({
+        data: [
+          { id: 'room-blocked', userOneId: 'user-1', userTwoId: 'user-b' },
+        ],
+        error: null,
+      });
+      (prisma.block.findMany as jest.Mock).mockResolvedValueOnce([
+        { blockerUserId: 'user-1', blockedUserId: 'user-b' },
+      ]);
+
+      const result = await service.getUnreadCount('user-1');
+
+      expect(result).toEqual({ unreadCount: 0, unreadRoomsCount: 0 });
+      expect(mockMessageQuery.select).not.toHaveBeenCalled();
+    });
+
+    it('should aggregate unreadCount and unreadRoomsCount across unblocked rooms', async () => {
+      mockChatRoomQuery.or.mockResolvedValueOnce({
+        data: [
+          { id: 'room-1', userOneId: 'user-1', userTwoId: 'user-2' },
+          { id: 'room-2', userOneId: 'user-1', userTwoId: 'user-3' },
+          { id: 'room-blocked', userOneId: 'user-1', userTwoId: 'user-b' },
+        ],
+        error: null,
+      });
+      (prisma.block.findMany as jest.Mock).mockResolvedValueOnce([
+        { blockerUserId: 'user-b', blockedUserId: 'user-1' },
+      ]);
+      mockMessageQuery.is.mockResolvedValueOnce({
+        data: [
+          { roomId: 'room-1' },
+          { roomId: 'room-1' },
+          { roomId: 'room-2' },
+        ],
+        count: 3,
+        error: null,
+      });
+
+      const result = await service.getUnreadCount('user-1');
+
+      expect(mockMessageQuery.in).toHaveBeenCalledWith('roomId', [
+        'room-1',
+        'room-2',
+      ]);
+      expect(mockMessageQuery.neq).toHaveBeenCalledWith('senderId', 'user-1');
+      expect(result).toEqual({ unreadCount: 3, unreadRoomsCount: 2 });
+    });
+
+    it('should paginate via range() when unread messages exceed initial PostgREST page', async () => {
+      mockChatRoomQuery.or.mockResolvedValueOnce({
+        data: [
+          { id: 'room-1', userOneId: 'user-1', userTwoId: 'user-2' },
+          { id: 'room-2', userOneId: 'user-1', userTwoId: 'user-3' },
+        ],
+        error: null,
+      });
+      (prisma.block.findMany as jest.Mock).mockResolvedValueOnce([]);
+      mockMessageQuery.is.mockResolvedValueOnce({
+        data: [{ roomId: 'room-1' }, { roomId: 'room-1' }],
+        count: 3,
+        error: null,
+      });
+      mockMessageQuery.range.mockResolvedValueOnce({
+        data: [{ roomId: 'room-2' }],
+        error: null,
+      });
+
+      const result = await service.getUnreadCount('user-1');
+
+      expect(mockMessageQuery.range).toHaveBeenCalledWith(2, 3);
+      expect(result).toEqual({ unreadCount: 3, unreadRoomsCount: 2 });
+    });
+
+    it('should throw InternalServerErrorException when unread count query fails', async () => {
+      mockChatRoomQuery.or.mockResolvedValueOnce({
+        data: [{ id: 'room-1', userOneId: 'user-1', userTwoId: 'user-2' }],
+        error: null,
+      });
+      (prisma.block.findMany as jest.Mock).mockResolvedValueOnce([]);
+      mockMessageQuery.is.mockResolvedValueOnce({
+        data: null,
+        error: { message: 'Supabase failure' },
+      });
+
+      await expect(service.getUnreadCount('user-1')).rejects.toThrow(
         InternalServerErrorException,
       );
     });

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -292,7 +293,9 @@ export class PreferencesService extends BaseService {
     }
 
     if (!this.unsubscribeTokenService) {
-      throw new Error('UnsubscribeTokenService is not available');
+      throw new InternalServerErrorException(
+        'UnsubscribeTokenService is not available',
+      );
     }
 
     const claims = this.unsubscribeTokenService.verifyToken(token);

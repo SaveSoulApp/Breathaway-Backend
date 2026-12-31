@@ -31,6 +31,7 @@ import {
   ChatMessagesResponseDto,
   ChatRoomKeyResponseDto,
   ChatRoomsResponseDto,
+  ChatUnreadCountResponseDto,
   CreateMessageRequestDto,
   DeleteMessagesRequestDto,
   DeleteMessagesResponseDto,
@@ -139,12 +140,12 @@ export class ChatsController extends BaseController {
   }
 
   /**
-   * Lists active chat rooms for the authenticated user, enriched with participant profiles,
-   * decrypted match labels, unread counts, and last-message previews.
+   * Lists active chat rooms for the authenticated user ordered by recent activity,
+   * enriched with participant profiles, unread counts, and decrypted last-message previews.
    *
    * @param userId - ULID of the authenticated user.
    * @param query - Pagination and filter query options.
-   * @returns Paginated list of chat rooms for the current user.
+   * @returns Ordered list of chat rooms with unread counts and last-message previews.
    */
   @Get('rooms')
   @ApiOperation({ summary: 'Get active chat rooms for the current user' })
@@ -157,8 +158,32 @@ export class ChatsController extends BaseController {
   async getRooms(
     @CurrentUserId() userId: string,
     @Query() query: GetRoomsRequestDto,
-  ) {
+  ): Promise<ChatRoomsResponseDto> {
     return this.chatsService.getRooms(userId, query);
+  }
+
+  /**
+   * Returns the global unread chat message count and unread room count for badge rendering.
+   *
+   * @param userId - ULID of the authenticated user.
+   * @returns Unread message count and number of rooms with unread messages.
+   */
+  @Get('unread-count')
+  @ApiOperation({
+    summary: 'Get global unread chat count',
+    description:
+      'Returns the total number of unread messages and unread chat rooms across all non-blocked chats for badge rendering.',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Unread chat count retrieved successfully',
+    type: ChatUnreadCountResponseDto,
+  })
+  @SerializeExpose(ChatUnreadCountResponseDto)
+  async getUnreadCount(
+    @CurrentUserId() userId: string,
+  ): Promise<ChatUnreadCountResponseDto> {
+    return this.chatsService.getUnreadCount(userId);
   }
 
   /**

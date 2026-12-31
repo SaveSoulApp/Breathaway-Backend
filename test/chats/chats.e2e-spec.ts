@@ -312,18 +312,43 @@ describe('ChatsController (e2e)', () => {
       expect(res.status).toBe(400);
     });
 
-    it('GET /api/v1/chats/rooms - fetches chat rooms for user (200)', async () => {
+    it('GET /api/v1/chats/rooms - fetches chat rooms for user with unreadCount and lastMessage (200)', async () => {
       const mockRooms = [
         {
           id: validRoomId,
           userOneId: seededUserId,
           userTwoId: matchedUserId,
+          wrappedRoomKey,
+          roomKeyId,
           createdAt: '2023-01-01T00:00:00.000Z',
-          updatedAt: '2023-01-01T00:00:00.000Z',
+          updatedAt: '2023-01-01T00:05:00.000Z',
         },
       ];
+      const encryptedPreview = chatCryptoService.encryptMessage(
+        'Latest preview',
+        rawKey,
+      );
+      // 1st limit(): fetchUserRooms
       mockSupabaseClient.limit.mockResolvedValueOnce({
         data: mockRooms,
+        error: null,
+      });
+      // Unread count query (.is('readAt', null))
+      mockSupabaseClient.is.mockResolvedValueOnce({
+        data: [{ roomId: validRoomId }],
+        error: null,
+      });
+      // 2nd limit(): per-room latest message query before maybeSingle()
+      mockSupabaseClient.limit.mockReturnValueOnce(mockSupabaseClient);
+      mockSupabaseClient.maybeSingle.mockResolvedValueOnce({
+        data: {
+          id: randomUUID(),
+          roomId: validRoomId,
+          senderId: matchedUserId,
+          content: encryptedPreview,
+          createdAt: '2023-01-01T00:05:00.000Z',
+          readAt: null,
+        },
         error: null,
       });
 
@@ -332,7 +357,44 @@ describe('ChatsController (e2e)', () => {
         .set('authorization', `Bearer ${validJwt}`);
 
       expect(res.status).toBe(200);
-      expect(res.body.rooms).toBeDefined();
+      expect(res.body.rooms).toHaveLength(1);
+      expect(res.body.rooms[0]).toMatchObject({
+        id: validRoomId,
+        unreadCount: 1,
+        lastMessage: {
+          senderId: matchedUserId,
+          content: 'Latest preview',
+        },
+      });
+      expect(res.body.rooms[0].wrappedRoomKey).toBeUndefined();
+    });
+
+    it('GET /api/v1/chats/unread-count - returns global unread chat counts (200)', async () => {
+      mockSupabaseClient.or.mockResolvedValueOnce({
+        data: [
+          {
+            id: validRoomId,
+            userOneId: seededUserId,
+            userTwoId: matchedUserId,
+          },
+        ],
+        error: null,
+      });
+      mockSupabaseClient.is.mockResolvedValueOnce({
+        data: [{ roomId: validRoomId }, { roomId: validRoomId }],
+        count: 2,
+        error: null,
+      });
+
+      const res = await authedRequest(app)
+        .get('/api/v1/chats/unread-count')
+        .set('authorization', `Bearer ${validJwt}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        unreadCount: 2,
+        unreadRoomsCount: 1,
+      });
     });
 
     it('GET /api/v1/chats/:roomId/messages - fetches messages after verifying room participation (200)', async () => {

@@ -24,6 +24,10 @@ import {
 } from './application/exceptions';
 import {
   ChatRoomKeyResponseDto,
+  ChatRoomLastMessageDto,
+  ChatRoomResponseDto,
+  ChatRoomsResponseDto,
+  ChatUnreadCountResponseDto,
   CreateMessageRequestDto,
   DeleteMessagesRequestDto,
   DeleteMessagesResponseDto,
@@ -241,59 +245,569 @@ export class ChatsService extends BaseService {
   }
 
   /**
-   * Retrieves all chat rooms for the specified user, filtered by blocklists and enriched with counterpart profiles.
+   * Retrieves chat rooms for the specified user ordered by recent activity (`updatedAt DESC`),
+   * filtered by active blocks, and enriched with counterpart profiles, per-room unread counts,
+   * and decrypted last-message previews.
    */
-  async getRooms(userId: string, dto: GetRoomsRequestDto) {
+  async getRooms(
+    userId: string,
+    dto: GetRoomsRequestDto,
+  ): Promise<ChatRoomsResponseDto> {
     const limit = sanitizeLimit(dto.limit);
-    const rawRooms = await this.fetchUserRooms(userId, limit);
+    // Over-fetch modestly so active blocks don't shrink the returned page below `limit`.
+    const fetchLimit = Math.min(100, limit * 2);
+    const rawRooms = await this.fetchUserRooms(userId, fetchLimit);
     const unblockedRooms = await this.filterBlockedRooms(userId, rawRooms);
-    const enrichedRooms = await this.enrichRoomsWithProfiles(
-      userId,
-      unblockedRooms,
-    );
+    if (unblockedRooms.length === 0) {
+      return { rooms: [] };
+    }
 
-    return { rooms: enrichedRooms };
+    const roomIds = unblockedRooms.map((room) => room.id);
+    const [profileEnrichedRooms, previewResult] = await Promise.all([
+      this.enrichRoomsWithProfiles(userId, unblockedRooms),
+      this.fetchRoomPreviews(userId, unblockedRooms, roomIds),
+    ]);
+
+    const rooms: ChatRoomResponseDto[] = profileEnrichedRooms.map((room) => {
+      const lastMessage = previewResult.lastMessageMap.get(room.id) ?? null;
+      const createdAt = this.parseIsoDate(room.createdAt);
+      const updatedAt = this.parseIsoDate(room.updatedAt);
+
+      return {
+        id: room.id,
+        userOneId: room.userOneId,
+        userTwoId: room.userTwoId,
+        otherUser: room.otherUser,
+        unreadCount: previewResult.unreadCountMap.get(room.id) ?? 0,
+        lastMessage,
+        ...(createdAt ? { createdAt } : {}),
+        ...(updatedAt ? { updatedAt } : {}),
+      };
+    });
+
+    rooms.sort((a, b) => {
+      const tsA = this.resolveRoomSortTimestamp(a);
+      const tsB = this.resolveRoomSortTimestamp(b);
+      return tsB - tsA;
+    });
+
+    return { rooms: rooms.slice(0, limit) };
   }
 
   /**
-   * Fetches raw chat rooms from Supabase where the user is a participant.
+   * Computes the global unread message count and number of rooms with unread messages
+   * across all non-blocked chat rooms for the authenticated user.
+   */
+  async getUnreadCount(userId: string): Promise<ChatUnreadCountResponseDto> {
+    const rawRooms = await this.fetchAllUserRoomIdentifiers(userId);
+    const unblockedRooms = await this.filterBlockedRooms(userId, rawRooms);
+    if (unblockedRooms.length === 0) {
+      return { unreadCount: 0, unreadRoomsCount: 0 };
+    }
+
+    const roomIds = unblockedRooms.map((room) => room.id);
+
+    try {
+      const { totalCount, roomIdSet } = await this.fetchUnreadMessageRoomIds(
+        userId,
+        roomIds,
+        true,
+      );
+
+      return {
+        unreadCount: totalCount,
+        unreadRoomsCount: roomIdSet.size,
+      };
+    } catch (err: unknown) {
+      if (err instanceof InternalServerErrorException) {
+        throw err;
+      }
+      this.logger.error('Failed to fetch global unread chat count', {
+        userId,
+        step: 'get_unread_count',
+        err: serializeError(err),
+      });
+      throw new InternalServerErrorException(
+        'Failed to fetch unread chat count',
+      );
+    }
+  }
+
+  /**
+   * Fetches raw chat rooms from Supabase where the user is a participant, ordered most-recent first.
    */
   private async fetchUserRooms(
     userId: string,
     limit: number,
   ): Promise<ChatRoomRecord[]> {
-    let data;
-    let error;
-    try {
-      const response = await this.supabase
-        .from('ChatRoom')
-        .select('*')
-        .or(`userOneId.eq.${userId},userTwoId.eq.${userId}`)
-        .limit(limit);
+    return this.executeRoomQuery(
+      () =>
+        this.supabase
+          .from('ChatRoom')
+          .select('*')
+          .or(`userOneId.eq.${userId},userTwoId.eq.${userId}`)
+          .order('updatedAt', { ascending: false })
+          .limit(limit),
+      { userId, limit },
+      'fetch_rooms',
+      'Failed to fetch chat rooms',
+    );
+  }
 
-      data = response.data;
-      error = response.error;
+  /**
+   * Fetches lightweight room participant records across all pages for global unread count aggregation.
+   */
+  private async fetchAllUserRoomIdentifiers(
+    userId: string,
+  ): Promise<ChatRoomRecord[]> {
+    const pageSize = 1000;
+    const allRooms: ChatRoomRecord[] = [];
+    let offset = 0;
+
+    while (true) {
+      const page = await this.executeRoomQuery(
+        () => {
+          const base = this.supabase
+            .from('ChatRoom')
+            .select('id, userOneId, userTwoId')
+            .or(`userOneId.eq.${userId},userTwoId.eq.${userId}`);
+          const paged = base as unknown as {
+            range?: (from: number, to: number) => PromiseLike<unknown>;
+          };
+          return offset > 0 && typeof paged.range === 'function'
+            ? paged.range(offset, offset + pageSize - 1)
+            : base;
+        },
+        { userId, offset },
+        'fetch_room_identifiers',
+        'Failed to fetch unread chat count',
+      );
+
+      const valid = page.filter((r) => Boolean(r?.id));
+      allRooms.push(...valid);
+
+      if (page.length < pageSize) {
+        break;
+      }
+      offset += page.length;
+    }
+
+    return allRooms;
+  }
+
+  /**
+   * Shared executor for Supabase `ChatRoom` queries with consistent error logging and fail-closed exceptions.
+   */
+  private async executeRoomQuery(
+    queryFactory: () => PromiseLike<unknown>,
+    logContext: Record<string, unknown>,
+    step: string,
+    errorMessage: string,
+  ): Promise<ChatRoomRecord[]> {
+    let data: unknown;
+    let error: unknown;
+    try {
+      const response = (await queryFactory()) as {
+        data?: unknown;
+        error?: unknown;
+      };
+      data = response?.data;
+      error = response?.error;
     } catch (err: unknown) {
-      this.logger.error('Failed to fetch chat rooms', {
-        userId,
-        limit,
-        step: 'fetch_rooms',
+      this.logger.error(errorMessage, {
+        ...logContext,
+        step,
         err: serializeError(err),
       });
-      throw new InternalServerErrorException('Failed to fetch chat rooms');
+      throw new InternalServerErrorException(errorMessage);
     }
 
     if (error) {
-      this.logger.error('Failed to fetch chat rooms', {
-        userId,
-        limit,
-        step: 'fetch_rooms',
+      this.logger.error(errorMessage, {
+        ...logContext,
+        step,
         err: serializeError(error),
       });
-      throw new InternalServerErrorException('Failed to fetch chat rooms');
+      throw new InternalServerErrorException(errorMessage);
     }
 
     return (data as ChatRoomRecord[]) || [];
+  }
+
+  /**
+   * Resolves per-room unread counts and decrypted latest message previews via single-round-trip
+   * Postgres RPC (`get_room_previews`) when available, falling back to PostgREST queries otherwise.
+   */
+  private async fetchRoomPreviews(
+    userId: string,
+    rooms: ChatRoomRecord[],
+    roomIds: string[],
+  ): Promise<{
+    unreadCountMap: Map<string, number>;
+    lastMessageMap: Map<string, ChatRoomLastMessageDto | null>;
+  }> {
+    const rpcResult = await this.tryFetchRoomPreviewsViaRpc(
+      userId,
+      rooms,
+      roomIds,
+    );
+    if (rpcResult) {
+      return rpcResult;
+    }
+
+    const [unreadCountMap, lastMessageMap] = await Promise.all([
+      this.fetchUnreadCountsByRoom(userId, roomIds),
+      this.fetchLastMessagesByRoom(rooms),
+    ]);
+
+    return { unreadCountMap, lastMessageMap };
+  }
+
+  private async tryFetchRoomPreviewsViaRpc(
+    userId: string,
+    rooms: ChatRoomRecord[],
+    roomIds: string[],
+  ): Promise<{
+    unreadCountMap: Map<string, number>;
+    lastMessageMap: Map<string, ChatRoomLastMessageDto | null>;
+  } | null> {
+    if (typeof this.supabase.rpc !== 'function') {
+      return null;
+    }
+
+    type RpcPreviewRow = {
+      roomId: string;
+      unreadCount: number | string;
+      lastMessageId: string | null;
+      lastMessageSenderId: string | null;
+      lastMessageContent: string | null;
+      lastMessageCreatedAt: string | null;
+      lastMessageReadAt: string | null;
+    };
+
+    try {
+      const response = await this.supabase.rpc('get_room_previews', {
+        p_user_id: userId,
+        p_room_ids: roomIds,
+      });
+
+      if (response?.error || !Array.isArray(response?.data)) {
+        if (response?.error) {
+          this.logger.warn(
+            'get_room_previews RPC unavailable; falling back to PostgREST queries',
+            {
+              userId,
+              step: 'fetch_room_previews_rpc',
+              err: serializeError(response.error),
+            },
+          );
+        }
+        return null;
+      }
+
+      const roomById = new Map(rooms.map((room) => [room.id, room]));
+      const unreadCountMap = new Map<string, number>();
+      const lastMessageMap = new Map<string, ChatRoomLastMessageDto | null>();
+
+      for (const row of response.data as RpcPreviewRow[]) {
+        unreadCountMap.set(row.roomId, Number(row.unreadCount) || 0);
+
+        const room = roomById.get(row.roomId);
+        if (
+          room &&
+          row.lastMessageId &&
+          row.lastMessageSenderId &&
+          row.lastMessageCreatedAt
+        ) {
+          const decryptedContent = this.decryptLastMessageContent(
+            room,
+            row.lastMessageContent ?? '',
+          );
+          const createdAt =
+            this.parseIsoDate(row.lastMessageCreatedAt) ??
+            (row.lastMessageCreatedAt as unknown as Date);
+          const readAt = this.parseIsoDate(row.lastMessageReadAt);
+
+          lastMessageMap.set(row.roomId, {
+            id: row.lastMessageId,
+            senderId: row.lastMessageSenderId,
+            content: decryptedContent,
+            createdAt,
+            readAt,
+          });
+        } else {
+          lastMessageMap.set(row.roomId, null);
+        }
+      }
+
+      return { unreadCountMap, lastMessageMap };
+    } catch (err: unknown) {
+      this.logger.warn(
+        'get_room_previews RPC threw; falling back to PostgREST queries',
+        {
+          userId,
+          step: 'fetch_room_previews_rpc',
+          err: serializeError(err),
+        },
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Fetches unread message counts per room for messages sent by the counterpart participant.
+   */
+  private async fetchUnreadCountsByRoom(
+    userId: string,
+    roomIds: string[],
+  ): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (roomIds.length === 0) {
+      return counts;
+    }
+
+    try {
+      const { countsByRoomId } = await this.fetchUnreadMessageRoomIds(
+        userId,
+        roomIds,
+        false,
+      );
+      return countsByRoomId;
+    } catch (err: unknown) {
+      this.logger.warn('Error fetching unread counts for chat rooms', {
+        userId,
+        roomCount: roomIds.length,
+        step: 'fetch_unread_counts',
+        err: serializeError(err),
+      });
+      return counts;
+    }
+  }
+
+  /**
+   * Shared paginated fetcher for unread `Message.roomId` rows across PostgREST's 1000-row cap.
+   */
+  private async fetchUnreadMessageRoomIds(
+    userId: string,
+    roomIds: string[],
+    throwOnError: boolean,
+  ): Promise<{
+    totalCount: number;
+    roomIdSet: Set<string>;
+    countsByRoomId: Map<string, number>;
+  }> {
+    const countsByRoomId = new Map<string, number>();
+    const roomIdSet = new Set<string>();
+
+    const firstResponse = await this.supabase
+      .from('Message')
+      .select('roomId', { count: 'exact' })
+      .in('roomId', roomIds)
+      .neq('senderId', userId)
+      .is('readAt', null);
+
+    if (firstResponse?.error) {
+      if (throwOnError) {
+        this.logger.error('Failed to fetch global unread chat count', {
+          userId,
+          step: 'get_unread_count',
+          err: serializeError(firstResponse.error),
+        });
+        throw new InternalServerErrorException(
+          'Failed to fetch unread chat count',
+        );
+      }
+      this.logger.warn('Failed to fetch unread counts for chat rooms', {
+        userId,
+        roomCount: roomIds.length,
+        step: 'fetch_unread_counts',
+        err: serializeError(firstResponse.error),
+      });
+      return { totalCount: 0, roomIdSet, countsByRoomId };
+    }
+
+    const firstRows = Array.isArray(firstResponse?.data)
+      ? (firstResponse.data as Array<{ roomId?: string }>)
+      : [];
+
+    const recordRows = (rows: Array<{ roomId?: string }>) => {
+      for (const row of rows) {
+        if (row.roomId) {
+          roomIdSet.add(row.roomId);
+          countsByRoomId.set(
+            row.roomId,
+            (countsByRoomId.get(row.roomId) ?? 0) + 1,
+          );
+        }
+      }
+    };
+
+    recordRows(firstRows);
+
+    const expectedTotal =
+      typeof firstResponse?.count === 'number'
+        ? firstResponse.count
+        : firstRows.length;
+
+    if (firstRows.length > 0 && firstRows.length < expectedTotal) {
+      let offset = firstRows.length;
+      const pageSize = firstRows.length;
+      while (offset < expectedTotal) {
+        const pageResponse = await this.supabase
+          .from('Message')
+          .select('roomId')
+          .in('roomId', roomIds)
+          .neq('senderId', userId)
+          .is('readAt', null)
+          .range(offset, offset + pageSize - 1);
+
+        if (pageResponse?.error) {
+          break;
+        }
+        const pageRows = Array.isArray(pageResponse?.data)
+          ? (pageResponse.data as Array<{ roomId?: string }>)
+          : [];
+        if (pageRows.length === 0) {
+          break;
+        }
+        recordRows(pageRows);
+        offset += pageRows.length;
+      }
+    }
+
+    return {
+      totalCount:
+        typeof firstResponse?.count === 'number'
+          ? firstResponse.count
+          : firstRows.length,
+      roomIdSet,
+      countsByRoomId,
+    };
+  }
+
+  /**
+   * Fetches and decrypts the latest message preview for each room concurrently.
+   */
+  private async fetchLastMessagesByRoom(
+    rooms: ChatRoomRecord[],
+  ): Promise<Map<string, ChatRoomLastMessageDto | null>> {
+    const lastMessages = new Map<string, ChatRoomLastMessageDto | null>();
+    if (rooms.length === 0) {
+      return lastMessages;
+    }
+
+    type RawLastMessage = {
+      id: string;
+      roomId: string;
+      senderId: string;
+      content: string;
+      createdAt: string;
+      readAt?: string | null;
+    };
+
+    await Promise.all(
+      rooms.map(async (room) => {
+        try {
+          const response = await this.supabase
+            .from('Message')
+            .select('id, roomId, senderId, content, createdAt, readAt')
+            .eq('roomId', room.id)
+            .order('createdAt', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          if (response?.error || !response?.data) {
+            if (response?.error) {
+              this.logger.warn('Failed to fetch last message for chat room', {
+                roomId: room.id,
+                step: 'fetch_last_message',
+                err: serializeError(response.error),
+              });
+            }
+            lastMessages.set(room.id, null);
+            return;
+          }
+
+          const rawMsg = response.data as RawLastMessage;
+          const decryptedContent = this.decryptLastMessageContent(
+            room,
+            rawMsg.content,
+          );
+          const createdAt =
+            this.parseIsoDate(rawMsg.createdAt) ??
+            (rawMsg.createdAt as unknown as Date);
+          const readAt = this.parseIsoDate(rawMsg.readAt);
+
+          lastMessages.set(room.id, {
+            id: rawMsg.id,
+            senderId: rawMsg.senderId,
+            content: decryptedContent,
+            createdAt,
+            readAt,
+          });
+        } catch (err: unknown) {
+          this.logger.warn('Error fetching last message for chat room', {
+            roomId: room.id,
+            step: 'fetch_last_message',
+            err: serializeError(err),
+          });
+          lastMessages.set(room.id, null);
+        }
+      }),
+    );
+
+    return lastMessages;
+  }
+
+  /**
+   * Parses an ISO timestamp string into a `Date` instance for `TimezoneResponseInterceptor`.
+   */
+  private parseIsoDate(value?: string | Date | null): Date | null {
+    if (!value) {
+      return null;
+    }
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? null : value;
+    }
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  /**
+   * Decrypts a room's latest message content safely, returning a placeholder if the key or payload fails.
+   */
+  private decryptLastMessageContent(
+    room: ChatRoomRecord,
+    rawContent: string,
+  ): string {
+    if (!rawContent) {
+      return '';
+    }
+
+    try {
+      const roomKey = this.getOrUnwrapRoomKey(room);
+      return this.chatCryptoService.decryptMessage(rawContent, roomKey);
+    } catch (err: unknown) {
+      this.logger.warn('Failed to decrypt last message preview', {
+        roomId: room.id,
+        step: 'decrypt_last_message',
+        err: serializeError(err),
+      });
+      return '[Message unavailable]';
+    }
+  }
+
+  private resolveRoomSortTimestamp(room: ChatRoomResponseDto): number {
+    const candidate =
+      room.lastMessage?.createdAt ?? room.updatedAt ?? room.createdAt;
+    if (!candidate) {
+      return 0;
+    }
+    const parsed =
+      candidate instanceof Date
+        ? candidate.getTime()
+        : Date.parse(String(candidate));
+    return Number.isFinite(parsed) ? parsed : 0;
   }
 
   /**
@@ -703,7 +1217,43 @@ export class ChatsService extends BaseService {
       throw new InternalServerErrorException('Failed to send message');
     }
 
-    return data as Record<string, unknown>;
+    const message = data as Record<string, unknown>;
+    const updatedAt =
+      typeof message.createdAt === 'string' && message.createdAt
+        ? message.createdAt
+        : new Date().toISOString();
+    await this.touchRoomUpdatedAt(roomId, updatedAt);
+
+    return message;
+  }
+
+  /**
+   * Advances `ChatRoom.updatedAt` after message insertion so room lists sort by latest activity.
+   */
+  private async touchRoomUpdatedAt(
+    roomId: string,
+    updatedAt: string,
+  ): Promise<void> {
+    try {
+      const response = await this.supabase
+        .from('ChatRoom')
+        .update({ updatedAt })
+        .eq('id', roomId);
+
+      if (response?.error) {
+        this.logger.warn('Failed to update ChatRoom.updatedAt after send', {
+          roomId,
+          step: 'touch_room_updated_at',
+          err: serializeError(response.error),
+        });
+      }
+    } catch (err: unknown) {
+      this.logger.warn('Error updating ChatRoom.updatedAt after send', {
+        roomId,
+        step: 'touch_room_updated_at',
+        err: serializeError(err),
+      });
+    }
   }
 
   /**
