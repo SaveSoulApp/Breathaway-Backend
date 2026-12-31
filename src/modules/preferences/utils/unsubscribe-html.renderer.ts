@@ -38,6 +38,8 @@ function wrapHtmlPage(title: string, bodyHtml: string): string {
         align-items: center;
         justify-content: center;
         padding: 24px;
+        -webkit-text-size-adjust: 100%;
+        -ms-text-size-adjust: 100%;
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
         background-color: #F0F2F5;
         color: #1A1A2E;
@@ -110,6 +112,25 @@ function wrapHtmlPage(title: string, bodyHtml: string): string {
         margin: 20px 0 0 0;
         font-size: 13px;
         color: #6B7280;
+      }
+      @media only screen and (max-width: 480px) {
+        body {
+          padding: 16px;
+        }
+        .header {
+          padding: 24px 20px;
+        }
+        .content {
+          padding: 28px 20px;
+        }
+        h1 {
+          font-size: 20px;
+        }
+        .btn {
+          display: block;
+          width: 100%;
+          padding: 12px 20px;
+        }
       }
     </style>
   </head>

@@ -477,7 +477,7 @@ export class ChatsService extends BaseService {
 
     type RpcPreviewRow = {
       roomId: string;
-      unreadCount: number | string;
+      unreadCount: number | string | bigint | null | undefined;
       lastMessageId: string | null;
       lastMessageSenderId: string | null;
       lastMessageContent: string | null;
@@ -510,7 +510,13 @@ export class ChatsService extends BaseService {
       const lastMessageMap = new Map<string, ChatRoomLastMessageDto | null>();
 
       for (const row of response.data as RpcPreviewRow[]) {
-        unreadCountMap.set(row.roomId, Number(row.unreadCount) || 0);
+        if (!row?.roomId) {
+          continue;
+        }
+        unreadCountMap.set(
+          row.roomId,
+          this.parseRpcUnreadCount(row.unreadCount),
+        );
 
         const room = roomById.get(row.roomId);
         if (
@@ -552,6 +558,39 @@ export class ChatsService extends BaseService {
       );
       return null;
     }
+  }
+
+  /**
+   * Normalizes Postgres `bigint` / numeric `unreadCount` values returned by RPC
+   * into a safe, non-negative finite integer for TypeScript DTO mapping.
+   */
+  private parseRpcUnreadCount(
+    value: number | string | bigint | null | undefined,
+  ): number {
+    if (value === null || value === undefined) {
+      return 0;
+    }
+
+    let numeric: number;
+    if (typeof value === 'bigint') {
+      numeric = Number(value);
+    } else if (typeof value === 'number') {
+      numeric = value;
+    } else if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return 0;
+      }
+      numeric = Number(trimmed);
+    } else {
+      return 0;
+    }
+
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      return 0;
+    }
+
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(numeric));
   }
 
   /**

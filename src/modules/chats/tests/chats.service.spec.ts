@@ -1401,6 +1401,133 @@ describe('ChatsService', () => {
       delete mockSupabaseClient.rpc;
     });
 
+    it('should normalize bigint, string, and invalid unreadCount values returned by get_room_previews RPC', async () => {
+      mockSupabaseClient.rpc = jest.fn().mockResolvedValueOnce({
+        data: [
+          {
+            roomId: 'room-bigint',
+            unreadCount: BigInt(7),
+            lastMessageId: null,
+            lastMessageSenderId: null,
+            lastMessageContent: null,
+            lastMessageCreatedAt: null,
+            lastMessageReadAt: null,
+          },
+          {
+            roomId: 'room-string',
+            unreadCount: '12',
+            lastMessageId: null,
+            lastMessageSenderId: null,
+            lastMessageContent: null,
+            lastMessageCreatedAt: null,
+            lastMessageReadAt: null,
+          },
+          {
+            roomId: 'room-invalid',
+            unreadCount: 'not-a-number',
+            lastMessageId: null,
+            lastMessageSenderId: null,
+            lastMessageContent: null,
+            lastMessageCreatedAt: null,
+            lastMessageReadAt: null,
+          },
+        ],
+        error: null,
+      });
+
+      mockChatRoomQuery.limit.mockResolvedValueOnce({
+        data: [
+          {
+            id: 'room-bigint',
+            userOneId: 'user-1',
+            userTwoId: 'user-2',
+            updatedAt: '2026-01-04T10:00:00.000Z',
+          },
+          {
+            id: 'room-string',
+            userOneId: 'user-1',
+            userTwoId: 'user-3',
+            updatedAt: '2026-01-03T10:00:00.000Z',
+          },
+          {
+            id: 'room-invalid',
+            userOneId: 'user-1',
+            userTwoId: 'user-4',
+            updatedAt: '2026-01-02T10:00:00.000Z',
+          },
+        ],
+        error: null,
+      });
+      (prisma.block.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.userProfile.findMany as jest.Mock).mockResolvedValueOnce([]);
+
+      const result = await service.getRooms('user-1', { limit: 20 });
+
+      expect(
+        result.rooms.find((r) => r.id === 'room-bigint')?.unreadCount,
+      ).toBe(7);
+      expect(
+        result.rooms.find((r) => r.id === 'room-string')?.unreadCount,
+      ).toBe(12);
+      expect(
+        result.rooms.find((r) => r.id === 'room-invalid')?.unreadCount,
+      ).toBe(0);
+
+      delete mockSupabaseClient.rpc;
+    });
+
+    it('should fall back to PostgREST queries when get_room_previews RPC returns an error', async () => {
+      mockSupabaseClient.rpc = jest.fn().mockResolvedValueOnce({
+        data: null,
+        error: { message: 'function get_room_previews does not exist' },
+      });
+
+      mockChatRoomQuery.limit.mockResolvedValueOnce({
+        data: [
+          {
+            id: 'room-1',
+            userOneId: 'user-1',
+            userTwoId: 'user-2',
+            wrappedRoomKey: 'mock-wrapped-key',
+            roomKeyId: 'chat-v1',
+          },
+        ],
+        error: null,
+      });
+      (prisma.block.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.userProfile.findMany as jest.Mock).mockResolvedValueOnce([]);
+      mockMessageQuery.is.mockResolvedValueOnce({
+        data: [{ roomId: 'room-1' }],
+        count: 1,
+        error: null,
+      });
+      mockMessageQuery.maybeSingle.mockResolvedValueOnce({
+        data: {
+          id: 'msg-fallback',
+          roomId: 'room-1',
+          senderId: 'user-2',
+          content: 'enc:v1:iv:tag:Fallback preview',
+          createdAt: '2026-01-04T10:00:00.000Z',
+          readAt: null,
+        },
+        error: null,
+      });
+
+      const result = await service.getRooms('user-1', { limit: 20 });
+
+      expect(mockMessageQuery.maybeSingle).toHaveBeenCalledTimes(1);
+      expect(result.rooms[0]).toMatchObject({
+        id: 'room-1',
+        unreadCount: 1,
+        lastMessage: {
+          id: 'msg-fallback',
+          content: 'Fallback preview',
+        },
+      });
+
+      delete mockSupabaseClient.rpc;
+    });
+
     it('should gracefully fallback lastMessage content when room encryption key is missing', async () => {
       mockChatRoomQuery.limit.mockResolvedValueOnce({
         data: [
