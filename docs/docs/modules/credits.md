@@ -27,15 +27,18 @@ The `CreditsModule` maintains the transactional credit engine for BreathAway, en
 
 ### CreditSource
 
-| Source         | Type           | Description                                                                     |
-| :------------- | :------------- | :------------------------------------------------------------------------------ |
-| `PURCHASE`     | CREDIT         | User bought a credits bundle                                                    |
-| `SUBSCRIPTION` | CREDIT         | Credits auto-granted on subscription renewal                                    |
-| `BONUS`        | CREDIT         | Promotional credits (typically has `expiresAt`)                                 |
-| `REFERRAL`     | CREDIT         | Credits earned by referring a new user                                          |
-| `ADMIN`        | CREDIT / DEBIT | Manual platform-administrator adjustment                                        |
-| `LIKE_USAGE`   | DEBIT          | Credits spent to send a like or super-like                                      |
-| `EXPIRED`      | DEBIT          | Cron-inserted row that closes the books on an expired bundle's unused remainder |
+| Source             | Type           | Description                                                                             |
+| :----------------- | :------------- | :-------------------------------------------------------------------------------------- |
+| `PURCHASE`         | CREDIT         | User bought a credits bundle                                                            |
+| `SUBSCRIPTION`     | CREDIT         | Credits auto-granted on subscription renewal                                            |
+| `BONUS`            | CREDIT         | Promotional credits (typically has `expiresAt`)                                         |
+| `REFERRAL`         | CREDIT         | Credits earned by referring a new user                                                  |
+| `DISPUTE_REVERSAL` | CREDIT         | Permanent non-expiring credit restoration issued when BreathAway wins a dispute (`WON`) |
+| `ADMIN`            | CREDIT / DEBIT | Manual platform-administrator adjustment                                                |
+| `LIKE_USAGE`       | DEBIT          | Credits spent to send a like or super-like                                              |
+| `REFUND`           | DEBIT          | Proportional credit clawback after a web payment refund (clamped at balance `0`)        |
+| `CHARGEBACK`       | DEBIT          | Credit clawback triggered when a customer opens a payment dispute / chargeback          |
+| `EXPIRED`          | DEBIT          | Cron-inserted row that closes the books on an expired bundle's unused remainder         |
 
 > [!NOTE]
 > The `EXPIRED` source is **not a spend**. It is a bookkeeping row that the background cron inserts so that the ledger audit trail is complete. `getBalance` explicitly excludes these rows from its debit sum to prevent double-counting.
@@ -400,13 +403,15 @@ To guarantee 100% financial consistency across all layers:
 
 ## 🏗 Architecture Decisions
 
-| Decision                                                | Rationale                                                                                                                                                                    |
-| :------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| FIFO in `getBalance`, not aggregate                     | Aggregate is bundle-blind: cannot determine which debit was charged against which bundle, producing wrong results when some bundles have expired                             |
-| `getBalance` is cron-independent                        | The Pub/Sub fan-out pipeline can be delayed hours by backlog or misconfiguration; balance correctness must not depend on it                                                  |
-| `EXPIRED` DEBITs excluded from `getBalance`             | Including them would double-deduct: the expired bundle's CREDIT is already excluded; subtracting the EXPIRED DEBIT again would produce a negative balance                    |
-| Cron includes `EXPIRED` DEBITs in its own `totalDebits` | How idempotency works: existing EXPIRED rows inflate `totalDebits`, making bundles appear fully consumed → `unusedAmount = 0` → no duplicate row                             |
-| `getExpiringCredits` powers `handleExpiryWarningBatch`  | Guarantees warning notifications match the app UI and `getBalance()` with single-source-of-truth FIFO allocation, eliminating `EXPIRED` double-deduction                     |
-| Per-user `SELECT ... FOR UPDATE` row lock               | Serializes concurrent `consumeCredits()` calls inside `$transaction` (`SELECT id FROM "User" WHERE id = $1 FOR UPDATE`) to eliminate `READ COMMITTED` TOCTOU double-spending |
-| Fan-out via Pub/Sub                                     | Synchronous processing of all users at once would block the API and timeout on large user bases                                                                              |
-| Append-only ledger                                      | Immutable audit trail; balances are always fully derivable from history; no risk of cached balance drift                                                                     |
+| Decision                                                | Rationale                                                                                                                                                                                                                                                                       |
+| :------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| FIFO in `getBalance`, not aggregate                     | Aggregate is bundle-blind: cannot determine which debit was charged against which bundle, producing wrong results when some bundles have expired                                                                                                                                |
+| `getBalance` is cron-independent                        | The Pub/Sub fan-out pipeline can be delayed hours by backlog or misconfiguration; balance correctness must not depend on it                                                                                                                                                     |
+| `EXPIRED` DEBITs excluded from `getBalance`             | Including them would double-deduct: the expired bundle's CREDIT is already excluded; subtracting the EXPIRED DEBIT again would produce a negative balance                                                                                                                       |
+| `REFUND` & `CHARGEBACK` clawbacks floor balance at `0`  | `revokeCreditsForPaymentEvent` locks the `User` row (`FOR UPDATE`), deducts `min(maxAmount, availableBalance)`, and returns any unrecovered `shortfall` + reverse-chronological `LIKE_USAGE` `referenceId`s so chargeback handling can void only likes funded by unpaid credits |
+| `DISPUTE_REVERSAL` credit restoration on `WON` disputes | `restoreCreditsForDisputeWin` issues a non-expiring `CREDIT` row (`source = DISPUTE_REVERSAL`) linked to the `PaymentDispute` ID when BreathAway wins a dispute or cannot safely re-open a voided like/match                                                                    |
+| Cron includes `EXPIRED` DEBITs in its own `totalDebits` | How idempotency works: existing EXPIRED rows inflate `totalDebits`, making bundles appear fully consumed → `unusedAmount = 0` → no duplicate row                                                                                                                                |
+| `getExpiringCredits` powers `handleExpiryWarningBatch`  | Guarantees warning notifications match the app UI and `getBalance()` with single-source-of-truth FIFO allocation, eliminating `EXPIRED` double-deduction                                                                                                                        |
+| Per-user `SELECT ... FOR UPDATE` row lock               | Serializes concurrent `consumeCredits()` calls inside `$transaction` (`SELECT id FROM "User" WHERE id = $1 FOR UPDATE`) to eliminate `READ COMMITTED` TOCTOU double-spending                                                                                                    |
+| Fan-out via Pub/Sub                                     | Synchronous processing of all users at once would block the API and timeout on large user bases                                                                                                                                                                                 |
+| Append-only ledger                                      | Immutable audit trail; balances are always fully derivable from history; no risk of cached balance drift                                                                                                                                                                        |

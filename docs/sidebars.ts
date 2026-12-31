@@ -143,6 +143,22 @@ const sidebars: SidebarsConfig = {
     },
   ],
 
+  // Admin Tab Sidebar - Operational playbooks, financial controls, and admin guides
+  adminSidebar: [
+    {
+      type: 'category',
+      label: 'Operations & Governance',
+      collapsed: false,
+      items: ['admin/overview', 'admin/payments'],
+    },
+    {
+      type: 'category',
+      label: 'Platform Administration',
+      collapsed: false,
+      items: ['modules/subscription-plans-admin', 'modules/admin'],
+    },
+  ],
+
   // Spec Tab Sidebar - Product specifications, PRD standards, templates, and living feature requirements
   specSidebar: [
     {

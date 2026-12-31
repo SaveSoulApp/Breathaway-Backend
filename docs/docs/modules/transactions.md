@@ -4,14 +4,15 @@ sidebar_position: 21
 
 # Transactions Module
 
-The `TransactionsModule` owns the gateway-agnostic canonical ledger of every inbound monetary event across all payment providers (RevenueCat, Razorpay, Cashfree, Decentro), enforcing webhook idempotency, PII sanitization, and GDPR-compliant anonymized retention.
+The `TransactionsModule` owns the gateway-agnostic canonical ledger of every inbound monetary event across all payment providers (RevenueCat, Razorpay, Cashfree, Stripe, Decentro), enforcing webhook idempotency, PII sanitization, and GDPR-compliant anonymized retention.
 
 ---
 
 ## 📋 Purpose & Responsibilities
 
-- **Canonical Purchase Reference**: Every `Transaction` ULID serves as the `referenceId` written into `CreditLedgerEntry` when credits are granted.
-- **Webhook Idempotency Guard**: Enforces a database unique constraint on `(gateway, gatewayTransactionId)` so redelivered payment webhooks surface as Prisma `P2002` instead of granting duplicate credits.
+- **Canonical Financial Reference**: Every `Transaction` ULID serves as the `referenceId` written into `CreditLedger` when credits are granted (`PURCHASE`) or clawed back (`REFUND`, `CHARGEBACK`).
+- **Webhook Idempotency Guard**: Enforces a database unique constraint on `(gateway, gatewayTransactionId, type)` (`@@unique([gateway, gatewayTransactionId, type])`) so redelivered payment, refund, and chargeback webhooks surface as Prisma `P2002` instead of granting or deducting duplicate credits — while allowing a single gateway payment ID to carry distinct `PURCHASE` and `CHARGEBACK` rows.
+- **Gateway Payment Lookup Helper**: Exposes `findOrderByGatewayPayment(...)` (matching via the `PURCHASE` transaction or falling back to `gatewayOrderId`) and `sanitizePayloadForStorage(...)` for `PaymentLifecycleService` and `PaymentRefund`/`PaymentDispute` archival.
 - **Unresolved Purchase Retention**: Allows `userId` to be `null` when a gateway webhook arrives before or without a resolved local user, retaining `gatewayUserId` for manual or asynchronous reconciliation rather than silently dropping revenue events.
 - **Recursive PII Sanitization**: Strips contact fields (`email`, `phone`, `phone_number`, `display_name`, `contact`, `subscriber_attributes`) from `rawPayload` at every object nesting depth before persisting diagnostics.
 - **GDPR Article 17(3)(b) Anonymized Retention**: Stamps `userPhoneHash` (32-byte `Bytes @db.ByteA` HMAC-SHA-256) at transaction creation time and retains financial records anonymously (`userId = null`) upon account deletion.
@@ -55,20 +56,20 @@ sequenceDiagram
 
 ## 🗄️ Data Model & Key Fields
 
-| Column                 | Type                     | Purpose                                                                                                |
-| :--------------------- | :----------------------- | :----------------------------------------------------------------------------------------------------- |
-| `id`                   | `String` (ULID)          | Internal canonical transaction ID referenced by `CreditLedgerEntry.referenceId`.                       |
-| `userId`               | `String?`                | Nullable FK (`onDelete: SetNull`) enabling unresolved webhooks and post-deletion audit retention.      |
-| `userPhoneHash`        | `Bytes? @db.ByteA`       | 32-byte HMAC-SHA-256 digest of the user's phone credential for anonymized dispute reconciliation.      |
-| `gateway`              | `PaymentGateway`         | Originating payment provider (`REVENUECAT`, `RAZORPAY`, `CASHFREE`, `DECENTRO`).                       |
-| `gatewayTransactionId` | `String`                 | Gateway-assigned transaction ID; paired with `gateway` in `@@unique([gateway, gatewayTransactionId])`. |
-| `gatewayEventId`       | `String?`                | Diagnostic event ID (not used for deduplication because retries reuse event IDs).                      |
-| `gatewayUserId`        | `String?`                | Raw user handle reported by the gateway before internal account resolution.                            |
-| `type` / `status`      | Enums                    | `TransactionType` (`PURCHASE`, etc.) and `TransactionStatus` (`COMPLETED`, etc.).                      |
-| `environment`          | `TransactionEnvironment` | `SANDBOX` or `PRODUCTION` — allows filtering test store activity from live revenue.                    |
-| `channel`              | `TransactionChannel?`    | Originating client channel (`IOS`, `ANDROID`, `WEB`) for direct financial reporting splits.            |
-| `amount` / `currency`  | `Decimal?` / `String?`   | Monetary amount (mapped to `number` in DTOs) and ISO-4217 currency code.                               |
-| `rawPayload`           | `Json?`                  | PII-scrubbed diagnostic payload (`sanitizePayload`); excluded from `TransactionResponseDto`.           |
+| Column                 | Type                     | Purpose                                                                                                                                                    |
+| :--------------------- | :----------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                   | `String` (ULID)          | Internal canonical transaction ID referenced by `CreditLedgerEntry.referenceId`.                                                                           |
+| `userId`               | `String?`                | Nullable FK (`onDelete: SetNull`) enabling unresolved webhooks and post-deletion audit retention.                                                          |
+| `userPhoneHash`        | `Bytes? @db.ByteA`       | 32-byte HMAC-SHA-256 digest of the user's phone credential for anonymized dispute reconciliation.                                                          |
+| `gateway`              | `PaymentGateway`         | Originating payment provider (`REVENUECAT`, `RAZORPAY`, `CASHFREE`, `STRIPE`, `DECENTRO`, `EASEBUZZ`).                                                     |
+| `gatewayTransactionId` | `String`                 | Gateway-assigned payment/refund ID; paired with `gateway` & `type` in `@@unique([gateway, gatewayTransactionId, type])`.                                   |
+| `gatewayEventId`       | `String?`                | Diagnostic event ID (not used for deduplication because retries reuse event IDs).                                                                          |
+| `gatewayUserId`        | `String?`                | Raw user handle reported by the gateway before internal account resolution.                                                                                |
+| `type` / `status`      | Enums                    | `TransactionType` (`PURCHASE`, `REFUND`, `CHARGEBACK`) and `TransactionStatus` (`PENDING`, `COMPLETED`, `FAILED`, `REFUNDED`, `DISPUTED`, `CHARGED_BACK`). |
+| `environment`          | `TransactionEnvironment` | `SANDBOX` or `PRODUCTION` — allows filtering test store activity from live revenue.                                                                        |
+| `channel`              | `TransactionChannel?`    | Originating client channel (`IOS`, `ANDROID`, `WEB`) for direct financial reporting splits.                                                                |
+| `amount` / `currency`  | `Decimal?` / `String?`   | Monetary amount (mapped to `number` in DTOs) and ISO-4217 currency code.                                                                                   |
+| `rawPayload`           | `Json?`                  | PII-scrubbed diagnostic payload (`sanitizePayload`); excluded from `TransactionResponseDto`.                                                               |
 
 ---
 

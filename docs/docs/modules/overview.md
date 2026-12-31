@@ -129,10 +129,10 @@ In-app economy, double-entry financial ledger, subscription tiers, and payment w
 - **[Credits Module](./credits.md)**: Double-entry ledger managing credit accounts, balance transactions, and credit spending.
 - **[Subscriptions Module](./subscriptions.md)**: In-app purchase (IAP) entitlement management for iOS StoreKit 2 and Google Play Billing, plus geo-localized pricing.
 - **[Subscription Plans Admin](./subscription-plans-admin.md)**: OIDC-protected plan catalog, regional pricing, promotional discounts, and bi-temporal price history.
-- **[Payments Module](./payments.md)**: Dynamic gateway orchestration (Razorpay, Cashfree), regional routing steps, and autonomous reconciliation.
-- **[Transactions Module](./transactions.md)**: Canonical, PII-sanitized purchase ledger with `(gateway, gatewayTransactionId)` webhook idempotency and GDPR anonymized retention.
-- **[Webhooks Module](./webhooks.md)**: Cryptographically verified webhook receivers for Cashfree, Razorpay, RevenueCat, Meta (WhatsApp/Instagram), and Google Play RTDN.
-- **[Admin & Admin Security Modules](./admin.md)**: Google OIDC + GCP IAM administrative operations, `@RequireAdminTotp` step-up verification (`AdminSecurityModule`), account teardown, credit adjustments, and non-production database utilities.
+- **[Payments Module](./payments.md)**: Dynamic gateway orchestration (Razorpay, Cashfree, Stripe), regional routing steps, refund & chargeback lifecycles, lossless `PaymentOrderEvent` timelines, and autonomous Cloud Scheduler reconciliation.
+- **[Transactions Module](./transactions.md)**: Canonical, PII-sanitized financial ledger (`PURCHASE`, `REFUND`, `CHARGEBACK`) with `(gateway, gatewayTransactionId, type)` webhook idempotency and GDPR anonymized retention.
+- **[Webhooks Module](./webhooks.md)**: Cryptographically verified webhook receivers for Stripe, Razorpay, Cashfree, RevenueCat, Meta (WhatsApp/Instagram), and Google Play RTDN (purchases, failures, refunds, and disputes).
+- **[Admin & Admin Security Modules](./admin.md)**: Google OIDC + GCP IAM administrative operations, `@RequireAdminTotp` step-up verification (`AdminSecurityModule`), account teardown, credit adjustments, payment/dispute timelines, and non-production database utilities (see also [Admin Operations Hub](../admin/overview.md)).
 
 ---
 

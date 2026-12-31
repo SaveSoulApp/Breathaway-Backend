@@ -4,18 +4,22 @@ sidebar_position: 21
 
 # Payments Module
 
-The `PaymentsModule` orchestrates provider-agnostic payment processing for the web application, managing order creation, client checkout dispatch, server-side signature verification, idempotency tracking, and autonomous reconciliation.
+The `PaymentsModule` orchestrates provider-agnostic payment processing for the web application, managing order creation, client checkout dispatch, server-side signature verification, idempotency tracking, post-payment refund and chargeback lifecycles, lossless order event timelines, and autonomous reconciliation.
+
+> **Operations & Admin Playbook:** For non-technical payment state walkthroughs, refund vs. chargeback evaluation checklists, and step-by-step investigation instructions, see **[Payments, Refunds & Chargebacks (Admin Guide)](../admin/payments.md)**.
 
 ---
 
 ## 📋 Purpose & Responsibilities
 
-- **Checkout Initialization**: Resolves localized pricing and dynamic provider routes, initiating payment orders at external gateways.
+- **Checkout Initialization**: Resolves localized pricing and dynamic provider routes, initiating payment orders at external gateways (`RAZORPAY`, `CASHFREE`, `STRIPE`).
 - **Provider Action Dispatch**: Emits a discriminated `action` object (`sdk`, `redirect`, `form_post`) instructing dumb client applications how to render checkout UI without hardcoded gateway logic.
-- **Cryptographic Signature Verification**: Validates gateway callbacks using HMAC-SHA256 and constant-time string comparisons.
+- **Cryptographic Signature Verification**: Validates gateway callbacks using HMAC-SHA256 and constant-time string comparisons (or server-side status confirmation).
 - **Atomic Credit Fulfillment**: Coordinates with `TransactionsModule` and `CreditsModule` in a unified database transaction to grant credit balances on successful purchases.
-- **Autonomous Reconciliation**: Background cron sweeper that inspects stale `PENDING` orders, settling captured transactions and expiring abandoned ones.
-- **Decoupled Domain Communication**: Emits `PAYMENT_COMPLETED_EVENT` upon fulfillment to drive asynchronous receipt delivery and audit logging.
+- **Refund & Chargeback Lifecycle (`PaymentLifecycleService`)**: Processes inbound gateway refund and dispute (`OPEN`, `WON`, `LOST`) webhooks with proportional/safe credit clawbacks (`CreditSource.REFUND` / `CHARGEBACK`), targeted shortfall like/match voiding, dispute `WON` restorations (`DISPUTE_REVERSAL`), account suspension holds, and immutable `PaymentOrderEvent` timelines.
+- **Admin Traceability (`PaymentsAdminController`)**: Registered in `AdminModule` (to remain excluded from public Swagger) under `/api/v1/admin/payments` to expose full order timelines and paginated dispute queues behind Google OIDC + Tier 2 `@RequireAdminTotp('session')`.
+- **Autonomous Reconciliation**: Cloud Scheduler-triggered sweeper (`POST /api/v1/internal/jobs/reconcile-payments`) that inspects stale `PENDING` orders, settles captured transactions, and expires abandoned ones.
+- **Decoupled Domain Communication**: Emits `PAYMENT_COMPLETED_EVENT`, `PAYMENT_REFUNDED_EVENT`, `PAYMENT_DISPUTED_EVENT`, and `PAYMENT_DISPUTE_RESOLVED_EVENT` strictly post-commit to drive asynchronous receipt delivery and audit logging.
 
 ---
 
@@ -38,10 +42,14 @@ src/modules/payments/
 │       ├── route-already-exists.exception.ts       # 409: Route exists for [country, gateway]
 │       ├── route-not-found.exception.ts            # 404: Route ID not found
 │       └── index.ts                                # Barrel export
+├── constants/
+│   ├── payments-throttle.constants.ts             # Multi-tier @Throttle configurations
+│   └── index.ts
 ├── dto/
 │   ├── request/
 │   │   ├── create-order.request.dto.ts            # Body: { planId }
 │   │   ├── create-payment-route.request.dto.ts    # Body: { countryCode, gateway, priority, ... }
+│   │   ├── list-payment-disputes-query.request.dto.ts # Query: { page, limit, status, gateway, userId, paymentOrderId }
 │   │   ├── list-payment-routes-query.request.dto.ts # Query: { countryCode, enabled, gateway }
 │   │   ├── reorder-payment-routes.request.dto.ts  # Body: { countryCode, routeIds: [...] }
 │   │   ├── update-payment-route.request.dto.ts    # Body: { priority, enabled, minAmount, ... }
@@ -49,10 +57,15 @@ src/modules/payments/
 │   ├── response/
 │   │   ├── create-order.response.dto.ts           # Response: { orderId, provider, action }
 │   │   ├── order-status.response.dto.ts           # Response: { status, creditsGranted }
+│   │   ├── payment-dispute.response.dto.ts        # Response: { id, paymentOrderId, status, creditsRevoked, ... }
+│   │   ├── payment-order-timeline.response.dto.ts # Response: { order, refunds, disputes, events }
 │   │   └── payment-route.response.dto.ts          # Response: { id, countryCode, gateway, priority, ... }
 │   └── index.ts                                   # Barrel export
 ├── events/
-│   ├── payment-completed.event.ts                 # Strongly typed domain event
+│   ├── payment-completed.event.ts                 # Post-commit fulfillment event
+│   ├── payment-dispute-opened.event.ts            # Post-commit dispute OPEN event
+│   ├── payment-dispute-resolved.event.ts          # Post-commit dispute WON/LOST event
+│   ├── payment-refunded.event.ts                  # Post-commit refund event
 │   └── index.ts
 ├── gateways/
 │   ├── cashfree/
@@ -65,18 +78,22 @@ src/modules/payments/
 │   └── index.ts
 ├── tests/
 │   ├── cashfree.gateway.spec.ts                   # Cashfree adapter & session creation tests
+│   ├── payment-lifecycle.service.spec.ts          # Refunds, disputes, like voiding/restoration & timelines
 │   ├── payment-routes-admin.controller.spec.ts    # Route management controller tests
 │   ├── payment-routes.service.spec.ts             # Route CRUD, re-ranking & validation tests
+│   ├── payments-admin.controller.spec.ts          # Admin timeline & dispute listing controller tests
 │   ├── payments.controller.spec.ts                # HTTP endpoint & controller unit tests
 │   ├── payments.service.spec.ts                   # Core business logic & transaction tests
-│   ├── payments.reconciliation.spec.ts            # Cron polling & stale order sweep tests
+│   ├── payments.reconciliation.spec.ts            # Cloud Scheduler polling & stale order sweep tests
 │   ├── razorpay.gateway.spec.ts                   # Gateway adapter & signature tests
 │   └── stripe.gateway.spec.ts                     # Stripe Embedded Checkout & webhook event tests
-├── payment-routes-admin.controller.ts             # REST controller for route administration
+├── payment-lifecycle.service.ts                   # Refunds, chargebacks, like/match void/restore & timeline service
+├── payment-routes-admin.controller.ts             # Admin REST controller for route administration
 ├── payment-routes.service.ts                      # Route management & atomic priority engine
+├── payments-admin.controller.ts                   # Admin REST controller for timelines & disputes (mounted in AdminModule)
 ├── payments.controller.ts                         # REST controller exposing public endpoints
 ├── payments.service.ts                            # Core fulfillment & order orchestration
-├── payments.reconciliation.ts                     # Background @Cron reconciliation engine
+├── payments.reconciliation.ts                     # Cloud Scheduler reconciliation engine
 └── payments.module.ts                             # NestJS feature module configuration
 ```
 
@@ -93,10 +110,27 @@ Tracks the lifecycle state of a payment order:
 - **`PENDING`**: Initial order created at the gateway, waiting for customer payment.
 - **`PAID`**: Payment captured and verified; credits granted to user account.
 - **`FAILED`**: Payment failed, declined, or cancelled by the user.
-- **`EXPIRED`**: Order was not completed within the 30-minute validity window.
-- **`REFUNDED`**: Payment was refunded after capture.
+- **`EXPIRED`**: Order was not completed within the reconciliation expiry window (60-minute soft expiry / 120-minute hard ceiling).
+- **`PARTIALLY_REFUNDED`**: One or more partial refunds processed (`0 < cumulativeRefunds < order.amount`).
+- **`REFUNDED`**: Cumulative refunded amount reached or exceeded `order.amount`.
+- **`DISPUTED`**: An active customer chargeback / dispute (`DisputeStatus.OPEN`) is underway.
+- **`CHARGED_BACK`**: BreathAway lost a payment dispute (`DisputeStatus.LOST`).
 
-### 2. PaymentGateway
+### 2. DisputeStatus
+
+Uses BreathAway's business perspective consistently in both database rows and Admin APIs:
+
+- **`OPEN`**: Dispute/chargeback opened by the customer and currently under bank/gateway review.
+- **`WON`**: BreathAway won the dispute (funds retained).
+- **`LOST`**: BreathAway lost the dispute (funds clawed back by issuer).
+
+### 3. PaymentOrderEventType
+
+Append-only audit trail milestones persisted in `PaymentOrderEvent`:
+
+`ORDER_CREATED`, `PAYMENT_CAPTURED`, `PAYMENT_FAILED`, `PAYMENT_EXPIRED`, `REFUND_PROCESSED`, `DISPUTE_OPENED`, `CREDITS_REVOKED`, `LIKES_VOIDED`, `LIKES_RESTORED`, `ACCOUNT_SUSPENDED`, `DISPUTE_WON`, `DISPUTE_LOST`, `CREDITS_RESTORED`, `ACCOUNT_RESTORED`.
+
+### 4. PaymentGateway
 
 Supported gateway providers:
 
@@ -496,11 +530,11 @@ export interface PaymentGatewayAdapter {
 
 The frontend branches solely on `action.type`, keeping checkout UI decoupled:
 
-| Action Type     | Typical Gateways         | Frontend Handling                                         | Action Payload Fields                                    |
-| :-------------- | :----------------------- | :-------------------------------------------------------- | :------------------------------------------------------- |
+| Action Type     | Typical Gateways           | Frontend Handling                                                | Action Payload Fields                                                    |
+| :-------------- | :------------------------- | :--------------------------------------------------------------- | :----------------------------------------------------------------------- |
 | **`sdk`**       | Razorpay, Cashfree, Stripe | Opens client SDK / Embedded Checkout using key or session secret | `keyId`, `gatewayOrderId`, `prefill`, `paymentSessionId`, `clientSecret` |
-| **`redirect`**  | Decentro, UPI Intent     | Redirects browser window to hosted checkout               | `url`                                                    |
-| **`form_post`** | NetBanking / Legacy Bank | Injects and submits a hidden HTML form                    | `url`, `fields: Record<string, string>`                  |
+| **`redirect`**  | Decentro, UPI Intent       | Redirects browser window to hosted checkout                      | `url`                                                                    |
+| **`form_post`** | NetBanking / Legacy Bank   | Injects and submits a hidden HTML form                           | `url`, `fields: Record<string, string>`                                  |
 
 ---
 
@@ -523,7 +557,13 @@ this.eventEmitter.emit(
 );
 ```
 
-The centralized `NotificationEventsListener` (`src/modules/notifications/listeners/notification-events.listener.ts`) listens asynchronously:
+In addition to `PAYMENT_COMPLETED_EVENT`, `PaymentLifecycleService` emits three post-commit lifecycle domain events via `enqueuePostCommit(tx, ...)`:
+
+- **`PAYMENT_REFUNDED_EVENT`** (`PaymentRefundedEvent`): Fired after `processRefund` commits a `PaymentRefund` and `REFUND` transaction (`userId`, `orderId`, `refundId`, `refundTransactionId`, `amount`, `currency`, `creditsRevoked`, `isFullRefund`).
+- **`PAYMENT_DISPUTED_EVENT`** (`PaymentDisputedEvent`): Fired after a dispute is opened (`userId`, `orderId`, `disputeId`, `gatewayDisputeId`, `amount`, `currency`, `creditsRevoked`, `likesVoidedCount`, `matchesVoidedCount`, `accountHeld`).
+- **`PAYMENT_DISPUTE_RESOLVED_EVENT`** (`PaymentDisputeResolvedEvent`): Fired when a dispute closes as `WON` or `LOST` (`userId`, `orderId`, `disputeId`, `status`, `creditsRestored`, `likesRestoredCount`, `matchesRestoredCount`, `accountRestored`).
+
+The centralized `NotificationEventsListener` (`src/modules/notifications/listeners/notification-events.listener.ts`) listens asynchronously to `PAYMENT_COMPLETED_EVENT`:
 
 ```typescript
 @OnEvent(PAYMENT_COMPLETED_EVENT, { async: true })
@@ -531,6 +571,45 @@ async handlePaymentCompleted(event: PaymentCompletedEvent): Promise<void> {
   // Dispatches payment confirmation email and in-app notification
 }
 ```
+
+---
+
+## ⚖️ Post-Payment Lifecycle: Refunds, Disputes & Traceability (`PaymentLifecycleService`)
+
+Post-purchase financial movements are orchestrated by `PaymentLifecycleService` (`src/modules/payments/payment-lifecycle.service.ts`) inside `runInTransactionWithPostCommit`, locking the parent `PaymentOrder` row (`SELECT id FROM "PaymentOrder" WHERE id = ... FOR UPDATE`) to serialize concurrent webhook deliveries.
+
+### 1. Refunds (`processRefund`)
+
+- **Input & Idempotency**: Rejects non-positive amounts (`amount <= 0`). Deduplicates by `(gateway, gatewayRefundId)` on `PaymentRefund` (handling `P2002` safely) and records a `TransactionType.REFUND` row (`@@unique([gateway, gatewayTransactionId, type])`) linked back via `PaymentRefund.refundTransactionId`.
+- **Proportional Credit Clawback**: Computes `Math.floor(creditsGranted * (refundAmount / order.amount))`, capped by remaining un-revoked credits for that order (accounting for prior refunds and any prior dispute clawbacks), and calls `CreditsService.revokeCreditsForPaymentEvent(..., CreditSource.REFUND)` which clamps balance at `0`.
+- **Double-Clawback Prevention**: If the order already has an `OPEN` or `LOST` dispute (e.g., Stripe auto-emitting `charge.refunded` on a lost dispute), `processRefund` skips credit clawback to avoid deducting twice.
+- **No Punitive Side Effects**: Refunds never void likes, never dissolve matches, and never suspend the user account.
+- **Order Status**: Transitions `PAID` / `PARTIALLY_REFUNDED` -> `PARTIALLY_REFUNDED` until cumulative refunded amount reaches `order.amount` (`REFUNDED`). If the order is currently `DISPUTED` or `CHARGED_BACK`, its primary status stays locked to the dispute state while the refund ledger row is recorded.
+
+### 2. Customer Chargebacks / Disputes (`processDispute`)
+
+Disputes progress through `'OPEN'`, `'WON'` (BreathAway won), and `'LOST'` (BreathAway lost):
+
+- **`OPEN` (`handleDisputeOpened`)**:
+  1. Deduplicates by `(gateway, gatewayDisputeId)` on `PaymentDispute` and creates a `TransactionType.CHARGEBACK` (`TransactionStatus.DISPUTED`) record.
+  2. Transitions `PaymentOrder.status` -> `DISPUTED` and marks the original `PURCHASE` transaction `DISPUTED`.
+  3. Revokes unspent credits via `CreditsService.revokeCreditsForPaymentEvent(..., CreditSource.CHARGEBACK)` up to the order's remaining un-revoked credits.
+  4. **Targeted Like & Match Voiding**: When `creditsRevoked < creditsRequested`, computes `maxLikesToVoid = Math.floor(shortfall / LikesConfig.CREDITS_PER_LIKE)`, scans reverse-chronological `LIKE_USAGE` entries covering that shortfall, batch-marks matching `PENDING`/`MATCHED` active likes as `LikeStatus.VOIDED`, dissolves any linked active `Match` (`MatchStatus.UNMATCHED`, `deletedAt = now`, counterpart like `LikeStatus.VOIDED` with zero counterpart credit penalty), and persists `voidedLikeSnapshots` in `PaymentDispute` for exact reversal.
+  5. **Temporary Account Hold**: If the user is `ACTIVE` (or suspended without overriding an unrelated moderation hold) and not `BANNED`, updates `User.status = SUSPENDED` (`statusReason: 'Payment dispute opened (<gatewayDisputeId>)'`), revokes all active `UserSession` rows, and calls `JwtAuthCacheService.revokeAllBefore` + `revokeUser` post-commit.
+- **`WON` (`handleDisputeClosed` -> `DisputeStatus.WON`)**:
+  - Out-of-order `WON` (no prior `PaymentDispute` record): inserts terminal `PaymentDispute (WON)` + `DISPUTE_WON` event without suspending the user or touching likes/credits.
+  - Normal `OPEN -> WON`: restores `creditsRevoked` via `CreditsService.restoreCreditsForDisputeWin(..., CreditSource.DISPUTE_REVERSAL)`; restores `voidedLikeSnapshots` back to `PENDING` or `MATCHED` + `MatchStatus.ACTIVE` (skipping cleanly and granting `LikesConfig.CREDITS_PER_LIKE` fallback credits instead if blocked via `BlocksService.getBlockedPartnerIds` or user inactive/deleted); recalculates `PaymentOrder.status` (`resolvePostDisputeOrderStatus`); and lifts `SUSPENDED -> ACTIVE` only if `accountHeld === true`, `statusReason` matches the dispute hold, and the user has zero other `OPEN` or prior `LOST` disputes.
+- **`LOST` (`handleDisputeClosed` -> `DisputeStatus.LOST`)**:
+  - If `LOST` arrives out-of-order before `OPEN`, runs `handleDisputeOpened` first to claw back credits/likes and establish the hold, then closes `PaymentDispute.status = LOST`, transitions `PaymentOrder.status` and original `PURCHASE` `Transaction.status` to `CHARGED_BACK` (if no other `OPEN` dispute exists), and leaves `User.status = SUSPENDED` for manual admin review.
+
+### 3. Admin Traceability Endpoints (`PaymentsAdminController`)
+
+Hosted in `AdminModule` (`src/modules/payments/payments-admin.controller.ts`) under `/api/v1/admin/payments`, requiring `AdminOidcAuthGuard` + `@RequireAdminTotp('session')`:
+
+| Method & Path                                         | Query / Param DTO                                                                                | Response DTO                          | Purpose                                                                                                                              |
+| :---------------------------------------------------- | :----------------------------------------------------------------------------------------------- | :------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/admin/payments/orders/:orderId/timeline` | `ParseUlidPipe` on `:orderId`                                                                    | `PaymentOrderTimelineResponseDto`     | Returns `order` summary, `refunds`, `disputes`, and chronological `PaymentOrderEvent` records (`ORDER_CREATED`..`ACCOUNT_RESTORED`). |
+| `GET /api/v1/admin/payments/disputes`                 | `ListPaymentDisputesQueryDto` (`page`, `limit`, `status`, `gateway`, `userId`, `paymentOrderId`) | `PaginatedPaymentDisputesResponseDto` | Lists paginated `PaymentDispute` records filterable by status (`OPEN`, `WON`, `LOST`), gateway, user ULID, or order ULID.            |
 
 ---
 
@@ -571,18 +650,18 @@ To safeguard upstream payment gateway quotas (Razorpay and Cashfree API limits),
 
 All runtime secrets and parameters are retrieved via NestJS `ConfigService` and validated against `envValidationSchema` (`src/config/env.validation.ts`). When running in `NODE_ENV === 'production'`, all primary payment gateway credentials are strictly **required at startup**, failing fast during container boot if any secret is missing from Secret Manager:
 
-| Variable Name             | Environment    | Description                                                         | Production Requirement   |
-| :------------------------ | :------------- | :------------------------------------------------------------------ | :----------------------- |
-| `RAZORPAY_KEY_ID`         | Sandbox / Prod | Publishable key surfaced to client SDK.                             | **Required**             |
-| `RAZORPAY_KEY_SECRET`     | Sandbox / Prod | Secret key for order creation & signature verification.             | **Required**             |
-| `RAZORPAY_WEBHOOK_SECRET` | Sandbox / Prod | Shared secret for validating inbound webhook HMAC.                  | **Required**             |
-| `CASHFREE_APP_ID`         | Sandbox / Prod | Cashfree App ID / Client ID for PG orders API.                      | **Required**             |
-| `CASHFREE_SECRET_KEY`     | Sandbox / Prod | Cashfree Secret Key for PG API and webhook HMAC verification.       | **Required**             |
-| `STRIPE_PUBLISHABLE_KEY`  | Sandbox / Prod | Stripe Publishable Key (`pk_...`) for Embedded Checkout SDK.        | **Required**             |
-| `STRIPE_SECRET_KEY`       | Sandbox / Prod | Stripe Restricted/Secret Key (`rk_...` / `sk_...`) for Checkout API.| **Required**             |
-| `STRIPE_WEBHOOK_SECRET`   | Sandbox / Prod | Stripe destination signing secret (`whsec_...`) for webhooks.       | **Required**             |
-| `DEFAULT_COUNTRY_CODE`    | All            | Fallback ISO-3166-1 alpha-2 code when geolocation or routing fails. | Optional (default: `US`) |
-| `CREDIT_EXPIRY_DAYS`      | All            | Default validity duration for granted credits if plan specifies 0.  | Optional (default: `90`) |
+| Variable Name             | Environment    | Description                                                          | Production Requirement   |
+| :------------------------ | :------------- | :------------------------------------------------------------------- | :----------------------- |
+| `RAZORPAY_KEY_ID`         | Sandbox / Prod | Publishable key surfaced to client SDK.                              | **Required**             |
+| `RAZORPAY_KEY_SECRET`     | Sandbox / Prod | Secret key for order creation & signature verification.              | **Required**             |
+| `RAZORPAY_WEBHOOK_SECRET` | Sandbox / Prod | Shared secret for validating inbound webhook HMAC.                   | **Required**             |
+| `CASHFREE_APP_ID`         | Sandbox / Prod | Cashfree App ID / Client ID for PG orders API.                       | **Required**             |
+| `CASHFREE_SECRET_KEY`     | Sandbox / Prod | Cashfree Secret Key for PG API and webhook HMAC verification.        | **Required**             |
+| `STRIPE_PUBLISHABLE_KEY`  | Sandbox / Prod | Stripe Publishable Key (`pk_...`) for Embedded Checkout SDK.         | **Required**             |
+| `STRIPE_SECRET_KEY`       | Sandbox / Prod | Stripe Restricted/Secret Key (`rk_...` / `sk_...`) for Checkout API. | **Required**             |
+| `STRIPE_WEBHOOK_SECRET`   | Sandbox / Prod | Stripe destination signing secret (`whsec_...`) for webhooks.        | **Required**             |
+| `DEFAULT_COUNTRY_CODE`    | All            | Fallback ISO-3166-1 alpha-2 code when geolocation or routing fails.  | Optional (default: `US`) |
+| `CREDIT_EXPIRY_DAYS`      | All            | Default validity duration for granted credits if plan specifies 0.   | Optional (default: `90`) |
 
 ---
 
@@ -591,8 +670,10 @@ All runtime secrets and parameters are retrieved via NestJS `ConfigService` and 
 The module ships with comprehensive unit tests for all components:
 
 - **`payments.controller.spec.ts`**: Tests controller delegation, parameter mapping, `@ClientIp()` extraction, and response DTO formatting.
-- **`payments.service.spec.ts`**: Tests server-side price derivation, IP geolocation resolution, atomic Prisma `$transaction` execution, duplicate event idempotency (P2002/P2025), and domain event emissions.
-- **`payments.reconciliation.spec.ts`**: Tests stale order polling (>15 min), auto-expiration of orders (>60 min), gateway status synchronization, and concurrent race-condition absorption.
+- **`payments-admin.controller.spec.ts`**: Tests `/api/v1/admin/payments/orders/:orderId/timeline` and `/api/v1/admin/payments/disputes` delegation, query parsing, and serialization.
+- **`payments.service.spec.ts`**: Tests server-side price derivation, IP geolocation resolution, atomic Prisma `$transaction` execution, duplicate event idempotency (P2002/P2025), `ORDER_CREATED` / `PAYMENT_CAPTURED` / `PAYMENT_FAILED` timeline events, and domain event emissions.
+- **`payment-lifecycle.service.spec.ts`**: Tests partial/full refunds, double-clawback dispute protection, chargeback `OPEN`/`WON`/`LOST` transitions, reverse-chronological shortfall like/match voiding & restoration, blocked/inactive counterpart fallback credits, repeat-disputer suspension guard, out-of-order `WON`/`LOST`, and lossless timeline timelines.
+- **`payments.reconciliation.spec.ts`**: Tests stale order polling (>15 min), auto-expiration of orders (60m soft / 120m hard ceiling), gateway status synchronization, and concurrent race-condition absorption.
 - **`razorpay.gateway.spec.ts`**: Tests Razorpay SDK parameter construction, order translation, HMAC-SHA256 signature verification, and gateway status normalization.
 - **`cashfree.gateway.spec.ts`**: Tests Cashfree SDK initialization, `order_meta.return_url` derivation from `APP_URL`, decimal currency translation (`params.amount / 100`), payment session ID generation, order status mapping (`PAID` -> `CAPTURED`), and captured payment ID resolution.
 - **`stripe.gateway.spec.ts`**: Tests Stripe Embedded Checkout (`ui_mode: 'embedded_page'`) session creation with `idempotencyKey`, `billing_address_collection: 'required'`, zero-decimal currency scaling (`JPY`), order status mapping, `payment_intent` resolution, and `constructWebhookEvent` signature verification.

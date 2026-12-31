@@ -18,16 +18,16 @@ The `WebhooksModule` receives incoming, automated event payloads dispatched from
 
 ## 🔌 Supported Webhook Ingress Endpoints
 
-| Endpoint                                     | Provider    | Guard / Authentication                                | Handled Events                                                                                    |
-| :------------------------------------------- | :---------- | :---------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
-| `POST /api/v1/webhooks/payments/cashfree`    | Cashfree PG | `CashfreeWebhookGuard` (HMAC-SHA256 Base64)           | `PAYMENT_SUCCESS_WEBHOOK`, `ORDER_PAID`, `PAYMENT_FAILED_WEBHOOK`, `PAYMENT_USER_DROPPED_WEBHOOK` |
-| `POST /api/v1/webhooks/payments/razorpay`    | Razorpay    | `RazorpayWebhookGuard` (HMAC-SHA256 Hex)              | `payment.captured`, `payment.failed` (premature `payment.authorized` is not fulfilled)            |
-| `POST /api/v1/webhooks/payments/stripe`      | Stripe      | `StripeWebhookGuard` (`stripe-signature` + rawBody)   | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired` |
-| `POST /api/v1/webhooks/revenuecat`           | RevenueCat  | `RevenueCatWebhookGuard` (HMAC-SHA256 rawBody)        | `NON_RENEWING_PURCHASE`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION` (sandbox rejected in prod) |
-| `POST /api/v1/subscriptions/webhooks/apple`  | Apple       | `AppleSubscriptionService` (StoreKit 2 JWS + Root CA) | `SUBSCRIBED`, `DID_RENEW`, `DID_CHANGE_RENEWAL_STATUS`, `EXPIRED`, `REFUND`, `REVOKE`             |
-| `POST /api/v1/subscriptions/webhooks/google` | Google Play | `GcpOidcAuthGuard` (Pub/Sub OIDC Bearer Token)        | Google Play RTDN `subscriptionNotification` events (re-verified via Google Play Developer API)    |
-| `GET /api/v1/webhooks/meta`                  | Meta        | Challenge token verification query                    | Handshake validation (`hub.challenge`)                                                            |
-| `POST /api/v1/webhooks/meta`                 | Meta        | `MetaWebhookGuard` (HMAC-SHA256 X-Hub-Signature-256)  | Inbound WhatsApp & Instagram messaging events (including message echo filtering)                  |
+| Endpoint                                     | Provider    | Guard / Authentication                                | Handled Events                                                                                                                                                                                                      |
+| :------------------------------------------- | :---------- | :---------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /api/v1/webhooks/payments/cashfree`    | Cashfree PG | `CashfreeWebhookGuard` (HMAC-SHA256 Base64)           | `PAYMENT_SUCCESS_WEBHOOK`, `ORDER_PAID`, `PAYMENT_FAILED_WEBHOOK`, `PAYMENT_USER_DROPPED_WEBHOOK`, `REFUND_STATUS_WEBHOOK` (`SUCCESS`), `DISPUTE_STATUS_WEBHOOK`                                                    |
+| `POST /api/v1/webhooks/payments/razorpay`    | Razorpay    | `RazorpayWebhookGuard` (HMAC-SHA256 Hex)              | `payment.captured`, `payment.failed` (premature `payment.authorized` is not fulfilled), `refund.processed`, `payment.dispute.created`, `payment.dispute.won`, `payment.dispute.lost`                                |
+| `POST /api/v1/webhooks/payments/stripe`      | Stripe      | `StripeWebhookGuard` (`stripe-signature` + rawBody)   | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` |
+| `POST /api/v1/webhooks/revenuecat`           | RevenueCat  | `RevenueCatWebhookGuard` (HMAC-SHA256 rawBody)        | `NON_RENEWING_PURCHASE`, `INITIAL_PURCHASE`, `RENEWAL`, `CANCELLATION` (sandbox rejected in prod)                                                                                                                   |
+| `POST /api/v1/subscriptions/webhooks/apple`  | Apple       | `AppleSubscriptionService` (StoreKit 2 JWS + Root CA) | `SUBSCRIBED`, `DID_RENEW`, `DID_CHANGE_RENEWAL_STATUS`, `EXPIRED`, `REFUND`, `REVOKE`                                                                                                                               |
+| `POST /api/v1/subscriptions/webhooks/google` | Google Play | `GcpOidcAuthGuard` (Pub/Sub OIDC Bearer Token)        | Google Play RTDN `subscriptionNotification` events (re-verified via Google Play Developer API)                                                                                                                      |
+| `GET /api/v1/webhooks/meta`                  | Meta        | Challenge token verification query                    | Handshake validation (`hub.challenge`)                                                                                                                                                                              |
+| `POST /api/v1/webhooks/meta`                 | Meta        | `MetaWebhookGuard` (HMAC-SHA256 X-Hub-Signature-256)  | Inbound WhatsApp & Instagram messaging events (including message echo filtering)                                                                                                                                    |
 
 ---
 
@@ -74,6 +74,10 @@ The Cashfree webhook listener processes order fulfillment and payment failure ev
   - Emits decoupled domain event `PAYMENT_COMPLETED_EVENT`.
 - **`PAYMENT_FAILED_WEBHOOK` / `PAYMENT_USER_DROPPED_WEBHOOK`**:
   - Updates `PaymentOrder` to `FAILED` without granting credits.
+- **`REFUND_STATUS_WEBHOOK` (`refund_status === 'SUCCESS'`)**:
+  - Converts decimal `refund_amount` to smallest integer currency unit (`Math.round(refund_amount * 100)`) and delegates to `PaymentsService.processRefund(...)`.
+- **`DISPUTE_STATUS_WEBHOOK`**:
+  - Maps Cashfree dispute statuses (`DISPUTE_CREATED`/`OPEN` -> `OPEN`, `DISPUTE_WON`/`MERCHANT_WON` -> `WON`, `DISPUTE_LOST`/`CHARGEBACK_DEBITED` -> `LOST`) and delegates to `PaymentsService.processDispute(...)`.
 - **Dashboard Test Pings & Unknown Events**:
   - Acknowledged with `200 OK` (`{ status: "ok" }`) without error, satisfying dashboard reachability tests.
 
@@ -113,8 +117,8 @@ In addition to `/api/v1/webhooks/*`, store billing webhooks are hosted on `Subsc
 
 ### Handlers & DTOs
 
-- **`CashfreePaymentHandler` (`src/modules/webhooks/handlers/cashfree-payment.handler.ts`)**: Atomic fulfillment for Cashfree capture events.
-- **`RazorpayPaymentHandler` (`src/modules/webhooks/handlers/razorpay-payment.handler.ts`)**: Atomic fulfillment for Razorpay capture events.
-- **`StripePaymentHandler` (`src/modules/webhooks/handlers/stripe-payment.handler.ts`)**: Atomic fulfillment for paid Stripe Checkout Sessions (keyed by `payment_intent` `pi_...`) and status updates for failed/expired sessions.
+- **`CashfreePaymentHandler` (`src/modules/webhooks/handlers/cashfree-payment.handler.ts`)**: Atomic fulfillment for Cashfree capture events, plus delegation of `REFUND_STATUS_WEBHOOK` and `DISPUTE_STATUS_WEBHOOK` to `PaymentsService.processRefund` / `processDispute`.
+- **`RazorpayPaymentHandler` (`src/modules/webhooks/handlers/razorpay-payment.handler.ts`)**: Atomic fulfillment for Razorpay capture events, plus delegation of `refund.processed` and `payment.dispute.{created,won,lost}` to `PaymentsService.processRefund` / `processDispute`.
+- **`StripePaymentHandler` (`src/modules/webhooks/handlers/stripe-payment.handler.ts`)**: Atomic fulfillment for paid Stripe Checkout Sessions (keyed by `payment_intent` `pi_...`), status updates for failed/expired sessions, chronological processing of `charge.refunded` (`refunds.data`), and `charge.dispute.{created,closed}` delegation (with `StripeGateway.resolvePaymentIntentFromCharge` fallback when `payment_intent` is omitted).
 - **`CashfreeWebhookRequestDto` (`src/modules/webhooks/dto/request/cashfree-payment-webhook.request.dto.ts`)**: Resilient DTO decorated with `@AllowNonWhitelisted()`.
 - **`StripeWebhookRequestDto` (`src/modules/webhooks/dto/request/stripe-payment-webhook.request.dto.ts`)**: Resilient Stripe `Event` DTO decorated with `@AllowNonWhitelisted()`.

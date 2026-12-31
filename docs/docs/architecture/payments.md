@@ -15,9 +15,7 @@ The payments engine is architected around four core pillars:
 1. **The "Dumb Web App" Model**: The web frontend never decides which gateway to use, never calculates prices, and never sends payable monetary amounts to the backend. It only sends purchase intent (`planId`). The backend acts as the single source of truth for routing, currency selection, regional pricing, and checkout mechanics.
 2. **Provider-Agnostic Gateway Routing**: The checkout layer is decoupled from concrete payment providers (Stripe, Razorpay, Cashfree, Decentro, RevenueCat) through the **Adapter Pattern** and database-backed dynamic routing (`PaymentGatewayRoute`). Gateways can be enabled, disabled, or reprioritized per country without deploying code.
 
-> **Provider Setup Runbooks:** For step-by-step instructions on configuring API keys, permissions, webhooks, and GCP secrets across `dev` and `prod`, see [Payment Gateways Setup Overview](../payments/setup-overview.md).
-3. **Defense-in-Depth & Zero-Trust Security**: Browser callbacks are treated strictly as UI hints, never as proof of payment. Fulfillment occurs only after server-side cryptographic signature validation (HMAC-SHA256 with constant-time equality checks) or verified webhook ingestion with raw-body validation.
-4. **Resilient At-Least-Once Idempotency**: Distributed payment systems inherently deliver duplicate events across webhooks, client callbacks, and background sweepers. The database guarantees atomicity through conditional state transitions and unique financial ledger constraints.
+> **Provider Setup Runbooks:** For step-by-step instructions on configuring API keys, permissions, webhooks, and GCP secrets across `dev` and `prod`, see [Payment Gateways Setup Overview](../payments/setup-overview.md). 3. **Defense-in-Depth & Zero-Trust Security**: Browser callbacks are treated strictly as UI hints, never as proof of payment. Fulfillment occurs only after server-side cryptographic signature validation (HMAC-SHA256 with constant-time equality checks) or verified webhook ingestion with raw-body validation. 4. **Resilient At-Least-Once Idempotency**: Distributed payment systems inherently deliver duplicate events across webhooks, client callbacks, and background sweepers. The database guarantees atomicity through conditional state transitions and unique financial ledger constraints.
 
 ---
 
@@ -35,17 +33,20 @@ flowchart TD
     subgraph BackendLayer["GCP Cloud Run (NestJS Modular Monolith)"]
         PC["PaymentsController"]
         PS["PaymentsService"]
+        PLS["PaymentLifecycleService<br/>(Refunds, Disputes & Timelines)"]
         DRE["Dynamic Routing Engine<br/>(PaymentGatewayRoute)"]
         GA["Gateway Adapter Layer<br/>(Razorpay / Cashfree / Stripe)"]
         WH["WebhooksController<br/>(Razorpay / Cashfree / Stripe Handlers)"]
-        REC["PaymentsReconciliationService<br/>(@Cron Safety Net)"]
+        REC["PaymentsReconciliationService<br/>(Cloud Scheduler Every 2m)"]
         EE["EventEmitter2<br/>(Decoupled Domain Events)"]
     end
 
     subgraph DataLayer["Cloud SQL (PostgreSQL)"]
         PO[("PaymentOrder<br/>(State Machine)")]
-        TX[("Transaction<br/>(Unique Financial Ledger)")]
-        UC[("UserCredit<br/>(Credit Balance)")]
+        TX[("Transaction<br/>(PURCHASE / REFUND / CHARGEBACK)")]
+        PR[("PaymentRefund & PaymentDispute")]
+        POE[("PaymentOrderEvent<br/>(Lossless Timeline)")]
+        CL[("CreditLedger<br/>(Double-Entry Ledger)")]
         PGR[("PaymentGatewayRoute<br/>(Routing Config)")]
     end
 
@@ -90,6 +91,7 @@ flowchart TD
     CF_HOOK -->|"3b. PAYMENT_SUCCESS_WEBHOOK"| WH
     ST_HOOK -->|"3b. checkout.session.completed"| WH
     WH -->|"Verify signature & fulfil"| PS
+    WH -->|"Refund / Dispute webhook"| PLS
 
     REC -->|"3c. Sweep stale orders (>15m)"| POLL_API
     REC -->|"Auto-settle"| PS
@@ -97,10 +99,17 @@ flowchart TD
     %% Database transaction
     PS -->|"Atomic DB Transaction"| PO
     PS -->|"Atomic DB Transaction"| TX
-    PS -->|"Atomic DB Transaction"| UC
+    PS -->|"Atomic DB Transaction"| CL
+    PS -->|"Record ORDER_CREATED / CAPTURED"| POE
+    PLS -->|"Atomic Refund / Dispute TX"| PO
+    PLS -->|"REFUND / CHARGEBACK Row"| TX
+    PLS -->|"Audit & State Snapshots"| PR
+    PLS -->|"Append Lifecycle Events"| POE
+    PLS -->|"Revoke / Restore Credits"| CL
 
     %% Events
     PS -->|"Emit PAYMENT_COMPLETED_EVENT"| EE
+    PLS -->|"Emit REFUNDED / DISPUTED / RESOLVED"| EE
     EE -->|"Async listen"| NEL
     NEL -->|"Dispatch"| PSUB
 ```
@@ -176,19 +185,17 @@ sequenceDiagram
 
     %% Phase 5: Reconciliation Safety Net
     rect rgb(245, 240, 255)
-        Note over Cron, Gateway: Phase 5: Reconciliation Safety Net (Every 2 Minutes)
+        Note over Cron, Gateway: Phase 5: Reconciliation Safety Net (Cloud Scheduler Every 2 Minutes)
         Cron ->> DB: Query PENDING orders created > 15 minutes ago
         loop For each stale order
-            alt Order age > 30 minutes
-                Cron ->> DB: Update PaymentOrder status to EXPIRED
-            else Order age between 15 and 30 minutes
-                Cron ->> Gateway: Fetch order status from gateway API
-                alt Gateway status is CAPTURED / PAID
-                    Cron ->> DB: $transaction [Update PaymentOrder to PAID, Insert Transaction, Grant Credits]
-                    Cron ->> Cron: Emit PAYMENT_COMPLETED_EVENT
-                else Gateway status is FAILED / CANCELLED
-                    Cron ->> DB: Update PaymentOrder status to FAILED
-                end
+            Cron ->> Gateway: Always poll gateway order status first
+            alt Gateway status is CAPTURED / PAID
+                Cron ->> DB: $transaction [Mark PAID, Insert Transaction, Grant Credits, Record PAYMENT_CAPTURED]
+                Cron ->> Cron: Emit PAYMENT_COMPLETED_EVENT
+            else Gateway status is FAILED / CANCELLED
+                Cron ->> DB: Update PaymentOrder to FAILED + record PAYMENT_FAILED
+            else Gateway still PENDING and age > 60 minutes (or poll failed & age > 120 minutes)
+                Cron ->> DB: Update PaymentOrder to EXPIRED + record PAYMENT_EXPIRED
             end
         end
     end
@@ -202,59 +209,73 @@ The lifecycle of every payment order is governed by a strict finite state machin
 
 ```mermaid
 stateDiagram-v2
-    [*] --> PENDING: Backend creates PaymentOrder before checkout
+    [*] --> PENDING: Backend creates PaymentOrder (ORDER_CREATED)
 
-    PENDING --> PAID: Server verification successful (POST /verify)
-    PENDING --> PAID: Webhook received (payment.captured)
-    PENDING --> PAID: Cron reconciliation (gateway captured)
+    PENDING --> PAID: Verify, capture webhook, or reconciliation (PAYMENT_CAPTURED)
+    PENDING --> FAILED: Gateway payment failed (PAYMENT_FAILED)
+    PENDING --> EXPIRED: Unpaid past 60m soft / 120m hard ceiling (PAYMENT_EXPIRED)
 
-    PENDING --> FAILED: Webhook received (payment.failed)
-    PENDING --> FAILED: Cron reconciliation (gateway status failed/cancelled)
+    PAID --> PARTIALLY_REFUNDED: Partial refund processed
+    PAID --> REFUNDED: Full refund processed
+    PARTIALLY_REFUNDED --> PARTIALLY_REFUNDED: Additional partial refund
+    PARTIALLY_REFUNDED --> REFUNDED: Cumulative refunds >= order.amount
 
-    PENDING --> EXPIRED: Cron reconciliation (order age > 60 minutes)
+    PAID --> DISPUTED: Customer opens chargeback (DISPUTE_OPENED)
+    PARTIALLY_REFUNDED --> DISPUTED: Customer disputes order
+    REFUNDED --> DISPUTED: Late dispute webhook on refunded order
 
-    PAID --> REFUNDED: Admin refund or chargeback processed
-    PAID --> PAID: Idempotent duplicate verification or webhook redelivery
+    DISPUTED --> PAID: Dispute WON & zero refunds
+    DISPUTED --> PARTIALLY_REFUNDED: Dispute WON & partial refunds exist
+    DISPUTED --> REFUNDED: Dispute WON & full refunds exist
+    DISPUTED --> CHARGED_BACK: Dispute LOST (DISPUTE_LOST)
 
     FAILED --> [*]
     EXPIRED --> [*]
-    REFUNDED --> [*]
 ```
 
 ### State Transition Rules
 
-| Initial State | Target State   | Triggering Actor                  | Invariant Enforced                                                                       |
-| :------------ | :------------- | :-------------------------------- | :--------------------------------------------------------------------------------------- |
-| **`[*]`**     | **`PENDING`**  | `PaymentsService.createOrder`     | Amount derived server-side from `SubscriptionPlanPrice`. Gateway order ID recorded.      |
-| **`PENDING`** | **`PAID`**     | Client Verify, Webhook, or Cron   | Atomic transition inside Prisma transaction with conditional update (`status: PENDING`). |
-| **`PENDING`** | **`FAILED`**   | Webhook or Cron                   | Terminal failure recorded without granting credits.                                      |
-| **`PENDING`** | **`EXPIRED`**  | `PaymentsReconciliationService`   | Orders unfulfilled after 30 minutes are terminated to prevent late capture races.        |
-| **`PAID`**    | **`PAID`**     | Duplicate Webhook or Client Retry | Safe idempotent no-op: returns existing `creditsGranted` without balance mutation.       |
-| **`PAID`**    | **`REFUNDED`** | Admin / Webhook                   | Credits deducted or flagged in ledger.                                                   |
+| Initial State                                  | Target State                                   | Triggering Actor                                                  | Invariant Enforced                                                                                                                                                                                      |
+| :--------------------------------------------- | :--------------------------------------------- | :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **`[*]`**                                      | **`PENDING`**                                  | `PaymentsService.createOrder`                                     | Amount derived server-side from `SubscriptionPlanPrice`; `ORDER_CREATED` recorded in `PaymentOrderEvent`.                                                                                               |
+| **`PENDING`**                                  | **`PAID`**                                     | Client Verify, Webhook, or Reconciliation                         | Atomic transition inside `$transaction` with conditional `where: { status: PENDING }`, `PURCHASE` transaction, credit grant, and `PAYMENT_CAPTURED` event.                                              |
+| **`PENDING`**                                  | **`FAILED`**                                   | Client Self-Heal, Webhook, or Reconciliation                      | Terminal failure recorded with `PAYMENT_FAILED` event without granting credits.                                                                                                                         |
+| **`PENDING`**                                  | **`EXPIRED`**                                  | `PaymentsReconciliationService` or Webhook                        | Orders still unpaid after 60m (soft) / 120m (hard ceiling) transition to `EXPIRED` with `PAYMENT_EXPIRED` event.                                                                                        |
+| **`PAID` / `PARTIALLY_REFUNDED`**              | **`PARTIALLY_REFUNDED`** or **`REFUNDED`**     | Refund Webhook (`PaymentLifecycleService.processRefund`)          | Idempotent `(gateway, gatewayRefundId)` `PaymentRefund` + `REFUND` `Transaction`, proportional balance-floored credit clawback (`CreditSource.REFUND`), no holds/like voiding.                          |
+| **`PAID` / `PARTIALLY_REFUNDED` / `REFUNDED`** | **`DISPUTED`**                                 | Dispute Opened Webhook (`PaymentLifecycleService.processDispute`) | Idempotent `PaymentDispute (OPEN)` + `CHARGEBACK` `Transaction`, remaining credit clawback (`CreditSource.CHARGEBACK`), targeted shortfall like/match voiding, and temporary `SUSPENDED` account hold.  |
+| **`DISPUTED`**                                 | **`PAID` / `PARTIALLY_REFUNDED` / `REFUNDED`** | Dispute `WON` Webhook (BreathAway won)                            | Credits restored (`CreditSource.DISPUTE_REVERSAL`), voided likes/matches safely restored (or fallback credits granted), and user auto-unsuspended unless unrelated hold or prior `LOST` dispute exists. |
+| **`DISPUTED`**                                 | **`CHARGED_BACK`**                             | Dispute `LOST` Webhook (BreathAway lost)                          | `PaymentDispute.status = LOST`; order and original purchase transaction marked `CHARGED_BACK`; user remains `SUSPENDED` for manual admin review.                                                        |
 
 ---
 
 ## 🔒 Data Invariants & Double-Grant Prevention
 
-To guarantee financial integrity under high concurrency and duplicate network deliveries, the architecture relies on two separate database entities:
+To guarantee financial integrity and full historical traceability under concurrent webhook deliveries, the architecture uses **five linked database entities** inside `runInTransactionWithPostCommit`:
 
 ```
-┌─────────────────────────────────┐       1:1       ┌─────────────────────────────────┐
-│          PaymentOrder           │ ─────────────── │           Transaction           │
-├─────────────────────────────────┤                 ├─────────────────────────────────┤
-│ id: String (ULID)               │                 │ id: String (ULID)               │
-│ status: PaymentOrderStatus      │                 │ gateway: PaymentGateway         │
-│ gateway: PaymentGateway         │                 │ gatewayTransactionId: String    │
-│ gatewayOrderId: String          │                 │ amount: Decimal                 │
-│ transactionId: String? (Unique) │                 │ occurredAt: DateTime            │
-└─────────────────────────────────┘                 └─────────────────────────────────┘
-     @@unique([gateway, gatewayOrderId])                 @@unique([gateway, gatewayTransactionId])
+┌──────────────────────────────────────────┐        ┌──────────────────────────────────────────┐
+│               PaymentOrder               │ 1────N │               Transaction                │
+├──────────────────────────────────────────┤        ├──────────────────────────────────────────┤
+│ id: String (ULID)                        │        │ id: String (ULID)                        │
+│ status: PaymentOrderStatus               │        │ gateway: PaymentGateway                  │
+│ gateway: PaymentGateway                  │        │ gatewayTransactionId: String             │
+│ gatewayOrderId: String                   │        │ type: PURCHASE | REFUND | CHARGEBACK     │
+│ transactionId: String? (PURCHASE FK)     │        │ status: COMPLETED | REFUNDED | DISPUTED  │
+└──────────────────────────────────────────┘        └──────────────────────────────────────────┘
+       │ 1                         │ 1                     @@unique([gateway, gatewayTransactionId, type])
+       ├─── N PaymentRefund        │
+       │      @@unique([gateway, gatewayRefundId])
+       ├─── N PaymentDispute
+       │      @@unique([gateway, gatewayDisputeId])
+       └─── N PaymentOrderEvent (append-only chronological timeline)
 ```
 
-### Why Separate `PaymentOrder` and `Transaction`?
+### Why Separate `PaymentOrder`, `Transaction`, `PaymentRefund`, `PaymentDispute`, and `PaymentOrderEvent`?
 
-1. **Lifecycle vs Ledger**: `PaymentOrder` represents a transient user checkout journey that can be abandoned, expired, or failed. `Transaction` represents an immutable, finalized financial accounting record.
-2. **Gateway ID Disconnect**: At checkout initialization, only `gatewayOrderId` (e.g. `order_PZzFN...`) exists. The payment ID (`pay_PZzFN...`) is only generated after the user pays. Decoupling the tables enables tracking pending intent while keeping the ledger strictly populated with confirmed payment IDs.
+1. **Lifecycle vs Ledger**: `PaymentOrder` represents the checkout and post-payment aggregate state (`PENDING -> PAID -> PARTIALLY_REFUNDED / REFUNDED / DISPUTED / CHARGED_BACK`). `Transaction` records every discrete money movement (`PURCHASE`, `REFUND`, `CHARGEBACK`) keyed by `@@unique([gateway, gatewayTransactionId, type])` so a single gateway payment ID can legally have both a `PURCHASE` row and a `CHARGEBACK` row without colliding.
+2. **Gateway ID Disconnect**: At checkout initialization, only `gatewayOrderId` (e.g. `order_PZzFN...` or `cs_test_...`) exists. Payment (`pay_...`, `pi_...`), refund (`rfnd_...`, `re_...`), and dispute (`dp_...`) IDs arrive in downstream events.
+3. **Normalized Refund & Dispute Metadata**: Keeping gateway-specific refund fields, voided-like snapshots (`voidedLikeSnapshots`), and resolution state inside `PaymentRefund` and `PaymentDispute` keeps the core `Transaction` table lean and queryable.
+4. **Lossless Narrative (`PaymentOrderEvent`)**: Every order transition, credit delta, like void/restoration, and account suspension/restoration writes an immutable timestamped row exposed via `GET /api/v1/admin/payments/orders/:orderId/timeline`.
 
 ### Atomic Fulfillment Transaction
 
@@ -310,7 +331,8 @@ await this.prisma.$transaction(async (tx) => {
 
 ### Concurrency Race Condition Defenses
 
-- **Prisma Error `P2002` (Unique Constraint Violation)**: Occurs if the webhook and client callback execute concurrently on `Transaction(gateway, gatewayTransactionId)`. Caught, logged as concurrent redelivery, and returns existing credits without re-granting.
+- **Prisma Error `P2002` (Unique Constraint Violation)**: Occurs if concurrent deliveries race on `Transaction(gateway, gatewayTransactionId, type)`, `PaymentRefund(gateway, gatewayRefundId)`, or `PaymentDispute(gateway, gatewayDisputeId)`. Caught and treated as a safe idempotent no-op without double-granting or double-clawing back credits.
+- **Per-Order Advisory Serialization on Refunds & Disputes**: `PaymentLifecycleService` acquires `SELECT id FROM "PaymentOrder" WHERE id = ${order.id} FOR UPDATE` inside `runInTransactionWithPostCommit` before computing cumulative refunds/revocations or mutating likes and matches.
 - **Prisma Error `P2025` (Record to update not found)**: Occurs on the conditional `where: { status: PENDING }` update if one thread already changed the status to `PAID`. Treated as an idempotent skip.
 
 ---
@@ -321,7 +343,7 @@ The `PaymentGatewayRoute` table decouples the payment orchestration layer from s
 
 ```mermaid
 flowchart TD
-    subgraph Callers["Authorized Callers (Admin Basic Auth)"]
+    subgraph Callers["Authorized Callers (Admin OIDC + @RequireAdminTotp)"]
         Admin["Human Administrator<br/>(Dashboard / Swagger UI)"]
         Monitor["Autonomous Monitor / Balancer<br/>(Real-Time Success Rates)"]
     end
@@ -388,14 +410,14 @@ To prevent accidental misconfigurations that could make checkout inaccessible fo
 
 ## 🛡 Security Architecture & Threat Model
 
-| Threat / Attack Vector          | Mitigation Strategy                               | Implementation Detail                                                                                                                                                                                                                   |
-| :------------------------------ | :------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Price Tampering in Browser**  | Price omitted from client request entirely        | Client submits only `planId`. Amount is fetched directly from database `SubscriptionPlanPrice` by country code.                                                                                                                         |
-| **Forged Payment Verification** | Server-side HMAC-SHA256 & order binding           | Client callback asserts `order.status === PENDING` and `dto.razorpay_order_id === order.gatewayOrderId` before computing `HMAC-SHA256(order.gatewayOrderId + "\|" + payment_id, secret)` with `crypto.timingSafeEqual`.                 |
-| **Timing Side-Channel Attacks** | Constant-time buffer comparison                   | `crypto.timingSafeEqual` prevents attackers from inferring signatures through byte-comparison response latencies.                                                                                                                       |
-| **Forged Webhook Delivery**     | Cryptographic payload verification                | `RazorpayWebhookGuard` & `CashfreeWebhookGuard` require non-empty trimmed secrets and exact `rawBody` wire bytes (no `JSON.stringify` fallback); Cashfree also rejects non-numeric timestamps and enforces a 5-minute replay tolerance. |
-| **Leaked API Keys**             | Strict separation of public vs secret credentials | Publishable key (`keyId`) or session token (`paymentSessionId`) is sent to frontend; secret keys (`RAZORPAY_KEY_SECRET`, `CASHFREE_SECRET_KEY`) are injected into Cloud Run from **GCP Secret Manager** and never exposed.              |
-| **Replay Attacks**              | Unique database constraints & timestamp guards    | Deduplication on `(gateway, gatewayTransactionId)` rejects replayed webhooks.                                                                                                                                                           |
+| Threat / Attack Vector          | Mitigation Strategy                               | Implementation Detail                                                                                                                                                                                                                           |
+| :------------------------------ | :------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Price Tampering in Browser**  | Price omitted from client request entirely        | Client submits only `planId`. Amount is fetched directly from database `SubscriptionPlanPrice` by country code.                                                                                                                                 |
+| **Forged Payment Verification** | Server-side HMAC-SHA256 & order binding           | Client callback asserts `order.status === PENDING` and `dto.razorpay_order_id === order.gatewayOrderId` before computing `HMAC-SHA256(order.gatewayOrderId + "\|" + payment_id, secret)` with `crypto.timingSafeEqual`.                         |
+| **Timing Side-Channel Attacks** | Constant-time buffer comparison                   | `crypto.timingSafeEqual` prevents attackers from inferring signatures through byte-comparison response latencies.                                                                                                                               |
+| **Forged Webhook Delivery**     | Cryptographic payload verification                | `StripeWebhookGuard`, `RazorpayWebhookGuard`, and `CashfreeWebhookGuard` require non-empty trimmed secrets and exact `rawBody` wire bytes (no `JSON.stringify` fallback); Stripe & Cashfree also enforce 300s timestamp replay windows.         |
+| **Leaked API Keys**             | Strict separation of public vs secret credentials | Publishable key (`keyId`) or session token (`paymentSessionId`) is sent to frontend; secret keys (`RAZORPAY_KEY_SECRET`, `CASHFREE_SECRET_KEY`, `STRIPE_SECRET_KEY`) are injected into Cloud Run from **GCP Secret Manager** and never exposed. |
+| **Replay Attacks**              | Unique database constraints & timestamp guards    | Deduplication on `(gateway, gatewayTransactionId, type)`, `(gateway, gatewayRefundId)`, and `(gateway, gatewayDisputeId)` rejects replayed webhooks.                                                                                            |
 
 ---
 
@@ -403,11 +425,11 @@ To prevent accidental misconfigurations that could make checkout inaccessible fo
 
 Even with robust webhooks, edge cases exist in production: Cloud Run cold start timeouts, network hiccups, or dropped webhook events.
 
-The **`PaymentsReconciliationService`** runs every 2 minutes via `@Cron('*/2 * * * *')` as an autonomous safety net:
+The **`PaymentsReconciliationService`** is triggered every 2 minutes by **GCP Cloud Scheduler** via `POST /api/v1/internal/jobs/reconcile-payments` (`MaintenanceController`) as an autonomous safety net:
 
-1. **Stale Threshold (15 minutes)**: Queries up to 50 `PENDING` orders created >15 minutes ago.
-2. **Expired Threshold (30 minutes)**: Orders older than 30 minutes are transitioned directly to `EXPIRED` without external API polling.
-3. **Gateway Polling (15–30 minutes)**: Invokes the gateway adapter's `fetchOrderStatus(gatewayOrderId)`:
-   - If `CAPTURED`: fetches captured payment details and triggers `fulfil()`, granting user credits. (`AUTHORIZED` payments are intentionally not fulfilled until capture completes.)
-   - If `FAILED` or `CANCELLED`: updates order to `FAILED`.
-   - If still `PENDING`: leaves order for next tick.
+1. **Stale Threshold (15 minutes)**: Queries up to 50 `PENDING` orders created > 15 minutes ago and polls in concurrent batches of `RECONCILE_CONCURRENCY = 5`.
+2. **Gateway Polling First**: Always invokes `fetchOrderStatus(gatewayOrderId)` before expiring an order, ensuring late captures are never misclassified as expired:
+   - If `CAPTURED`: resolves the captured payment ID and executes atomic fulfillment (`PAID` + `Transaction` + `PURCHASE` credits + `PAYMENT_CAPTURED` event + `PAYMENT_COMPLETED_EVENT`).
+   - If `FAILED` or `CANCELLED`: updates order to `FAILED` + records `PAYMENT_FAILED` event.
+   - If still `PENDING` and order age > **60 minutes** (`EXPIRE_AFTER_MINUTES`): marks order `EXPIRED` + records `PAYMENT_EXPIRED` event.
+3. **Hard Expiry Ceiling (120 minutes)**: If gateway polling fails repeatedly and order age > **120 minutes** (`HARD_EXPIRE_AFTER_MINUTES`), transitions the order to `EXPIRED` + records `PAYMENT_EXPIRED` event so abandoned orders do not linger indefinitely.
