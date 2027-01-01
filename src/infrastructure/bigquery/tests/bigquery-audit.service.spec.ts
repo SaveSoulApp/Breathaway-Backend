@@ -90,4 +90,46 @@ describe('BigQueryAuditService', () => {
       expect(result).toEqual([]);
     });
   });
+
+  describe('queryUserAuditLogsWithStatus', () => {
+    it('should pass date bounds and return ok status on success', async () => {
+      const from = new Date('2026-01-01T00:00:00.000Z');
+      const to = new Date('2026-02-01T00:00:00.000Z');
+      const mockRows = [
+        { message_id: 'msg-2', data: { actionType: 'USER_LOGIN' } },
+      ];
+      mockQuery.mockResolvedValue([mockRows]);
+
+      const result = await service.queryUserAuditLogsWithStatus({
+        userId: 'user-123',
+        from,
+        to,
+        actionTypes: ['USER_LOGIN'],
+        limit: 100,
+      });
+
+      expect(mockQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: {
+            userId: 'user-123',
+            limit: 100,
+            fromIso: from.toISOString(),
+            toIso: to.toISOString(),
+            actionTypes: ['USER_LOGIN'],
+          },
+        }),
+      );
+      expect(result).toEqual({ rows: mockRows, status: 'ok' });
+    });
+
+    it('should return unavailable status when BigQuery query fails', async () => {
+      mockQuery.mockRejectedValue(new Error('Network error'));
+
+      const result = await service.queryUserAuditLogsWithStatus({
+        userId: 'user-123',
+      });
+
+      expect(result).toEqual({ rows: [], status: 'unavailable' });
+    });
+  });
 });

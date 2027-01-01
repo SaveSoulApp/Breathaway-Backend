@@ -16,7 +16,7 @@ import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
-import { AuditActionType } from '@modules/audit/dto';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 
 import {
   AdminStepUpStoreService,
@@ -340,6 +340,8 @@ export class AdminTotpService extends BaseService {
       actionType: AuditActionType.ADMIN_TOTP_ENROLLED,
       userId: principal.sub,
       resourceId: adminUser.id,
+      actorType: AuditActorType.ADMIN,
+      actorId: principal.sub,
       metadata: { targetEmail: adminUser.email },
     });
 
@@ -398,6 +400,8 @@ export class AdminTotpService extends BaseService {
       actionType: AuditActionType.ADMIN_TOTP_BACKUP_CODES_REGENERATED,
       userId: principal.sub,
       resourceId: adminUser.id,
+      actorType: AuditActorType.ADMIN,
+      actorId: principal.sub,
       metadata: { targetEmail: adminUser.email },
     });
 

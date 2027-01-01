@@ -10,7 +10,7 @@ import {
   enqueuePostCommit,
   runInTransactionWithPostCommit,
 } from '@infrastructure/database/transaction.utils';
-import { AuditActionType } from '@modules/audit/dto';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 import { PubSubEvent } from '@modules/pubsub/enums/pubsub-events.enum';
 import { PubSubListener } from '@modules/pubsub/pubsub.decorator';
 
@@ -271,6 +271,17 @@ export class CreditsService extends BaseService {
     activeBuckets.sort(compareBuckets);
 
     return { activeBuckets, expiredBuckets, existingExpiredCreditIds };
+  }
+
+  /**
+   * Computes a user's spendable credit balance from pre-fetched ledger rows using
+   * the same first-to-expire FIFO allocation as `getBalance`.
+   */
+  computeBalanceFromRows(
+    ledger: LedgerBalanceRow[],
+    asOf: Date = DateUtil.now(),
+  ): number {
+    return this.computeBalanceFromLedger(ledger, asOf);
   }
 
   private computeBalanceFromLedger(
@@ -1030,7 +1041,7 @@ export class CreditsService extends BaseService {
     let expiredDebitsInserted = 0;
 
     for (const userId of userIds) {
-      const insertedForUser = await this.prisma.$transaction(async (tx) => {
+      const expireResult = await this.prisma.$transaction(async (tx) => {
         if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
         }
@@ -1067,7 +1078,11 @@ export class CreditsService extends BaseService {
             }));
 
         if (expirationsToInsert.length === 0) {
-          return 0;
+          return {
+            insertedCount: 0,
+            expiredAmount: 0,
+            referenceIds: [] as string[],
+          };
         }
 
         try {
@@ -1075,7 +1090,17 @@ export class CreditsService extends BaseService {
             data: expirationsToInsert,
             skipDuplicates: true,
           });
-          return result?.count ?? expirationsToInsert.length;
+          const insertedCount = result?.count ?? expirationsToInsert.length;
+          return {
+            insertedCount,
+            expiredAmount: expirationsToInsert.reduce(
+              (sum, entry) => sum + entry.amount,
+              0,
+            ),
+            referenceIds: expirationsToInsert
+              .map((entry) => entry.referenceId)
+              .filter((id): id is string => typeof id === 'string'),
+          };
         } catch (error) {
           this.logger.error('Failed to expire credits for user', {
             userId,
@@ -1086,7 +1111,22 @@ export class CreditsService extends BaseService {
         }
       });
 
-      expiredDebitsInserted += insertedForUser;
+      if (expireResult.insertedCount > 0) {
+        this.emitAuditLog({
+          actionType: AuditActionType.CREDITS_EXPIRED,
+          userId,
+          actorType: AuditActorType.SYSTEM,
+          occurredAt: asOf.toISOString(),
+          metadata: {
+            expiredAmount: expireResult.expiredAmount,
+            bundleCount: expireResult.insertedCount,
+            referenceIds: expireResult.referenceIds,
+            asOf: asOf.toISOString(),
+          },
+        });
+      }
+
+      expiredDebitsInserted += expireResult.insertedCount;
       processedUsers++;
     }
 

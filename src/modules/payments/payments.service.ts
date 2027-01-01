@@ -243,7 +243,7 @@ export class PaymentsService extends BaseService {
     });
 
     this.emitAuditLog({
-      actionType: AuditActionType.PURCHASE_TRIGGERED,
+      actionType: AuditActionType.PAYMENT_ORDER_CREATED,
       userId,
       resourceId: order.id,
       metadata: {
@@ -433,6 +433,20 @@ export class PaymentsService extends BaseService {
             });
           }
         });
+        if (order.userId) {
+          this.emitAuditLog({
+            actionType: AuditActionType.PAYMENT_FAILED,
+            userId: order.userId,
+            resourceId: order.id,
+            metadata: {
+              gateway: order.gateway,
+              gatewayOrderId: order.gatewayOrderId,
+              amount: order.amount,
+              source: 'self_heal',
+              gatewayStatus: summary.status,
+            },
+          });
+        }
         this.logger.log('Self-heal: order marked FAILED from gateway status', {
           userId: order.userId,
           orderId: order.id,

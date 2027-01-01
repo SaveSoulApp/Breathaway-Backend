@@ -14,6 +14,7 @@ import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
 import { StatusModule } from './status/status.module';
 import { SubscriptionsAdminController } from './subscriptions/subscriptions-admin.controller';
+import { UserTimelineModule } from './user-timeline/user-timeline.module';
 import { AdminUsersController } from './users/admin-users.controller';
 import { AdminUsersService } from './users/admin-users.service';
 
@@ -38,6 +39,7 @@ import { AdminUsersService } from './users/admin-users.service';
     SubscriptionsModule,
     StatusModule,
     UserReportsModule,
+    UserTimelineModule,
   ],
   controllers: [
     AdminController,

@@ -14,6 +14,7 @@ import { LoggerService } from '@core/logger';
 import { BigQueryAuditService } from '@infrastructure/bigquery/bigquery-audit.service';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { GcpStorageService } from '@infrastructure/storage/gcp-storage.service';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 import { ChatsService } from '@modules/chats/chats.service';
 
 import {
@@ -623,6 +624,17 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
         },
       });
 
+      this.emitAuditLog({
+        actionType: AuditActionType.DSAR_EXPORT_COMPLETED,
+        userId,
+        resourceId: exportId,
+        actorType: AuditActorType.SYSTEM,
+        metadata: {
+          fileSizeBytes,
+          expiresAt: expiresAt.toISOString(),
+        },
+      });
+
       // 6. Emit Decoupled Domain Event
       this.eventEmitter.emit(
         DSAR_EXPORT_COMPLETED_EVENT,
@@ -648,6 +660,13 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
               : 'Unknown export processing error',
           completedAt: new Date(),
         },
+      });
+
+      this.emitAuditLog({
+        actionType: AuditActionType.DSAR_EXPORT_FAILED,
+        userId,
+        resourceId: exportId,
+        actorType: AuditActorType.SYSTEM,
       });
     }
   }

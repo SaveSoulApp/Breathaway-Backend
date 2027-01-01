@@ -24,6 +24,7 @@ import { ClsService } from 'nestjs-cls';
 describe('BlocksService', () => {
   let service: BlocksService;
   let prisma: MockPrismaService;
+  let eventEmitter: { emit: jest.Mock };
 
   const userId = 'user-id-123';
   const blockedUserId = 'blocked-user-id';
@@ -99,6 +100,7 @@ describe('BlocksService', () => {
 
     service = module.get<BlocksService>(BlocksService);
     prisma = module.get(PrismaService);
+    eventEmitter = module.get(EventEmitter2);
     (prisma.$transaction as jest.Mock).mockImplementation(async (cb) =>
       cb(prisma),
     );
@@ -388,7 +390,7 @@ describe('BlocksService', () => {
           blockerUserId: userId,
           deletedAt: null,
         },
-        select: { id: true, blockedUserId: true },
+        select: { id: true, blockedUserId: true, blockedPhoneHash: true },
       });
       expect(prisma.block.update).toHaveBeenCalledWith({
         where: { id: blockId },
@@ -396,6 +398,18 @@ describe('BlocksService', () => {
           deletedAt: expect.any(Date),
         },
       });
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'BLOCK_DELETED',
+          userId,
+          resourceId: blockId,
+          metadata: expect.objectContaining({
+            unblockedUserId: mockBlockData.blockedUserId,
+            isPhoneBlock: false,
+          }),
+        }),
+      );
       expect(result).toEqual({ success: true });
     });
 

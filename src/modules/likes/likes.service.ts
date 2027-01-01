@@ -923,6 +923,12 @@ export class LikesService extends BaseService {
       actionType: AuditActionType.LIKE_DELETED,
       userId: userId,
       resourceId: id,
+      metadata: {
+        targetIdentityId: like.targetIdentityId,
+        targetIdentityType: like.targetIdentity?.type,
+        maskedValue: like.targetIdentity?.publicValueMasked ?? null,
+        intent: like.intent,
+      },
     });
 
     this.logger.event(LOG_EVENT.LIKE_DELETED, {
@@ -1025,6 +1031,15 @@ export class LikesService extends BaseService {
       });
       throw error;
     }
+
+    this.emitAuditLog({
+      actionType: AuditActionType.LIKE_LABEL_UPDATED,
+      userId,
+      resourceId: id,
+      metadata: {
+        labelCleared: normalizedLabel === null,
+      },
+    });
 
     this.logger.event(LOG_EVENT.LIKE_LABEL_UPDATED, {
       ...ctx,

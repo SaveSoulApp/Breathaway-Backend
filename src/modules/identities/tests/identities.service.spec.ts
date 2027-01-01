@@ -775,6 +775,14 @@ describe('IdentitiesService', () => {
         },
       });
       expect(result.isVerified).toBe(false);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'IDENTITY_UPDATED',
+          userId: mockUserId,
+          resourceId: mockIdentityId,
+        }),
+      );
     });
   });
 
@@ -813,6 +821,14 @@ describe('IdentitiesService', () => {
         expect.objectContaining({
           userId: mockUserId,
           identityType: mockIdentityData.type,
+        }),
+      );
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'IDENTITY_DELETED',
+          userId: mockUserId,
+          resourceId: mockIdentityId,
         }),
       );
     });

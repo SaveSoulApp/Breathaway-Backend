@@ -122,6 +122,9 @@ export class OneTimePasswordsService extends BaseService {
     this.emitAuditLog({
       actionType: AuditActionType.IDENTITY_OTP_SENT,
       userId: userId,
+      metadata: {
+        channel: 'instagram_dm',
+      },
     });
 
     return { otp: plainOtp, message, expiresIn: this.otpTtl };
@@ -191,6 +194,9 @@ export class OneTimePasswordsService extends BaseService {
     this.emitAuditLog({
       actionType: AuditActionType.OTP_VERIFIED,
       userId: userId,
+      metadata: {
+        channel: 'instagram_dm',
+      },
     });
 
     this.logger.event(LOG_EVENT.OTP_VERIFIED, {

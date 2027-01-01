@@ -910,6 +910,19 @@ describe('ChatsService', () => {
       });
 
       expect(result).toEqual({ success: true, deletedCount: 1 });
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'CHAT_MESSAGES_DELETED',
+          userId: 'user-1',
+          resourceId: 'room-1',
+          metadata: expect.objectContaining({
+            roomId: 'room-1',
+            deletedCount: 1,
+            messageIds: ['msg-1'],
+          }),
+        }),
+      );
       expect(mockMessageQuery.delete).toHaveBeenCalledWith({ count: 'exact' });
       expect(contextualLogger.event).toHaveBeenCalledWith(
         'CHAT_MESSAGES_DELETED',
@@ -981,6 +994,19 @@ describe('ChatsService', () => {
       });
 
       expect(result).toEqual({ success: true, deletedCount: 1 });
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'CHAT_MESSAGES_DELETED',
+          userId: 'user-1',
+          resourceId: 'room-1',
+          metadata: expect.objectContaining({
+            roomId: 'room-1',
+            deletedCount: 1,
+            messageIds: ['msg-1'],
+          }),
+        }),
+      );
     });
 
     it('should deduplicate messageIds if duplicates are passed', async () => {
@@ -1783,6 +1809,109 @@ describe('ChatsService', () => {
 
       const result = await service.exportChatHistory('user-1');
       expect(result).toEqual([]);
+    });
+  });
+
+  describe('getChatTimelineMetadata', () => {
+    it('returns metadata-only room milestones without selecting message content', async () => {
+      mockChatRoomQuery.or.mockResolvedValueOnce({
+        data: [
+          {
+            id: 'room-meta-1',
+            userOneId: 'user-1',
+            userTwoId: 'user-2',
+            createdAt: '2026-01-03T10:00:00Z',
+            updatedAt: '2026-01-03T10:20:00Z',
+          },
+        ],
+        error: null,
+      });
+
+      mockMessageQuery.limit
+        .mockResolvedValueOnce({
+          data: [{ id: 'msg-sent-1', createdAt: '2026-01-03T10:05:00Z' }],
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: [{ id: 'msg-recv-1', createdAt: '2026-01-03T10:10:00Z' }],
+          error: null,
+        });
+
+      mockMessageQuery.eq.mockReturnValue(mockMessageQuery);
+      mockMessageQuery.neq.mockReturnValue(mockMessageQuery);
+
+      const result = await service.getChatTimelineMetadata('user-1');
+
+      expect(result.status).toBe('ok');
+      expect(result.rooms).toHaveLength(1);
+      expect(result.rooms[0]).toMatchObject({
+        roomId: 'room-meta-1',
+        counterpartUserId: 'user-2',
+        firstMessageSentAt: '2026-01-03T10:05:00Z',
+        firstMessageReceivedAt: '2026-01-03T10:10:00Z',
+      });
+      expect(mockChatRoomQuery.select).not.toHaveBeenCalledWith(
+        expect.stringContaining('wrappedRoomKey'),
+      );
+    });
+
+    it('returns status unavailable when Supabase ChatRoom query fails', async () => {
+      mockChatRoomQuery.or.mockResolvedValueOnce({
+        data: null,
+        error: { message: 'Connection failed' },
+      });
+
+      const result = await service.getChatTimelineMetadata('user-1');
+
+      expect(result).toEqual({ rooms: [], status: 'unavailable' });
+    });
+
+    it('uses single-round-trip RPC fast path when get_user_chat_timeline_metadata is available', async () => {
+      mockSupabaseClient.rpc = jest.fn().mockResolvedValueOnce({
+        data: [
+          {
+            roomId: 'room-rpc-1',
+            userOneId: 'user-1',
+            userTwoId: 'user-2',
+            createdAt: '2026-01-03T10:00:00Z',
+            updatedAt: '2026-01-03T10:20:00Z',
+            firstMessageSentAt: '2026-01-03T10:05:00Z',
+            firstMessageSentId: 'msg-1',
+            firstMessageReceivedAt: null,
+            firstMessageReceivedId: null,
+            sentCount: 2,
+            receivedCount: 0,
+          },
+        ],
+        error: null,
+      });
+
+      const result = await service.getChatTimelineMetadata('user-1');
+
+      expect(mockSupabaseClient.rpc).toHaveBeenCalledWith(
+        'get_user_chat_timeline_metadata',
+        { p_user_id: 'user-1' },
+      );
+      expect(mockChatRoomQuery.or).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        status: 'ok',
+        rooms: [
+          {
+            roomId: 'room-rpc-1',
+            userOneId: 'user-1',
+            userTwoId: 'user-2',
+            counterpartUserId: 'user-2',
+            createdAt: '2026-01-03T10:00:00Z',
+            updatedAt: '2026-01-03T10:20:00Z',
+            firstMessageSentAt: '2026-01-03T10:05:00Z',
+            firstMessageSentId: 'msg-1',
+            firstMessageReceivedAt: null,
+            firstMessageReceivedId: null,
+            sentCount: 2,
+            receivedCount: 0,
+          },
+        ],
+      });
     });
   });
 });

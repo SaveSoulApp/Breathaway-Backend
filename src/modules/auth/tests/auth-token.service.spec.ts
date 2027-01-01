@@ -526,6 +526,18 @@ describe('AuthTokenService', () => {
         },
         data: { revokedAt: expect.any(Date) },
       });
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'SESSION_FAMILY_REVOKED',
+          userId: 'user-auth-123',
+          actorType: 'SYSTEM',
+          metadata: expect.objectContaining({
+            familyId: 'family-breached',
+            reason: 'token_reuse_detected',
+          }),
+        }),
+      );
     });
 
     it('should resolve CAS race condition by polling and returning the winning request cached response', async () => {

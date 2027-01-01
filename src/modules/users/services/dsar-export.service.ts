@@ -19,6 +19,7 @@ import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { RedisService } from '@infrastructure/redis';
 import { GcpStorageService } from '@infrastructure/storage/gcp-storage.service';
+import { AuditActionType } from '@modules/audit/dto';
 import { PubSubEvent, PubSubTopic } from '@modules/pubsub/enums';
 import { PubSubPublisherService } from '@modules/pubsub/pubsub-publisher.service';
 
@@ -218,6 +219,15 @@ export class DsarExportService extends BaseService {
       this.logger.info('Published DSAR export job to Pub/Sub', {
         ...ctx,
         exportId: exportRecord.id,
+      });
+
+      this.emitAuditLog({
+        actionType: AuditActionType.DSAR_EXPORT_REQUESTED,
+        userId,
+        resourceId: exportRecord.id,
+        metadata: {
+          forced: Boolean(dto?.force),
+        },
       });
     } catch (err: unknown) {
       this.logger.error('Failed to publish DSAR export job to Pub/Sub', {

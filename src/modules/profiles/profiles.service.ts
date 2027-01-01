@@ -125,6 +125,10 @@ export class ProfilesService extends BaseService {
       this.emitAuditLog({
         actionType: AuditActionType.PROFILE_CREATED,
         userId: userId,
+        resourceId: profile.id,
+        metadata: {
+          updatedFields: Object.keys(createProfileDto),
+        },
       });
 
       this.logger.event(LOG_EVENT.PROFILE_CREATED, {
@@ -259,6 +263,10 @@ export class ProfilesService extends BaseService {
       this.emitAuditLog({
         actionType: AuditActionType.PROFILE_UPDATED,
         userId: userId,
+        resourceId: updatedProfile.id,
+        metadata: {
+          updatedFields: Object.keys(updateProfileDto),
+        },
       });
 
       this.logger.log('Profile updated successfully', {
@@ -356,6 +364,10 @@ export class ProfilesService extends BaseService {
       this.emitAuditLog({
         actionType: AuditActionType.PROFILE_UPDATED,
         userId: userId,
+        resourceId: patchedProfile.id,
+        metadata: {
+          updatedFields: Object.keys(patchProfileDto),
+        },
       });
 
       this.logger.log('Profile patched successfully', {
@@ -449,6 +461,9 @@ export class ProfilesService extends BaseService {
       this.emitAuditLog({
         actionType: AuditActionType.ACCOUNT_DELETED,
         userId: userId,
+        metadata: {
+          deletionType: 'soft_delete',
+        },
       });
 
       this.eventEmitter.emit(USER_DELETED_EVENT, new UserDeletedEvent(userId));

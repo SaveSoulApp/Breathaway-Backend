@@ -203,6 +203,7 @@ export class TransactionsService extends BaseService {
           userId: transaction.userId!,
           resourceId: transaction.id,
           metadata: {
+            stage: 'transaction_recorded',
             gateway: transaction.gateway,
             gatewayTransactionId: transaction.gatewayTransactionId,
             type: transaction.type,
