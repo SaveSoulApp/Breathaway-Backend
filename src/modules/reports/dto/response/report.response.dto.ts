@@ -132,6 +132,10 @@ export class CreditsGivenSplitDto {
 
   @ApiProperty()
   subscription: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  disputeReversal?: number;
 }
 
 export class TotalFinancialSummaryDto {

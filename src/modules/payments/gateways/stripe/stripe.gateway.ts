@@ -7,6 +7,10 @@ import { DateUtil } from '@common/utils/date.utils';
 import { serializeError } from '@common/utils/error.utils';
 import { ContextualLogger, LoggerService } from '@core/logger';
 import { GatewayOrderCreationException } from '@modules/payments/application/exceptions';
+import {
+  fromGatewayUnitAmount,
+  toGatewayUnitAmount,
+} from '@modules/payments/utils/currency-units.utils';
 
 import {
   GatewayCreateOrderParams,
@@ -16,44 +20,6 @@ import {
   GatewayVerifyParams,
   PaymentGatewayAdapter,
 } from '../payment-gateway.interface';
-
-/**
- * Currencies that Stripe treats as zero-decimal (e.g. ¥500 is passed as 500, not 50000).
- * Breathaway's internal pricing utility multiplies all prices by 100, so these currencies
- * must be scaled back to whole units before sending `unit_amount` to Stripe.
- *
- * Note: `UGX` and `ISK` are excluded because Stripe requires two-decimal representation
- * ending in `00` for backward compatibility.
- */
-const STRIPE_ZERO_DECIMAL_CURRENCIES = new Set([
-  'BIF',
-  'CLP',
-  'DJF',
-  'GNF',
-  'JPY',
-  'KMF',
-  'KRW',
-  'MGA',
-  'PYG',
-  'RWF',
-  'VND',
-  'VUV',
-  'XAF',
-  'XOF',
-  'XPF',
-]);
-
-/**
- * Currencies that Stripe represents in thousandths of a unit (trailing `0`).
- * Since `computePromotionalPricing` multiplies prices by 100, these require `* 10`.
- */
-const STRIPE_THREE_DECIMAL_CURRENCIES = new Set([
-  'BHD',
-  'JOD',
-  'KWD',
-  'OMR',
-  'TND',
-]);
 
 /** Bounded HTTP timeout (ms) for Stripe API requests inside Cloud Run request budgets. */
 const STRIPE_REQUEST_TIMEOUT_MS = 15_000;
@@ -318,15 +284,100 @@ export class StripeGateway implements PaymentGatewayAdapter {
     );
   }
 
+  /**
+   * Resolves the parent PaymentIntent ID (`pi_...`) for a Stripe Charge (`ch_...`),
+   * used when `charge.dispute.*` webhooks omit `payment_intent`.
+   */
+  async resolvePaymentIntentFromCharge(
+    chargeId: string,
+  ): Promise<string | null> {
+    if (!this.client) {
+      return null;
+    }
+
+    try {
+      const charge = await this.client.charges.retrieve(chargeId);
+      if (typeof charge.payment_intent === 'string') {
+        return charge.payment_intent;
+      }
+      return charge.payment_intent?.id ?? null;
+    } catch (error) {
+      this.logger.warn('Failed to resolve PaymentIntent from Stripe charge', {
+        chargeId,
+        step: 'stripe_resolve_charge_pi',
+        err: serializeError(error),
+        ...this.extractStripeErrorMeta(error),
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Lists all succeeded refunds for a Stripe charge, used when a
+   * `charge.refunded` webhook truncates `charge.refunds.data` (`has_more: true`).
+   */
+  async listSucceededRefundsForCharge(chargeId: string): Promise<
+    Array<{
+      id: string;
+      amount: number;
+      currency?: string;
+      reason?: string | null;
+      status?: string | null;
+      created?: number;
+    }>
+  > {
+    if (!this.client) {
+      return [];
+    }
+
+    try {
+      const refunds: Array<{
+        id: string;
+        amount: number;
+        currency?: string;
+        reason?: string | null;
+        status?: string | null;
+        created?: number;
+      }> = [];
+
+      for await (const refund of this.client.refunds.list({
+        charge: chargeId,
+        limit: 100,
+      })) {
+        if (refund.status === 'succeeded') {
+          refunds.push({
+            id: refund.id,
+            amount: refund.amount,
+            currency: refund.currency,
+            reason: refund.reason,
+            status: refund.status,
+            created: refund.created,
+          });
+        }
+      }
+
+      return refunds;
+    } catch (error) {
+      this.logger.error('Failed to list full refunds for Stripe charge', {
+        chargeId,
+        step: 'stripe_list_charge_refunds',
+        err: serializeError(error),
+        ...this.extractStripeErrorMeta(error),
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Converts a Stripe wire-unit amount back to BreathAway's internal `price * 100`
+   * smallest-unit convention (inverse of `toStripeUnitAmount`).
+   */
+  fromStripeUnitAmount(amount: number, currency?: string): number {
+    return fromGatewayUnitAmount(amount, currency, 'smallest');
+  }
+
   private toStripeUnitAmount(amount: number, currency: string): number {
-    const code = currency.toUpperCase();
-    if (STRIPE_ZERO_DECIMAL_CURRENCIES.has(code)) {
-      return Math.round(amount / 100);
-    }
-    if (STRIPE_THREE_DECIMAL_CURRENCIES.has(code)) {
-      return Math.round(amount) * 10;
-    }
-    return amount;
+    return toGatewayUnitAmount(amount, currency, 'smallest');
   }
 
   /**

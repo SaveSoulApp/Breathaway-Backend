@@ -644,4 +644,75 @@ describe('DsarExportMapper', () => {
     ]);
     expect(chat.messages[0].readAt).toBeNull();
   });
+
+  it('should map refund, chargeback, dispute, and reversal enum statuses to readable labels', () => {
+    const ordersAndTx = DsarExportMapper.toOrdersAndTransactionsExport(
+      [
+        {
+          plan: { name: 'Like Pack (5)' },
+          amount: 5000,
+          originalAmount: null,
+          discountAmount: null,
+          currency: 'USD',
+          gateway: PaymentGateway.STRIPE,
+          status: PaymentOrderStatus.DISPUTED,
+          gatewayOrderId: 'cs_disp_1',
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+        {
+          plan: { name: 'Like Pack (5)' },
+          amount: 5000,
+          originalAmount: null,
+          discountAmount: null,
+          currency: 'USD',
+          gateway: PaymentGateway.STRIPE,
+          status: PaymentOrderStatus.CHARGED_BACK,
+          gatewayOrderId: 'cs_cb_1',
+          createdAt: new Date('2026-01-02T00:00:00.000Z'),
+        },
+      ],
+      [
+        {
+          gateway: PaymentGateway.STRIPE,
+          gatewayTransactionId: 'dp_1',
+          type: TransactionType.CHARGEBACK,
+          status: TransactionStatus.COMPLETED,
+          channel: TransactionChannel.WEB,
+          productId: 'plan_1',
+          creditsGranted: 0,
+          amount: new Prisma.Decimal(50),
+          currency: 'USD',
+          occurredAt: new Date('2026-01-02T00:00:00.000Z'),
+          createdAt: new Date('2026-01-02T00:00:00.000Z'),
+        },
+      ],
+    );
+
+    const credits = DsarExportMapper.toCreditLedgerExport([
+      {
+        transactionType: CreditTransactionType.DEBIT,
+        amount: 4,
+        source: CreditSource.CHARGEBACK,
+        expiresAt: null,
+        createdAt: new Date('2026-01-02T00:00:00.000Z'),
+      },
+      {
+        transactionType: CreditTransactionType.CREDIT,
+        amount: 4,
+        source: CreditSource.DISPUTE_REVERSAL,
+        expiresAt: null,
+        createdAt: new Date('2026-01-03T00:00:00.000Z'),
+      },
+    ]);
+
+    expect(ordersAndTx.paymentOrders.map((o) => o.status)).toEqual([
+      'Disputed',
+      'Charged back',
+    ]);
+    expect(ordersAndTx.transactions[0].type).toBe('Chargeback');
+    expect(credits.map((e) => e.source)).toEqual([
+      'Chargeback clawback',
+      'Dispute reversal',
+    ]);
+  });
 });

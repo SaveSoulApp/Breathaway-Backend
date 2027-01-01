@@ -4,6 +4,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   CreditSource,
+  DisputeStatus,
   PaymentGateway,
   PaymentOrderStatus,
   Prisma,
@@ -21,25 +22,22 @@ import {
 import { IpGeolocationService } from '@infrastructure/ip-geolocation';
 import { CreditsService } from '@modules/credits/credits.service';
 import { IdentitiesService } from '@modules/identities/identities.service';
-import { TransactionsService } from '@modules/transactions/transactions.service';
-
 import {
   SubscriptionPlanNotFoundException,
   SubscriptionPlanPriceNotFoundException,
 } from '@modules/subscriptions/application/exceptions';
+import { TransactionsService } from '@modules/transactions/transactions.service';
 
 import {
   GatewayNotAvailableException,
   OrderNotFoundException,
 } from '../application/exceptions';
-import {
-  PAYMENT_COMPLETED_EVENT,
-  PaymentCompletedEvent,
-} from '../events/payment-completed.event';
+import { PAYMENT_COMPLETED_EVENT, PaymentCompletedEvent } from '../events';
 import { GatewayOrderStatus } from '../gateways/payment-gateway.interface';
 import { CashfreeGateway } from '../gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from '../gateways/razorpay/razorpay.gateway';
 import { StripeGateway } from '../gateways/stripe/stripe.gateway';
+import { PaymentLifecycleService } from '../payment-lifecycle.service';
 import { PaymentsService } from '../payments.service';
 
 describe('PaymentsService', () => {
@@ -54,6 +52,16 @@ describe('PaymentsService', () => {
   let razorpayGatewayMock: jest.Mocked<RazorpayGateway>;
   let cashfreeGatewayMock: jest.Mocked<CashfreeGateway>;
   let stripeGatewayMock: jest.Mocked<StripeGateway>;
+  let paymentLifecycleServiceMock: jest.Mocked<
+    Pick<
+      PaymentLifecycleService,
+      | 'recordOrderEvent'
+      | 'processRefund'
+      | 'processDispute'
+      | 'getOrderTimeline'
+      | 'listDisputes'
+    >
+  >;
   let eventEmitterMock: { emit: jest.Mock };
 
   const userId = 'user_01J8VXYZ';
@@ -70,6 +78,14 @@ describe('PaymentsService', () => {
     transactionsServiceMock = {
       record: jest.fn().mockResolvedValue({ id: 'tx_01J8VXYZ' }),
     } as unknown as jest.Mocked<TransactionsService>;
+
+    paymentLifecycleServiceMock = {
+      recordOrderEvent: jest.fn().mockResolvedValue(undefined),
+      processRefund: jest.fn().mockResolvedValue(undefined),
+      processDispute: jest.fn().mockResolvedValue(undefined),
+      getOrderTimeline: jest.fn(),
+      listDisputes: jest.fn(),
+    };
 
     ipGeolocationServiceMock = {
       getCountryCodeByIp: jest.fn().mockResolvedValue('IN'),
@@ -191,6 +207,10 @@ describe('PaymentsService', () => {
         { provide: RazorpayGateway, useValue: razorpayGatewayMock },
         { provide: CashfreeGateway, useValue: cashfreeGatewayMock },
         { provide: StripeGateway, useValue: stripeGatewayMock },
+        {
+          provide: PaymentLifecycleService,
+          useValue: paymentLifecycleServiceMock,
+        },
         { provide: EventEmitter2, useValue: eventEmitterMock },
         { provide: LoggerService, useValue: loggerServiceMock },
         {
@@ -1542,6 +1562,42 @@ describe('PaymentsService', () => {
       }
 
       expect(receipts.size).toBe(count);
+    });
+  });
+
+  describe('lifecycle delegation', () => {
+    it('should delegate processRefund, processDispute, getOrderTimeline, and listDisputes to PaymentLifecycleService', async () => {
+      await service.processRefund({
+        gateway: PaymentGateway.STRIPE,
+        gatewayRefundId: 're_1',
+        amount: 500,
+      });
+      expect(paymentLifecycleServiceMock.processRefund).toHaveBeenCalledWith({
+        gateway: PaymentGateway.STRIPE,
+        gatewayRefundId: 're_1',
+        amount: 500,
+      });
+
+      await service.processDispute({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_1',
+        action: 'OPEN',
+      });
+      expect(paymentLifecycleServiceMock.processDispute).toHaveBeenCalledWith({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_1',
+        action: 'OPEN',
+      });
+
+      await service.getOrderTimeline(orderId);
+      expect(paymentLifecycleServiceMock.getOrderTimeline).toHaveBeenCalledWith(
+        orderId,
+      );
+
+      await service.listDisputes({ status: DisputeStatus.OPEN });
+      expect(paymentLifecycleServiceMock.listDisputes).toHaveBeenCalledWith({
+        status: DisputeStatus.OPEN,
+      });
     });
   });
 });

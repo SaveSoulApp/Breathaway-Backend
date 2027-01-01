@@ -393,8 +393,12 @@ export class BlocksService extends BaseService {
    * @param userId - ID of the user whose blocked counterparties are queried.
    * @returns Deduplicated array of blocked partner user IDs.
    */
-  async getBlockedPartnerIds(userId: string): Promise<string[]> {
-    const activeBlocks = await this.prisma.block.findMany({
+  async getBlockedPartnerIds(
+    userId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<string[]> {
+    const client = tx ?? this.prisma;
+    const activeBlocks = await client.block.findMany({
       where: {
         OR: [{ blockerUserId: userId }, { blockedUserId: userId }],
         deletedAt: null,

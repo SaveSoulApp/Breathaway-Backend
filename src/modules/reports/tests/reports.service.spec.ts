@@ -15,6 +15,7 @@ import {
   StorePlatform,
   SubscriptionStatus,
   TransactionChannel,
+  TransactionType,
 } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
@@ -282,10 +283,22 @@ describe('ReportsService', () => {
             gateway: PaymentGateway.RAZORPAY,
             _sum: { amount: new Prisma.Decimal(2000) },
           },
+        ])
+        .mockResolvedValueOnce([
+          {
+            type: TransactionType.REFUND,
+            _sum: { amount: new Prisma.Decimal(500) },
+          },
+          {
+            type: TransactionType.CHARGEBACK,
+            _sum: { amount: new Prisma.Decimal(250) },
+          },
         ]);
       (prisma.paymentOrder.groupBy as jest.Mock).mockResolvedValue([
         { status: PaymentOrderStatus.PAID, _count: 45 },
         { status: PaymentOrderStatus.FAILED, _count: 5 },
+        { status: PaymentOrderStatus.DISPUTED, _count: 1 },
+        { status: PaymentOrderStatus.CHARGED_BACK, _count: 2 },
       ]);
       prisma.paymentOrder.count.mockResolvedValue(50);
       (prisma.userSubscription.groupBy as jest.Mock)
@@ -311,8 +324,13 @@ describe('ReportsService', () => {
       const result = await service.getFinancialReport({});
 
       expect(result.revenue.totalGross).toBe(15000);
+      expect(result.revenue.totalRefunded).toBe(500);
+      expect(result.revenue.totalChargebacks).toBe(250);
+      expect(result.revenue.totalNet).toBe(14250);
       expect(result.revenue.channelSplit.ios).toBe(9000);
       expect(result.revenue.gatewaySplit.revenuecat).toBe(13000);
+      expect(result.orders.disputed).toBe(1);
+      expect(result.orders.chargedBack).toBe(2);
       expect(result.orders.successRatePercent).toBe(90.0);
       expect(result.subscriptions.totalActive).toBe(20);
       expect(result.subscriptions.platformSplit.apple).toBe(15);

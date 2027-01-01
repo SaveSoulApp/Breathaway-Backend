@@ -8,5 +8,8 @@ export * from './invalid-priority-step.exception';
 export * from './invalid-reorder-payload.exception';
 export * from './order-already-paid.exception';
 export * from './order-not-found.exception';
+export * from './payment-dispute-already-resolved.exception';
+export * from './payment-dispute-not-found.exception';
+export * from './payment-order-not-ready.exception';
 export * from './route-already-exists.exception';
 export * from './route-not-found.exception';

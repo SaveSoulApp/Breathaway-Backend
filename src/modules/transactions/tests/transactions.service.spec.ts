@@ -458,6 +458,39 @@ describe('TransactionsService', () => {
     });
   });
 
+  describe('sanitizePayloadForStorage', () => {
+    it('strips Stripe dispute evidence and gateway PII fields recursively', () => {
+      const sanitized = service.sanitizePayloadForStorage({
+        id: 'dp_123',
+        type: 'charge.dispute.created',
+        amount: 5000,
+        currency: 'usd',
+        evidence: {
+          customer_name: 'Jane Doe',
+          customer_email_address: 'jane@example.com',
+          customer_purchase_ip: '203.0.113.5',
+        },
+        nested: {
+          vpa: 'jane@upi',
+          ip_address: '203.0.113.5',
+          holder_name: 'Jane Doe',
+          card_number: '4111',
+          reason: 'fraudulent',
+        },
+      });
+
+      expect(sanitized).toEqual({
+        id: 'dp_123',
+        type: 'charge.dispute.created',
+        amount: 5000,
+        currency: 'usd',
+        nested: {
+          reason: 'fraudulent',
+        },
+      });
+    });
+  });
+
   describe('attachRawPayload', () => {
     it('sanitizes and updates rawPayload on existing transaction', async () => {
       prisma.transaction.update.mockResolvedValue({} as never);

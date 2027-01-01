@@ -12,8 +12,8 @@ Cashfree uses **only 2 credentials** (`CASHFREE_APP_ID` and `CASHFREE_SECRET_KEY
 
 ## Environment Switching (Sandbox vs. Production)
 
-* In the **Cashfree Merchant Dashboard**, select **Payment Gateway** from the product switcher and toggle between **Test / Sandbox** (for `breathaway-development`) and **Production / Live** (for `breathaway`).
-* In code, `CashfreeGateway` selects `CFEnvironment.PRODUCTION` when `isProductionEnvironment(configService)` is `true` and `CFEnvironment.SANDBOX` otherwise.
+- In the **Cashfree Merchant Dashboard**, select **Payment Gateway** from the product switcher and toggle between **Test / Sandbox** (for `breathaway-development`) and **Production / Live** (for `breathaway`).
+- In code, `CashfreeGateway` selects `CFEnvironment.PRODUCTION` when `isProductionEnvironment(configService)` is `true` and `CFEnvironment.SANDBOX` otherwise.
 
 ---
 
@@ -23,12 +23,14 @@ Cashfree uses **only 2 credentials** (`CASHFREE_APP_ID` and `CASHFREE_SECRET_KEY
 2. Ensure you are in the right environment (**Test** for Dev, **Production** for Prod).
 3. Go to **Developers → API Keys** (under **Payment Gateway**).
 4. Click **Generate API Keys** (or view your active key pair):
-   * **Client ID / App ID** → store as **`CASHFREE_APP_ID`** (`cashfree-app-id` in GCP Secret Manager).
-   * **Client Secret / Secret Key** → store as **`CASHFREE_SECRET_KEY`** (`cashfree-secret-key` in GCP Secret Manager).
+   - **Client ID / App ID** → store as **`CASHFREE_APP_ID`** (`cashfree-app-id` in GCP Secret Manager).
+   - **Client Secret / Secret Key** → store as **`CASHFREE_SECRET_KEY`** (`cashfree-secret-key` in GCP Secret Manager).
 
 :::important Cloud Run IP Whitelisting & `APP_URL`
+
 1. **IP Whitelisting:** Because Cloud Run instances use dynamic egress IPs unless routed through a fixed Cloud NAT gateway, keep **API IP Whitelisting** disabled in Cashfree (or whitelist your static Cloud NAT egress IP if enabled).
 2. **`APP_URL` Return Redirect:** `CashfreeGateway.createOrder()` sets `order_meta.return_url` to `${APP_URL}/pay/return?order_id={order_id}` (defaulting to `https://breathaway.app/app`). Make sure `APP_URL` matches your environment (`https://dev.breathaway.app/app` in Dev, `https://breathaway.app/app` in Prod) and that your domain is whitelisted in Cashfree if domain-whitelisting is enabled on your Cashfree account.
+
 :::
 
 ---
@@ -40,14 +42,18 @@ Cashfree signs webhooks using your `CASHFREE_SECRET_KEY` (no separate webhook se
 1. In the **Cashfree Payment Gateway Dashboard**, go to **Developers → Webhooks**.
 2. Click **Add Webhook URL** (or **Configure**).
 3. Enter the **Webhook URL**:
-   * **Dev:** `https://<dev-api-domain>/api/v1/webhooks/payments/cashfree`
-   * **Prod:** `https://<prod-api-domain>/api/v1/webhooks/payments/cashfree`
+   - **Dev:** `https://<dev-api-domain>/api/v1/webhooks/payments/cashfree`
+   - **Prod:** `https://<prod-api-domain>/api/v1/webhooks/payments/cashfree`
 4. Select API / Webhook Version **`2023-08-01`** (PG v2 format — emits `data.order.order_id` and `data.payment.cf_payment_id`).
 5. Enable these events:
-   * `PAYMENT_SUCCESS_WEBHOOK`
-   * `ORDER_PAID`
-   * `PAYMENT_FAILED_WEBHOOK`
-   * `PAYMENT_USER_DROPPED_WEBHOOK`
+   - `PAYMENT_SUCCESS_WEBHOOK`
+   - `ORDER_PAID`
+   - `PAYMENT_FAILED_WEBHOOK`
+   - `PAYMENT_USER_DROPPED_WEBHOOK`
+   - `REFUND_STATUS_WEBHOOK`
+   - `DISPUTE_CREATED`
+   - `DISPUTE_UPDATED`
+   - `DISPUTE_CLOSED`
 6. Save and click **Test Webhook** in the Cashfree Dashboard—our endpoint acknowledges dashboard test pings with `200 OK` (`{ "status": "ok" }`) after `CashfreeWebhookGuard` (`src/modules/webhooks/guards/cashfree-webhook.guard.ts`) verifies `x-webhook-signature` and `x-webhook-timestamp` (5-minute tolerance window).
 
 ---

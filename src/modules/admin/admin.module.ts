@@ -4,6 +4,7 @@ import { IdentityCryptoModule } from '@core/identity-crypto/identity-crypto.modu
 import { AuthModule } from '@modules/auth/auth.module';
 import { CreditsModule } from '@modules/credits/credits.module';
 import { PaymentRoutesAdminController } from '@modules/payments/payment-routes-admin.controller';
+import { PaymentsAdminController } from '@modules/payments/payments-admin.controller';
 import { PaymentsModule } from '@modules/payments/payments.module';
 import { SubscriptionsModule } from '@modules/subscriptions/subscriptions.module';
 import { UserReportsAdminController } from '@modules/user-reports/user-reports-admin.controller';
@@ -43,6 +44,7 @@ import { AdminUsersService } from './users/admin-users.service';
     AdminUsersController,
     SubscriptionsAdminController,
     PaymentRoutesAdminController,
+    PaymentsAdminController,
     UserReportsAdminController,
   ],
   providers: [AdminService, AdminUsersService],

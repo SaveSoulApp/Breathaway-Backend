@@ -539,4 +539,17 @@ describe('StripeGateway', () => {
       expect(result).toBe(mockEvent);
     });
   });
+
+  describe('resolvePaymentIntentFromCharge', () => {
+    it('should rethrow transient Stripe API errors so webhook delivery can be retried', async () => {
+      const client = (gateway as any).client;
+      jest
+        .spyOn(client.charges, 'retrieve')
+        .mockRejectedValueOnce(new Error('Stripe API 503'));
+
+      await expect(
+        gateway.resolvePaymentIntentFromCharge('ch_transient_err'),
+      ).rejects.toThrow('Stripe API 503');
+    });
+  });
 });

@@ -7,8 +7,10 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  AuthCredentialType,
   CreditSource,
   PaymentGateway,
+  PaymentOrderEventType,
   PaymentOrderStatus,
   Prisma,
   SubscriptionPlanStatus,
@@ -34,12 +36,11 @@ import { IpGeolocationService } from '@infrastructure/ip-geolocation';
 import { AuditActionType } from '@modules/audit/dto';
 import { CreditsService } from '@modules/credits/credits.service';
 import { IdentitiesService } from '@modules/identities/identities.service';
-import { TransactionsService } from '@modules/transactions/transactions.service';
-
 import {
   SubscriptionPlanNotFoundException,
   SubscriptionPlanPriceNotFoundException,
 } from '@modules/subscriptions/application/exceptions';
+import { TransactionsService } from '@modules/transactions/transactions.service';
 
 import {
   GatewayNotAvailableException,
@@ -48,14 +49,14 @@ import {
 import {
   CreateOrderRequestDto,
   CreateOrderResponseDto,
+  ListPaymentDisputesQueryDto,
   OrderStatusResponseDto,
+  PaginatedPaymentDisputesResponseDto,
+  PaymentOrderTimelineResponseDto,
   VerifyOrderRequestDto,
   VerifyOrderResponseDto,
 } from './dto';
-import {
-  PAYMENT_COMPLETED_EVENT,
-  PaymentCompletedEvent,
-} from './events/payment-completed.event';
+import { PAYMENT_COMPLETED_EVENT, PaymentCompletedEvent } from './events';
 import { CashfreeGateway } from './gateways/cashfree/cashfree.gateway';
 import {
   GatewayOrderStatus,
@@ -63,22 +64,24 @@ import {
 } from './gateways/payment-gateway.interface';
 import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
 import { StripeGateway } from './gateways/stripe/stripe.gateway';
+import {
+  PaymentLifecycleService,
+  ProcessDisputeParams,
+  ProcessRefundParams,
+  RecordOrderEventParams,
+} from './payment-lifecycle.service';
+import {
+  internalAmountToMajorDecimal,
+  isCurrencySupportedByGateway,
+} from './utils/currency-units.utils';
 
 /** Grace period and cooldown (in seconds) between gateway self-heal polls. */
 const SELF_HEAL_COOLDOWN_SECONDS = 15;
 
 /**
- * Orchestrates the web payment lifecycle: order creation, status polling,
- * client-side verification, and fulfillment.
- *
- * ## Key Design Rules
- * - Amount is **always** derived from `SubscriptionPlanPrice` — never from the request.
- * - Credits are granted inside a single `prisma.$transaction` alongside the
- *   `PaymentOrder` status update and `Transaction` insert — no partial commits.
- * - `verifyPayment` is idempotent: calling it on an already-PAID order returns
- *   the existing `creditsGranted` without re-granting.
- * - `PAYMENT_COMPLETED_EVENT` is emitted after the transaction commits so that
- *   notification delivery does not block the response.
+ * Orchestrates the web payment checkout, status polling, client-side
+ * verification, and order fulfillment, delegating post-capture refund/dispute
+ * lifecycle workflows to `PaymentLifecycleService`.
  */
 @Injectable()
 export class PaymentsService extends BaseService {
@@ -99,6 +102,7 @@ export class PaymentsService extends BaseService {
     private readonly razorpayGateway: RazorpayGateway,
     private readonly cashfreeGateway: CashfreeGateway,
     private readonly stripeGateway: StripeGateway,
+    private readonly paymentLifecycleService: PaymentLifecycleService,
   ) {
     super(logger);
     this.gatewayMap = new Map<string, PaymentGatewayAdapter>([
@@ -189,22 +193,53 @@ export class PaymentsService extends BaseService {
       planDescription: plan.description ?? undefined,
     });
 
-    // 6. Persist the PaymentOrder.
-    const order = await this.prisma.paymentOrder.create({
-      data: {
+    // 6. Persist the PaymentOrder and atomic ORDER_CREATED timeline event.
+    const phoneCred = await this.prisma.authCredential?.findFirst?.({
+      where: {
         userId,
-        planId: dto.planId,
-        amount: amountInSmallestUnit,
-        originalAmount: originalAmountInSmallestUnit,
-        discountAmount: discountAmountInSmallestUnit,
-        currency: planPrice.currencyCode,
-        countryCode: effectiveCountryCode,
-        gateway: gateway.gateway,
-        status: PaymentOrderStatus.PENDING,
-        gatewayOrderId: gatewayResult.gatewayOrderId,
-        gatewayCreatedAt: gatewayResult.gatewayCreatedAt,
+        type: AuthCredentialType.PHONE,
+        deletedAt: null,
       },
-      select: { id: true },
+      select: { valueHash: true },
+    });
+    const userPhoneHash = phoneCred?.valueHash ?? null;
+
+    const order = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.paymentOrder.create({
+        data: {
+          userId,
+          userPhoneHash,
+          planId: dto.planId,
+          amount: amountInSmallestUnit,
+          originalAmount: originalAmountInSmallestUnit,
+          discountAmount: discountAmountInSmallestUnit,
+          currency: planPrice.currencyCode,
+          countryCode: effectiveCountryCode,
+          gateway: gateway.gateway,
+          status: PaymentOrderStatus.PENDING,
+          gatewayOrderId: gatewayResult.gatewayOrderId,
+          gatewayCreatedAt: gatewayResult.gatewayCreatedAt,
+        },
+        select: { id: true },
+      });
+
+      await this.paymentLifecycleService.recordOrderEvent(tx, {
+        paymentOrderId: created.id,
+        eventType: PaymentOrderEventType.ORDER_CREATED,
+        previousStatus: null,
+        newStatus: PaymentOrderStatus.PENDING,
+        gatewayEventId: gatewayResult.gatewayOrderId,
+        amount: amountInSmallestUnit,
+        occurredAt: gatewayResult.gatewayCreatedAt ?? DateUtil.now(),
+        metadata: {
+          gateway: gateway.gateway,
+          planId: dto.planId,
+          currency: planPrice.currencyCode,
+          countryCode: effectiveCountryCode,
+        },
+      });
+
+      return created;
     });
 
     this.emitAuditLog({
@@ -298,7 +333,7 @@ export class PaymentsService extends BaseService {
    */
   private async selfHealPendingOrder(order: {
     id: string;
-    userId: string;
+    userId: string | null;
     planId: string;
     amount: number;
     currency: string;
@@ -381,9 +416,22 @@ export class PaymentsService extends BaseService {
         summary.status === GatewayOrderStatus.FAILED ||
         summary.status === GatewayOrderStatus.CANCELLED
       ) {
-        await this.prisma.paymentOrder.updateMany({
-          where: { id: order.id, status: PaymentOrderStatus.PENDING },
-          data: { status: PaymentOrderStatus.FAILED },
+        await this.prisma.$transaction(async (tx) => {
+          const updated = await tx.paymentOrder.updateMany({
+            where: { id: order.id, status: PaymentOrderStatus.PENDING },
+            data: { status: PaymentOrderStatus.FAILED },
+          });
+          if (!updated || updated.count > 0) {
+            await this.paymentLifecycleService.recordOrderEvent(tx, {
+              paymentOrderId: order.id,
+              eventType: PaymentOrderEventType.PAYMENT_FAILED,
+              previousStatus: PaymentOrderStatus.PENDING,
+              newStatus: PaymentOrderStatus.FAILED,
+              gatewayEventId: order.gatewayOrderId,
+              amount: order.amount,
+              metadata: { source: 'self_heal', gatewayStatus: summary.status },
+            });
+          }
         });
         this.logger.log('Self-heal: order marked FAILED from gateway status', {
           userId: order.userId,
@@ -576,7 +624,7 @@ export class PaymentsService extends BaseService {
   async fulfil(params: {
     order: {
       id: string;
-      userId: string;
+      userId: string | null;
       planId: string;
       plan: { id: string; creditsGranted: number };
       amount: number;
@@ -608,7 +656,7 @@ export class PaymentsService extends BaseService {
         // Record the Transaction (unique constraint guards against double-grant).
         const transaction = await this.transactionsService.record(
           {
-            userId: order.userId,
+            userId: order.userId ?? undefined,
             gateway: order.gateway,
             gatewayTransactionId: gatewayPaymentId,
             gatewayEventId: gatewayOrderId,
@@ -617,7 +665,7 @@ export class PaymentsService extends BaseService {
             channel: TransactionChannel.WEB,
             productId: order.planId,
             creditsGranted: order.plan.creditsGranted,
-            amount: order.amount / 100,
+            amount: internalAmountToMajorDecimal(order.amount, order.currency),
             currency: order.currency,
             countryCode: order.countryCode,
             occurredAt: DateUtil.now().toISOString(),
@@ -633,15 +681,29 @@ export class PaymentsService extends BaseService {
         });
 
         // Grant credits — PURCHASE credits are permanent (no expiryDays).
-        await this.creditsService.grantCredits(
-          {
-            userId: order.userId,
-            amount: order.plan.creditsGranted,
-            source: CreditSource.PURCHASE,
-            referenceId: transaction.id,
-          },
-          tx,
-        );
+        if (order.userId) {
+          await this.creditsService.grantCredits(
+            {
+              userId: order.userId,
+              amount: order.plan.creditsGranted,
+              source: CreditSource.PURCHASE,
+              referenceId: transaction.id,
+            },
+            tx,
+          );
+        }
+
+        await this.paymentLifecycleService.recordOrderEvent(tx, {
+          paymentOrderId: order.id,
+          eventType: PaymentOrderEventType.PAYMENT_CAPTURED,
+          previousStatus: PaymentOrderStatus.PENDING,
+          newStatus: PaymentOrderStatus.PAID,
+          transactionId: transaction.id,
+          gatewayEventId: gatewayPaymentId,
+          amount: order.amount,
+          creditsDelta: order.plan.creditsGranted,
+          metadata: { gateway: order.gateway, gatewayOrderId },
+        });
 
         creditsGranted = order.plan.creditsGranted;
       });
@@ -686,16 +748,18 @@ export class PaymentsService extends BaseService {
     }
 
     // Emit domain event AFTER the DB transaction commits.
-    this.eventEmitter.emit(
-      PAYMENT_COMPLETED_EVENT,
-      new PaymentCompletedEvent(
-        order.userId,
-        order.id,
-        creditsGranted!,
-        order.amount,
-        order.currency,
-      ),
-    );
+    if (order.userId) {
+      this.eventEmitter.emit(
+        PAYMENT_COMPLETED_EVENT,
+        new PaymentCompletedEvent(
+          order.userId,
+          order.id,
+          creditsGranted!,
+          order.amount,
+          order.currency,
+        ),
+      );
+    }
 
     this.logger.event(LOG_EVENT.SUBSCRIPTION_PURCHASE_COMPLETED, {
       ...ctx,
@@ -706,6 +770,56 @@ export class PaymentsService extends BaseService {
     });
 
     return creditsGranted!;
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  // Refunds, Chargebacks & Timeline Delegation
+  // ────────────────────────────────────────────────────────────────────────────
+
+  async processRefund(params: ProcessRefundParams): Promise<void> {
+    return this.paymentLifecycleService.processRefund(params);
+  }
+
+  async processDispute(params: ProcessDisputeParams): Promise<void> {
+    return this.paymentLifecycleService.processDispute(params);
+  }
+
+  async getOrderTimeline(
+    orderId: string,
+  ): Promise<PaymentOrderTimelineResponseDto> {
+    return this.paymentLifecycleService.getOrderTimeline(orderId);
+  }
+
+  async listDisputes(
+    query: ListPaymentDisputesQueryDto,
+  ): Promise<PaginatedPaymentDisputesResponseDto> {
+    return this.paymentLifecycleService.listDisputes(query);
+  }
+
+  async recordOrderEvent(
+    client: Prisma.TransactionClient | PrismaService,
+    params: RecordOrderEventParams,
+  ): Promise<void> {
+    return this.paymentLifecycleService.recordOrderEvent(client, params);
+  }
+
+  async resolveDisputeByAdmin(params: {
+    disputeId: string;
+    outcome: 'WON' | 'LOST';
+    reason: string;
+    gatewayNote?: string;
+    restoreAccountHold?: boolean;
+    adminActorId: string;
+  }) {
+    return this.paymentLifecycleService.resolveDisputeByAdmin(params);
+  }
+
+  async liftDisputeHoldByAdmin(params: {
+    disputeId: string;
+    reason: string;
+    adminActorId: string;
+  }) {
+    return this.paymentLifecycleService.liftDisputeHoldByAdmin(params);
   }
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -822,6 +936,10 @@ export class PaymentsService extends BaseService {
         const candidateRoute = routes.find(
           (r) =>
             r.countryCode.toUpperCase() === normalizedCountryCode &&
+            isCurrencySupportedByGateway(
+              r.gateway,
+              candidatePrice.currencyCode,
+            ) &&
             isRouteEligibleForAmount(r, candidateAmounts.amountInSmallestUnit),
         );
 
@@ -854,6 +972,7 @@ export class PaymentsService extends BaseService {
     const defaultRoute = routes.find(
       (r) =>
         r.countryCode.toUpperCase() === defaultCountryCode &&
+        isCurrencySupportedByGateway(r.gateway, defaultPrice.currencyCode) &&
         isRouteEligibleForAmount(r, defaultAmounts.amountInSmallestUnit),
     );
 

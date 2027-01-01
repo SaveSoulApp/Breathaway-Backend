@@ -71,6 +71,12 @@ const config: Config = {
         },
         {
           type: 'docSidebar',
+          sidebarId: 'adminSidebar',
+          position: 'left',
+          label: 'Admin',
+        },
+        {
+          type: 'docSidebar',
           sidebarId: 'specSidebar',
           position: 'left',
           label: 'Spec',
@@ -157,6 +163,14 @@ const config: Config = {
             {
               label: 'Credits Ledger',
               to: '/modules/credits',
+            },
+            {
+              label: 'Admin Operations',
+              to: '/admin/overview',
+            },
+            {
+              label: 'Payments & Chargebacks',
+              to: '/admin/payments',
             },
           ],
         },

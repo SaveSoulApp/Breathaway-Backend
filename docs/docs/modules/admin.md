@@ -83,7 +83,7 @@ sequenceDiagram
 3. **Tier 3 (Optional Per-Route Step-Up via `@RequireAdminTotp`)**:
    - After OIDC and GCP IAM succeed (and `payload.sub` is validated), `AdminOidcAuthGuard` resolves `@RequireAdminTotp(mode)` metadata via `Reflector` and delegates to `AdminTotpService`:
    - **No `@RequireAdminTotp` (Tier 1)**: Verifies `AdminUser.isActive !== false` (if provisioned) and allows read-only analytics/catalog requests without TOTP.
-   - **`@RequireAdminTotp('session')` (Tier 2)**: Accepts either a 15-minute `x-admin-stepup-token` stored in Redis (bound to `adminSub` and `totpEnrolledAt`) or a fresh `x-admin-totp` code. Used for PII directory search (`AdminUsersController`), `TransactionsController`, and `GET /admin/security/admins`.
+   - **`@RequireAdminTotp('session')` (Tier 2)**: Accepts either a 15-minute `x-admin-stepup-token` stored in Redis (bound to `adminSub` and `totpEnrolledAt`) or a fresh `x-admin-totp` code. Used for PII directory search (`AdminUsersController`), `TransactionsController`, `PaymentsAdminController`, and `GET /admin/security/admins`.
    - **`@RequireAdminTotp('action')` (Tier 3)**: Requires a fresh single-use 6-digit TOTP (or 8-character backup code) in `x-admin-totp` on that request. Enforced atomically via `totpLastUsedTimeStep` replay protection and 5-attempt / 15-minute lockout (`totpLockedUntil`).
 
 ---
@@ -99,24 +99,24 @@ Registered as a `@Global()` NestJS module (`src/modules/admin/security/admin-sec
 
 ### `/api/v1/admin/security` Endpoints
 
-| Endpoint | Method | Protection | Purpose |
-| :--- | :---: | :--- | :--- |
-| `/api/v1/admin/security/me` | `GET` | Base OIDC | Current admin's `AdminUser`, TOTP, backup code count, and step-up status. |
-| `/api/v1/admin/security/totp/enroll/start` | `POST` | Base OIDC | Generates a 160-bit Base32 secret (stored encrypted in Redis, 10m TTL) and `otpauth://` URI. |
-| `/api/v1/admin/security/totp/enroll/confirm` | `POST` | Base OIDC | Verifies initial 6-digit code atomically (`totpEnabled: false` CAS) and returns 8 one-time backup codes. |
-| `/api/v1/admin/security/step-up` | `POST` | Base OIDC | Verifies TOTP/backup code and mints a 15-minute Redis-backed `stepUpToken`. |
-| `/api/v1/admin/security/step-up` | `DELETE` | Base OIDC | Revokes an active step-up session token immediately. |
-| `/api/v1/admin/security/totp/backup-codes/regenerate` | `POST` | `@RequireAdminTotp('action')` | Rotates and returns 8 fresh recovery codes (invalidates prior codes). |
-| `/api/v1/admin/security/admins` | `GET` | `@RequireAdminTotp('session')` | Lists all `AdminUser` records and TOTP enrollment/last-used metadata. |
-| `/api/v1/admin/security/admins` | `POST` | `@RequireAdminTotp('action')` | Pre-provisions an administrator email (`adminSub` bound on first login). |
-| `/api/v1/admin/security/admins/:id/status` | `PATCH` | `@RequireAdminTotp('action')` | Enables or disables an administrator (blocks self-deactivation). |
-| `/api/v1/admin/security/admins/:id/totp/reset` | `POST` | `@RequireAdminTotp('action')` | Clears encrypted TOTP secret, disables TOTP, and deletes backup codes. |
+| Endpoint                                              |  Method  | Protection                     | Purpose                                                                                                  |
+| :---------------------------------------------------- | :------: | :----------------------------- | :------------------------------------------------------------------------------------------------------- |
+| `/api/v1/admin/security/me`                           |  `GET`   | Base OIDC                      | Current admin's `AdminUser`, TOTP, backup code count, and step-up status.                                |
+| `/api/v1/admin/security/totp/enroll/start`            |  `POST`  | Base OIDC                      | Generates a 160-bit Base32 secret (stored encrypted in Redis, 10m TTL) and `otpauth://` URI.             |
+| `/api/v1/admin/security/totp/enroll/confirm`          |  `POST`  | Base OIDC                      | Verifies initial 6-digit code atomically (`totpEnabled: false` CAS) and returns 8 one-time backup codes. |
+| `/api/v1/admin/security/step-up`                      |  `POST`  | Base OIDC                      | Verifies TOTP/backup code and mints a 15-minute Redis-backed `stepUpToken`.                              |
+| `/api/v1/admin/security/step-up`                      | `DELETE` | Base OIDC                      | Revokes an active step-up session token immediately.                                                     |
+| `/api/v1/admin/security/totp/backup-codes/regenerate` |  `POST`  | `@RequireAdminTotp('action')`  | Rotates and returns 8 fresh recovery codes (invalidates prior codes).                                    |
+| `/api/v1/admin/security/admins`                       |  `GET`   | `@RequireAdminTotp('session')` | Lists all `AdminUser` records and TOTP enrollment/last-used metadata.                                    |
+| `/api/v1/admin/security/admins`                       |  `POST`  | `@RequireAdminTotp('action')`  | Pre-provisions an administrator email (`adminSub` bound on first login).                                 |
+| `/api/v1/admin/security/admins/:id/status`            | `PATCH`  | `@RequireAdminTotp('action')`  | Enables or disables an administrator (blocks self-deactivation).                                         |
+| `/api/v1/admin/security/admins/:id/totp/reset`        |  `POST`  | `@RequireAdminTotp('action')`  | Clears encrypted TOTP secret, disables TOTP, and deletes backup codes.                                   |
 
 ### Endpoint Security Tiers
 
 - **Tier 1 (OIDC only):** `ReportsController` (`/api/v1/reports/*`), `GET /api/v1/admin/subscriptions/plans`, `GET .../prices/history`, `GET /api/v1/admin/payments/routes*`, `GET /api/v1/admin/status/*/templates*`, `GET /api/v1/admin/security/me`, enrollment & step-up creation.
-- **Tier 2 (`@RequireAdminTotp('session')`):** `AdminUsersController` (`POST /api/v1/admin/users/search`), `TransactionsController` (`GET /api/v1/admin/transactions*`), `GET /api/v1/admin/security/admins`.
-- **Tier 3 (`@RequireAdminTotp('action')`):** `SubscriptionsAdminController` mutations, `PaymentRoutesAdminController` human mutations (`create`, `update`, `toggle`, `reorder`, `delete`), `NotificationsAdminController` (`POST /notifications/send`), `StatusController` live verification sends (`whatsapp/verify`, `email/verify`), `AdminController` (`DELETE /users/:userId`, `POST /credits/grant`, `POST /credits/consume`), `LegalController` (`POST /legal/admin/versions`), `InstagramController` (`GET /instagram/refresh-env-token`), and `AdminSecurityController` mutations.
+- **Tier 2 (`@RequireAdminTotp('session')`):** `AdminUsersController` (`POST /api/v1/admin/users/search`), `TransactionsController` (`GET /api/v1/admin/transactions*`), `PaymentsAdminController` reads (`GET /api/v1/admin/payments/orders/:orderId/timeline`, `GET /api/v1/admin/payments/disputes`), and `GET /api/v1/admin/security/admins`.
+- **Tier 3 (`@RequireAdminTotp('action')`):** `SubscriptionsAdminController` mutations, `PaymentRoutesAdminController` human mutations (`create`, `update`, `toggle`, `reorder`, `delete`), `PaymentsAdminController` overrides (`POST /api/v1/admin/payments/disputes/:disputeId/resolve`, `POST /api/v1/admin/payments/disputes/:disputeId/lift-hold`), `NotificationsAdminController` (`POST /notifications/send`), `StatusController` live verification sends (`whatsapp/verify`, `email/verify`), `AdminController` (`DELETE /users/:userId`, `POST /credits/grant`, `POST /credits/consume`), `LegalController` (`POST /legal/admin/versions`), `InstagramController` (`GET /instagram/refresh-env-token`), and `AdminSecurityController` mutations.
 
 ---
 
@@ -288,6 +288,7 @@ For resetting staging and development environments cleanly between integration o
 - **`AdminController` (`src/modules/admin/admin.controller.ts`)**: Tier 3 (`'action'`) user account deletion and manual credit grants/debits, plus non-production developer utilities (`/api/v1/admin/dev-login`, `/api/v1/admin/database/truncate`).
 - **`SubscriptionsAdminController` (`src/modules/admin/subscriptions/subscriptions-admin.controller.ts`)**: Tier 1 catalog/history reads and Tier 3 (`'action'`) plan/geo-pricing/promotion mutations (`/api/v1/admin/subscriptions/*`). Enforces `@CurrentAdminEmail()` with CLS fallback for immutable audit attribution. See the [Subscription Plans & Pricing Admin Guide](./subscription-plans-admin.md).
 - **`PaymentRoutesAdminController` (`src/modules/payments/payment-routes-admin.controller.ts`)**: Tier 1 route reads and Tier 3 (`'action'`) human gateway routing/circuit-breaker mutations (`/api/v1/admin/payments/routes/*`).
+- **`PaymentsAdminController` (`src/modules/payments/payments-admin.controller.ts`)**: Tier 2 (`'session'`) investigation reads (`GET /api/v1/admin/payments/orders/:orderId/timeline`, `GET /api/v1/admin/payments/disputes`) and Tier 3 (`'action'`) operational overrides (`POST .../disputes/:disputeId/resolve`, `POST .../disputes/:disputeId/lift-hold`). See the [Payments, Refunds & Chargebacks Admin Guide](../admin/payments.md).
 - **`SocialIdentitiesController` (`src/modules/social-identities/social-identities.controller.ts`)**: Social identity verification (`/api/v1/social-identities/*`).
 - **`StatusController` (`src/modules/admin/status/status.controller.ts`)**: Tier 1 template discovery and Tier 3 (`'action'`) live Email/WhatsApp verification dispatches (`/api/v1/admin/status/*`).
 - **`TransactionsController` (`src/modules/transactions/transactions.controller.ts`)**: Tier 2 (`'session'`) platform-wide ledger read surface (`/api/v1/admin/transactions/*`).
