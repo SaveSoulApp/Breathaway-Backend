@@ -220,6 +220,12 @@ describe('mapMonetizationEvents', () => {
     const orderNode = nodes.find(
       (n) => n.eventType === TimelineEventType.PAYMENT_ORDER,
     )!;
+    expect(orderNode.summary).toContain('txn pay_1');
+    expect(orderNode.metadata).toMatchObject({
+      gatewayOrderId: 'order_rzp_1',
+      transactionId: 'tx-1',
+      gatewayTransactionId: 'pay_1',
+    });
     expect(orderNode.children).toHaveLength(3);
     expect(orderNode.children[0].actorType).toBe(TimelineActorType.USER);
     expect(orderNode.children[1].metadata).toMatchObject({
@@ -248,5 +254,64 @@ describe('mapMonetizationEvents', () => {
       (n) => n.eventType === TimelineEventType.CREDITS_EXPIRED,
     )!;
     expect(expiredNode.metadata?.amount).toBe(2);
+  });
+
+  it('populates gatewayTransactionId from order.transaction on PAYMENT_ORDER and PAYMENT_CAPTURED', () => {
+    const nodes = mapMonetizationEvents({
+      paymentOrders: [
+        {
+          id: 'order-stripe-1',
+          planId: 'plan-1',
+          plan: { id: 'plan-1', name: '10 Likes Pack', creditsGranted: 10 },
+          amount: 999,
+          originalAmount: null,
+          discountAmount: 0,
+          currency: 'USD',
+          countryCode: 'US',
+          gateway: PaymentGateway.STRIPE,
+          status: PaymentOrderStatus.PAID,
+          gatewayOrderId: 'cs_test_123',
+          transactionId: 'tx-stripe-1',
+          transaction: {
+            id: 'tx-stripe-1',
+            gatewayTransactionId: 'pi_stripe_999',
+          },
+          createdAt: new Date('2026-02-01T10:00:00.000Z'),
+          updatedAt: new Date('2026-02-01T10:01:00.000Z'),
+          refunds: [],
+          disputes: [],
+          events: [
+            {
+              id: 'ev-cap-1',
+              eventType: PaymentOrderEventType.PAYMENT_CAPTURED,
+              actorType: PaymentEventActorType.WEBHOOK,
+              actorId: null,
+              previousStatus: PaymentOrderStatus.PENDING,
+              newStatus: PaymentOrderStatus.PAID,
+              gatewayEventId: 'evt_stripe_1',
+              amount: 999,
+              creditsDelta: 10,
+              metadata: null,
+              occurredAt: new Date('2026-02-01T10:01:00.000Z'),
+              createdAt: new Date('2026-02-01T10:01:00.000Z'),
+              refundId: null,
+              disputeId: null,
+            },
+          ],
+        },
+      ],
+      subscriptions: [],
+      transactions: [],
+      creditLedger: [],
+      knownLikeIds: new Set(),
+    });
+
+    expect(nodes).toHaveLength(1);
+    const orderNode = nodes[0];
+    expect(orderNode.summary).toContain('txn pi_stripe_999');
+    expect(orderNode.metadata?.gatewayTransactionId).toBe('pi_stripe_999');
+    expect(orderNode.children[0].metadata?.gatewayTransactionId).toBe(
+      'pi_stripe_999',
+    );
   });
 });

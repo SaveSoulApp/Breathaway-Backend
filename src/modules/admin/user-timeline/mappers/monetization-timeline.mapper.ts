@@ -91,6 +91,7 @@ export interface TimelinePaymentOrderRecord {
   status: PaymentOrderStatus;
   gatewayOrderId: string;
   transactionId: string | null;
+  transaction?: { id?: string; gatewayTransactionId: string } | null;
   createdAt: Date;
   updatedAt: Date;
   events: TimelinePaymentOrderEventRecord[];
@@ -225,10 +226,20 @@ export function mapMonetizationEvents(params: {
     knownLikeIds,
   } = params;
   const nodes: TimelineNode[] = [];
+  const gatewayTxIdByOrderId = new Map<string, string>();
+  for (const tx of transactions) {
+    if (tx.paymentOrder?.id && tx.gatewayTransactionId) {
+      gatewayTxIdByOrderId.set(tx.paymentOrder.id, tx.gatewayTransactionId);
+    }
+  }
 
   for (const order of paymentOrders) {
     const refundById = new Map(order.refunds.map((r) => [r.id, r]));
     const disputeById = new Map(order.disputes.map((d) => [d.id, d]));
+    const gatewayTransactionId =
+      order.transaction?.gatewayTransactionId ??
+      gatewayTxIdByOrderId.get(order.id) ??
+      null;
 
     const children = order.events.map((ev) => {
       const linkedRefund = ev.refundId
@@ -261,6 +272,10 @@ export function mapMonetizationEvents(params: {
           creditsDelta: ev.creditsDelta,
           actorId: ev.actorId,
           gatewayEventId: ev.gatewayEventId,
+          ...(ev.eventType === PaymentOrderEventType.PAYMENT_CAPTURED &&
+            gatewayTransactionId && {
+              gatewayTransactionId,
+            }),
           ...(linkedRefund && {
             refundId: linkedRefund.id,
             refundType: linkedRefund.refundType,
@@ -293,7 +308,7 @@ export function mapMonetizationEvents(params: {
         actorType: TimelineActorType.USER,
         source: TimelineSource.POSTGRES,
         title: `Payment order: ${order.plan.name} (${formattedAmount})`,
-        summary: `${order.gateway} order ${order.gatewayOrderId} — status: ${order.status} (${order.plan.creditsGranted} credits)`,
+        summary: `${order.gateway} order ${order.gatewayOrderId}${gatewayTransactionId ? ` (txn ${gatewayTransactionId})` : ''} — status: ${order.status} (${order.plan.creditsGranted} credits)`,
         resourceType: 'PaymentOrder',
         resourceId: order.id,
         correlationId: order.id,
@@ -310,6 +325,7 @@ export function mapMonetizationEvents(params: {
           gatewayOrderId: order.gatewayOrderId,
           status: order.status,
           transactionId: order.transactionId,
+          gatewayTransactionId,
         },
         children,
       }),

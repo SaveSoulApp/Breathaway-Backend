@@ -389,6 +389,12 @@ export class UserTimelineService extends BaseService {
               status: true,
               gatewayOrderId: true,
               transactionId: true,
+              transaction: {
+                select: {
+                  id: true,
+                  gatewayTransactionId: true,
+                },
+              },
               createdAt: true,
               updatedAt: true,
               events: {
