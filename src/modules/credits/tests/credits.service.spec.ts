@@ -1106,6 +1106,18 @@ describe('CreditsService', () => {
 
       // Assert
       expect(result.expiredDebitsInserted).toBe(1);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'CREDITS_EXPIRED',
+          userId,
+          actorType: 'SYSTEM',
+          metadata: expect.objectContaining({
+            expiredAmount: 10,
+            bundleCount: 1,
+          }),
+        }),
+      );
     });
   });
 

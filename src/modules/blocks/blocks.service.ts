@@ -158,7 +158,10 @@ export class BlocksService extends BaseService {
         actionType: AuditActionType.BLOCK_CREATED,
         userId: blockerUserId,
         resourceId: reactivatedBlock.id,
-        metadata: { blockedUserId },
+        metadata: {
+          blockedUserId,
+          isPhoneBlock: Boolean(blockedPhoneHash),
+        },
       });
 
       this.logger.event(LOG_EVENT.BLOCK_CREATED, {
@@ -211,7 +214,10 @@ export class BlocksService extends BaseService {
       actionType: AuditActionType.BLOCK_CREATED,
       userId: blockerUserId,
       resourceId: newBlock.id,
-      metadata: { blockedUserId },
+      metadata: {
+        blockedUserId,
+        isPhoneBlock: Boolean(blockedPhoneHash),
+      },
     });
 
     this.logger.event(LOG_EVENT.BLOCK_CREATED, {
@@ -318,8 +324,8 @@ export class BlocksService extends BaseService {
         blockerUserId: userId,
         deletedAt: null,
       },
-      // Select only the two fields used after this point.
-      select: { id: true, blockedUserId: true },
+      // Select only the fields used after this point.
+      select: { id: true, blockedUserId: true, blockedPhoneHash: true },
     });
 
     if (!block) {
@@ -357,7 +363,10 @@ export class BlocksService extends BaseService {
       actionType: AuditActionType.BLOCK_DELETED,
       userId: userId,
       resourceId: block.id,
-      metadata: { unblockedUserId: block.blockedUserId },
+      metadata: {
+        unblockedUserId: block.blockedUserId,
+        isPhoneBlock: Boolean(block.blockedPhoneHash),
+      },
     });
 
     return { success: true };

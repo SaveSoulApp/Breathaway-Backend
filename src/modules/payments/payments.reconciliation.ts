@@ -18,6 +18,7 @@ import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { runInTransactionWithPostCommit } from '@infrastructure/database/transaction.utils';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 import { CreditsService } from '@modules/credits/credits.service';
 import { TransactionsService } from '@modules/transactions/transactions.service';
 
@@ -202,6 +203,21 @@ export class PaymentsReconciliationService extends BaseService {
                   },
                 });
               });
+              if (order.userId) {
+                this.emitAuditLog({
+                  actionType: AuditActionType.PAYMENT_FAILED,
+                  userId: order.userId,
+                  resourceId: order.id,
+                  actorType: AuditActorType.SYSTEM,
+                  metadata: {
+                    gateway: order.gateway,
+                    gatewayOrderId: order.gatewayOrderId,
+                    amount: order.amount,
+                    source: 'reconciliation',
+                    gatewayStatus: summary.status,
+                  },
+                });
+              }
               this.logger.log('Reconciliation: order marked FAILED', ctx);
               return 'failed' as const;
             } else if (order.createdAt < expireThreshold) {
@@ -220,6 +236,20 @@ export class PaymentsReconciliationService extends BaseService {
                   metadata: { source: 'reconciliation_ttl' },
                 });
               });
+              if (order.userId) {
+                this.emitAuditLog({
+                  actionType: AuditActionType.PAYMENT_EXPIRED,
+                  userId: order.userId,
+                  resourceId: order.id,
+                  actorType: AuditActorType.SYSTEM,
+                  metadata: {
+                    gateway: order.gateway,
+                    gatewayOrderId: order.gatewayOrderId,
+                    amount: order.amount,
+                    source: 'reconciliation_ttl',
+                  },
+                });
+              }
               this.logger.log('Reconciliation: order expired', ctx);
               return 'expired' as const;
             }
@@ -247,6 +277,20 @@ export class PaymentsReconciliationService extends BaseService {
                     metadata: { source: 'reconciliation_hard_ttl' },
                   });
                 });
+                if (order.userId) {
+                  this.emitAuditLog({
+                    actionType: AuditActionType.PAYMENT_EXPIRED,
+                    userId: order.userId,
+                    resourceId: order.id,
+                    actorType: AuditActorType.SYSTEM,
+                    metadata: {
+                      gateway: order.gateway,
+                      gatewayOrderId: order.gatewayOrderId,
+                      amount: order.amount,
+                      source: 'reconciliation_hard_ttl',
+                    },
+                  });
+                }
                 this.logger.warn(
                   'Reconciliation: order hard-expired after gateway polling failure',
                   ctx,

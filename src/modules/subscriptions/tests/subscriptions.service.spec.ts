@@ -950,6 +950,13 @@ describe('SubscriptionsService', () => {
           rawPayload: undefined,
         },
       });
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        AUDIT_LOG_EVENT,
+        expect.objectContaining({
+          actionType: AuditActionType.SUBSCRIPTION_GRACE_PERIOD_ENTERED,
+          resourceId: mockSubscription.id,
+        }),
+      );
     });
 
     it('should return early when event is already processed', async () => {
@@ -1008,6 +1015,13 @@ describe('SubscriptionsService', () => {
         include: { plan: true },
       });
       expect(creditsService.grantCredits).toHaveBeenCalled();
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        AUDIT_LOG_EVENT,
+        expect.objectContaining({
+          actionType: AuditActionType.SUBSCRIPTION_BILLING_RECOVERED,
+          resourceId: mockSubscription.id,
+        }),
+      );
     });
   });
 

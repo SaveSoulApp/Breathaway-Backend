@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 
 import {
   CannotDeleteOnlyGatewayException,
@@ -117,6 +118,20 @@ export class PaymentRoutesService extends BaseService {
       await this.verifyUniquePriorities(tx, countryCode);
 
       return newRoute;
+    });
+
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_PAYMENT_ROUTE_UPDATED,
+      userId: 'SYSTEM',
+      resourceId: created.id,
+      actorType: AuditActorType.ADMIN,
+      metadata: {
+        operation: 'create',
+        countryCode,
+        gateway,
+        priority: created.priority,
+        enabled: created.enabled,
+      },
     });
 
     this.logger.event(LOG_EVENT.PAYMENT_ROUTE_CREATED, {
@@ -270,6 +285,21 @@ export class PaymentRoutesService extends BaseService {
       },
     );
 
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_PAYMENT_ROUTE_UPDATED,
+      userId: 'SYSTEM',
+      resourceId: updated.id,
+      actorType: AuditActorType.ADMIN,
+      metadata: {
+        operation: 'update',
+        countryCode: updated.countryCode,
+        gateway: updated.gateway,
+        updatedFields: Object.keys(dto),
+        priority: updated.priority,
+        enabled: updated.enabled,
+      },
+    });
+
     this.logger.event(LOG_EVENT.PAYMENT_ROUTE_UPDATED, {
       routeId: updated.id,
       countryCode: updated.countryCode,
@@ -325,6 +355,19 @@ export class PaymentRoutesService extends BaseService {
         where: { id },
         data: { enabled: !route.enabled },
       });
+    });
+
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_PAYMENT_ROUTE_UPDATED,
+      userId: 'SYSTEM',
+      resourceId: id,
+      actorType: AuditActorType.ADMIN,
+      metadata: {
+        operation: 'toggle',
+        countryCode: updated.countryCode,
+        gateway: updated.gateway,
+        enabled: updated.enabled,
+      },
     });
 
     this.logger.event(LOG_EVENT.PAYMENT_ROUTE_TOGGLED, {
@@ -391,6 +434,17 @@ export class PaymentRoutesService extends BaseService {
       });
     });
 
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_PAYMENT_ROUTE_UPDATED,
+      userId: 'SYSTEM',
+      actorType: AuditActorType.ADMIN,
+      metadata: {
+        operation: 'reorder',
+        countryCode,
+        routeOrder: dto.routeIds,
+      },
+    });
+
     this.logger.event(LOG_EVENT.PAYMENT_ROUTE_REORDERED, {
       countryCode,
       routeOrder: dto.routeIds,
@@ -449,6 +503,19 @@ export class PaymentRoutesService extends BaseService {
         gateway: route.gateway,
         priority: route.priority,
       };
+    });
+
+    this.emitAuditLog({
+      actionType: AuditActionType.ADMIN_PAYMENT_ROUTE_UPDATED,
+      userId: 'SYSTEM',
+      resourceId: id,
+      actorType: AuditActorType.ADMIN,
+      metadata: {
+        operation: 'delete',
+        countryCode: deletedRoute.countryCode,
+        gateway: deletedRoute.gateway,
+        deletedPriority: deletedRoute.priority,
+      },
     });
 
     this.logger.event(LOG_EVENT.PAYMENT_ROUTE_DELETED, {

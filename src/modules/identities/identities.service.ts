@@ -615,6 +615,16 @@ export class IdentitiesService extends BaseService {
       throw error;
     }
 
+    this.emitAuditLog({
+      actionType: AuditActionType.IDENTITY_UPDATED,
+      userId,
+      resourceId: updated.id,
+      metadata: {
+        identityType: updated.type,
+        maskedValue: updated.publicValueMasked,
+      },
+    });
+
     this.logger.event(LOG_EVENT.IDENTITY_UPDATED, {
       identityId: updated.id,
       userId,
@@ -656,6 +666,16 @@ export class IdentitiesService extends BaseService {
       });
       throw error;
     }
+    this.emitAuditLog({
+      actionType: AuditActionType.IDENTITY_DELETED,
+      userId,
+      resourceId: id,
+      metadata: {
+        identityType: identity.type,
+        maskedValue: identity.publicValueMasked,
+      },
+    });
+
     this.logger.event(LOG_EVENT.IDENTITY_DELETED, {
       identityId: id,
       userId,

@@ -15,8 +15,11 @@ import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
-import { runInTransactionWithPostCommit } from '@infrastructure/database/transaction.utils';
-import { AuditActionType } from '@modules/audit/dto';
+import {
+  enqueuePostCommit,
+  runInTransactionWithPostCommit,
+} from '@infrastructure/database/transaction.utils';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 import { CreditsService } from '@modules/credits/credits.service';
 
 import {
@@ -633,6 +636,20 @@ export class SubscriptionsService extends BaseService {
             tx,
           );
 
+          enqueuePostCommit(tx, () => {
+            this.emitAuditLog({
+              actionType: AuditActionType.SUBSCRIPTION_BILLING_RECOVERED,
+              userId: sub.userId,
+              resourceId: sub.id,
+              actorType: AuditActorType.SYSTEM,
+              metadata: {
+                newPeriodEnd: params.newPeriodEnd.toISOString(),
+                storePlatform: params.storePlatform,
+                creditsGranted: sub.plan.creditsGranted,
+              },
+            });
+          });
+
           return sub;
         },
       );
@@ -791,6 +808,16 @@ export class SubscriptionsService extends BaseService {
       throw error;
     }
 
+    this.emitAuditLog({
+      actionType: AuditActionType.SUBSCRIPTION_GRACE_PERIOD_ENTERED,
+      userId: updatedSubscription.userId,
+      resourceId: updatedSubscription.id,
+      actorType: AuditActorType.SYSTEM,
+      metadata: {
+        storePlatform: params.storePlatform,
+      },
+    });
+
     return updatedSubscription;
   }
 
@@ -847,6 +874,20 @@ export class SubscriptionsService extends BaseService {
             tx,
           );
 
+          enqueuePostCommit(tx, () => {
+            this.emitAuditLog({
+              actionType: AuditActionType.SUBSCRIPTION_BILLING_RECOVERED,
+              userId: sub.userId,
+              resourceId: sub.id,
+              actorType: AuditActorType.SYSTEM,
+              metadata: {
+                newPeriodEnd: params.newPeriodEnd.toISOString(),
+                storePlatform: params.storePlatform,
+                creditsGranted: sub.plan.creditsGranted,
+              },
+            });
+          });
+
           return sub;
         },
       );
@@ -877,6 +918,16 @@ export class SubscriptionsService extends BaseService {
       );
       throw error;
     }
+
+    this.emitAuditLog({
+      actionType: AuditActionType.SUBSCRIPTION_GRACE_PERIOD_ENTERED,
+      userId: updatedSubscription.userId,
+      resourceId: updatedSubscription.id,
+      actorType: AuditActorType.SYSTEM,
+      metadata: {
+        storePlatform: params.storePlatform,
+      },
+    });
 
     return updatedSubscription;
   }

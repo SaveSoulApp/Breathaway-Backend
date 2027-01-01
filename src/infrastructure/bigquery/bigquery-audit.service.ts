@@ -8,6 +8,25 @@ import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 
 /**
+ * Result wrapper returned by `BigQueryAuditService.queryUserAuditLogsWithStatus`
+ * so callers can distinguish an empty result set from an unreachable dataset.
+ */
+export interface BigQueryAuditQueryResult {
+  rows: Array<Record<string, unknown>>;
+  status: 'ok' | 'unavailable';
+}
+
+/**
+ * Optional query filters for fetching a user's audit trail from BigQuery.
+ */
+export interface BigQueryUserAuditQueryOptions {
+  userId: string;
+  from?: Date;
+  to?: Date;
+  limit?: number;
+}
+
+/**
  * Service encapsulating BigQuery audit log queries for compliance and DSAR data portability.
  *
  * Designed with defensive error boundaries and partition pruning to ensure queries
@@ -58,7 +77,44 @@ export class BigQueryAuditService extends BaseService {
     userId: string,
     limit: number = 1000,
   ): Promise<Array<Record<string, unknown>>> {
-    const ctx = { userId, limit, step: 'query_audit_logs' };
+    const result = await this.queryUserAuditLogsWithStatus({ userId, limit });
+    return result.rows;
+  }
+
+  /**
+   * Queries audit log events for a specific user with explicit date bounds and
+   * availability status metadata for admin timeline stitching.
+   */
+  async queryUserAuditLogsWithStatus(
+    options: BigQueryUserAuditQueryOptions,
+  ): Promise<BigQueryAuditQueryResult> {
+    const { userId, from, to, limit = 1000 } = options;
+    const ctx = {
+      userId,
+      limit,
+      from: from?.toISOString(),
+      to: to?.toISOString(),
+      step: 'query_audit_logs',
+    };
+
+    const whereClauses: string[] = [];
+    const params: Record<string, unknown> = { userId, limit };
+
+    if (from) {
+      whereClauses.push('publish_time >= TIMESTAMP(@fromIso)');
+      params.fromIso = from.toISOString();
+    } else {
+      whereClauses.push(
+        'publish_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 365 DAY)',
+      );
+    }
+
+    if (to) {
+      whereClauses.push('publish_time <= TIMESTAMP(@toIso)');
+      params.toIso = to.toISOString();
+    }
+
+    whereClauses.push('JSON_VALUE(data.userId) = @userId');
 
     const query = `
       SELECT
@@ -68,18 +124,17 @@ export class BigQueryAuditService extends BaseService {
         attributes
       FROM \`${this.projectId}.${this.datasetId}.${this.tableId}\`
       WHERE
-        publish_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 365 DAY)
-        AND JSON_VALUE(data.userId) = @userId
+        ${whereClauses.join('\n        AND ')}
       ORDER BY publish_time DESC
       LIMIT @limit
     `;
 
     try {
-      this.logger.debug('Executing BigQuery audit log query for DSAR', ctx);
+      this.logger.debug('Executing BigQuery audit log query', ctx);
 
       const [rows] = await this.clientAccessor.get().query({
         query,
-        params: { userId, limit },
+        params,
       });
 
       this.logger.debug('BigQuery audit log query completed', {
@@ -87,7 +142,10 @@ export class BigQueryAuditService extends BaseService {
         recordCount: rows.length,
       });
 
-      return rows as Array<Record<string, unknown>>;
+      return {
+        rows: rows as Array<Record<string, unknown>>,
+        status: 'ok',
+      };
     } catch (err: unknown) {
       this.logger.warn(
         'BigQuery audit log query failed or dataset unreachable; returning empty audit trail',
@@ -98,7 +156,10 @@ export class BigQueryAuditService extends BaseService {
           err: serializeError(err),
         },
       );
-      return [];
+      return {
+        rows: [],
+        status: 'unavailable',
+      };
     }
   }
 }

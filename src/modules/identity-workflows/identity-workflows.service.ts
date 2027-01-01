@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { IdentityType, LikeStatus } from '@prisma/client';
 
 import { serializeError } from '@common/utils/error.utils';
-import { normalizeIdentityValue } from '@common/utils/identity.utils';
+import {
+  maskIdentifierValue,
+  normalizeIdentityValue,
+} from '@common/utils/identity.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
@@ -109,7 +112,7 @@ export class IdentityWorkflowsService extends BaseService {
         userId,
         metadata: {
           platform: 'instagram',
-          maskedPlatformId: senderId,
+          maskedPlatformId: maskIdentifierValue(senderId),
         },
       });
 

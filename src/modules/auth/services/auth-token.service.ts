@@ -11,7 +11,7 @@ import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { RedisCircuitOpenException, RedisService } from '@infrastructure/redis';
-import { AuditActionType } from '@modules/audit/dto';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 
 import {
   AUTH_REFRESH_GRACE_PREFIX,
@@ -583,6 +583,17 @@ export class AuthTokenService extends BaseService {
 
     await this.jwtAuthCacheService?.revokeFamily?.(familyId);
     await this.jwtAuthCacheService?.revokeUser(userId);
+
+    this.emitAuditLog({
+      actionType: AuditActionType.SESSION_FAMILY_REVOKED,
+      userId,
+      actorType: AuditActorType.SYSTEM,
+      metadata: {
+        familyId,
+        reason: step,
+        ...logContext,
+      },
+    });
 
     this.logger.warn(
       'Refresh token breach detected; terminated entire session family',

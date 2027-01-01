@@ -4,7 +4,7 @@ import { AdminUser, Prisma } from '@prisma/client';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
-import { AuditActionType } from '@modules/audit/dto';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 
 import { AdminPrincipal, AdminTotpService } from './admin-totp.service';
 import {
@@ -118,6 +118,8 @@ export class AdminSecurityService extends BaseService {
       actionType: AuditActionType.ADMIN_USER_PROVISIONED,
       userId: actor.sub,
       resourceId: created.id,
+      actorType: AuditActorType.ADMIN,
+      actorId: actor.sub,
       metadata: {
         targetEmail: created.email,
         displayName: created.displayName,
@@ -172,6 +174,8 @@ export class AdminSecurityService extends BaseService {
       actionType: AuditActionType.ADMIN_USER_STATUS_UPDATED,
       userId: actor.sub,
       resourceId: updated.id,
+      actorType: AuditActorType.ADMIN,
+      actorId: actor.sub,
       metadata: {
         targetEmail: updated.email,
         previousIsActive: target.isActive,
@@ -224,6 +228,8 @@ export class AdminSecurityService extends BaseService {
       actionType: AuditActionType.ADMIN_TOTP_RESET,
       userId: actor.sub,
       resourceId: updated.id,
+      actorType: AuditActorType.ADMIN,
+      actorId: actor.sub,
       metadata: { targetEmail: updated.email },
     });
 

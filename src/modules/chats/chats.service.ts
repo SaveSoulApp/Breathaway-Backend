@@ -10,6 +10,7 @@ import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { AuditActionType } from '@modules/audit/dto';
 import { BlocksService } from '@modules/blocks/blocks.service';
 import { USER_DELETED_EVENT, UserDeletedEvent } from '@modules/profiles/events';
 
@@ -1581,6 +1582,17 @@ export class ChatsService extends BaseService {
       roomId,
       uniqueMessageIds,
     );
+
+    this.emitAuditLog({
+      actionType: AuditActionType.CHAT_MESSAGES_DELETED,
+      userId,
+      resourceId: roomId,
+      metadata: {
+        roomId,
+        deletedCount,
+        messageIds: uniqueMessageIds,
+      },
+    });
 
     this.logger.event(LOG_EVENT.CHAT_MESSAGES_DELETED, {
       userId,

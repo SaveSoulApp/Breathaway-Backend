@@ -910,6 +910,19 @@ describe('ChatsService', () => {
       });
 
       expect(result).toEqual({ success: true, deletedCount: 1 });
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'CHAT_MESSAGES_DELETED',
+          userId: 'user-1',
+          resourceId: 'room-1',
+          metadata: expect.objectContaining({
+            roomId: 'room-1',
+            deletedCount: 1,
+            messageIds: ['msg-1'],
+          }),
+        }),
+      );
       expect(mockMessageQuery.delete).toHaveBeenCalledWith({ count: 'exact' });
       expect(contextualLogger.event).toHaveBeenCalledWith(
         'CHAT_MESSAGES_DELETED',
@@ -981,6 +994,19 @@ describe('ChatsService', () => {
       });
 
       expect(result).toEqual({ success: true, deletedCount: 1 });
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'CHAT_MESSAGES_DELETED',
+          userId: 'user-1',
+          resourceId: 'room-1',
+          metadata: expect.objectContaining({
+            roomId: 'room-1',
+            deletedCount: 1,
+            messageIds: ['msg-1'],
+          }),
+        }),
+      );
     });
 
     it('should deduplicate messageIds if duplicates are passed', async () => {

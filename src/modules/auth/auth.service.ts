@@ -437,6 +437,7 @@ export class AuthService extends BaseService {
         authMethod: authMethod.method,
         publicValueHash: CryptoUtils.toHex(normalizedHash),
         isNewUser: true,
+        isRegistration: true,
         ...(metadata && metadata),
       });
     }
@@ -602,9 +603,13 @@ export class AuthService extends BaseService {
     // 2. Verify user exists, acquire per-user row lock, check active uniqueness,
     //    and create Identity + AuthCredential atomically inside a single transaction.
     let claimedGhostIdentity = false;
-    let user: User;
+    let authLinkOutcome: {
+      user: User;
+      identityId: string;
+      isPrimary: boolean;
+    };
     try {
-      user = await this.prisma.$transaction(async (tx) => {
+      authLinkOutcome = await this.prisma.$transaction(async (tx) => {
         if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
         }
@@ -757,7 +762,7 @@ export class AuthService extends BaseService {
           isPrimary,
         });
 
-        return txUser;
+        return { user: txUser, identityId, isPrimary };
       });
     } catch (err) {
       // Domain exceptions (e.g. SocialAccountAlreadyLinkedException) already have a
@@ -796,6 +801,8 @@ export class AuthService extends BaseService {
       throw err;
     }
 
+    const { user, identityId, isPrimary } = authLinkOutcome;
+
     if (claimedGhostIdentity) {
       this.pubSubPublisher
         .publish(PubSubTopic.IDENTITY_WORKFLOWS, PubSubEvent.IDENTITY_CLAIMED, {
@@ -821,6 +828,20 @@ export class AuthService extends BaseService {
         },
       );
     }
+
+    this.emitAuditLog({
+      actionType: AuditActionType.IDENTITY_VERIFIED,
+      userId: user.id,
+      resourceId: identityId,
+      metadata: {
+        identityType,
+        maskedValue: publicValueData.publicValueMasked ?? null,
+        publicValueHash: CryptoUtils.toHex(publicValueData.publicValueHash),
+        isSecondaryAuth: true,
+        isPrimary,
+        claimedGhostIdentity,
+      },
+    });
 
     this.logger.event(LOG_EVENT.SECONDARY_AUTH_ADDED, {
       ...ctx,
@@ -1269,7 +1290,10 @@ export class AuthService extends BaseService {
     this.emitAuditLog({
       actionType: AuditActionType.ACCOUNT_DELETED,
       userId: userId,
-      ...(sanitizedReason && { metadata: { reason: sanitizedReason } }),
+      metadata: {
+        deletionType: 'hard_erasure',
+        ...(sanitizedReason && { reason: sanitizedReason }),
+      },
     });
 
     this.logger.event(LOG_EVENT.ACCOUNT_DELETED, {

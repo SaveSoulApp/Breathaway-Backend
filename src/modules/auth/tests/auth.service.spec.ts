@@ -328,6 +328,20 @@ describe('AuthService - Secondary Email Linking & Utils', () => {
           }),
         }),
       );
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        AUDIT_LOG_EVENT,
+        expect.objectContaining({
+          actionType: AuditActionType.IDENTITY_VERIFIED,
+          userId: mockUser.id,
+          resourceId: 'new-identity-id',
+          metadata: expect.objectContaining({
+            identityType: IdentityType.EMAIL,
+            isSecondaryAuth: true,
+            isPrimary: false,
+            claimedGhostIdentity: false,
+          }),
+        }),
+      );
       expect(result).toEqual({
         accessToken: 'signed-access-token',
         userId: mockUser.id,

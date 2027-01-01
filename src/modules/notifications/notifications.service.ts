@@ -23,6 +23,7 @@ import { CryptoUtils } from '@core/crypto/crypto.utils';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 import { PreferencesService } from '@modules/preferences/preferences.service';
 import { PubSubEvent } from '@modules/pubsub/enums';
 import { PubSubPublisherService } from '@modules/pubsub/pubsub-publisher.service';
@@ -148,6 +149,17 @@ export class NotificationsService extends BaseService {
       this.logger.debug('Notification request published to Pub/Sub', {
         ...ctx,
         step: 'publish',
+      });
+
+      this.emitAuditLog({
+        actionType: AuditActionType.ADMIN_NOTIFICATION_DISPATCHED,
+        userId: resolvedUserIds.length === 1 ? resolvedUserIds[0] : 'BATCH',
+        actorType: AuditActorType.ADMIN,
+        metadata: {
+          notificationType: dto.type,
+          userCount: resolvedUserIds.length,
+          channels: dto.channels ?? [],
+        },
       });
 
       this.logger.event(LOG_EVENT.NOTIFICATION_QUEUED, {

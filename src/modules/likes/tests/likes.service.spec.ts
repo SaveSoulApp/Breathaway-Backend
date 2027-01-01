@@ -1216,6 +1216,20 @@ describe('LikesService', () => {
           targetMaskedValue: mockTargetIdentity.publicValueMasked,
         }),
       );
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'LIKE_DELETED',
+          userId,
+          resourceId: likeId,
+          metadata: expect.objectContaining({
+            targetIdentityId: mockLikeData.targetIdentityId,
+            targetIdentityType: mockTargetIdentity.type,
+            maskedValue: mockTargetIdentity.publicValueMasked,
+            intent: mockLikeData.intent,
+          }),
+        }),
+      );
     });
   });
 
@@ -1316,6 +1330,17 @@ describe('LikesService', () => {
         data: { label: encryptedLabel },
         select: expect.any(Object),
       });
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'LIKE_LABEL_UPDATED',
+          userId,
+          resourceId: likeId,
+          metadata: expect.objectContaining({
+            labelCleared: false,
+          }),
+        }),
+      );
       expect(result).toEqual({
         ...updatedLike,
         matchId: null,

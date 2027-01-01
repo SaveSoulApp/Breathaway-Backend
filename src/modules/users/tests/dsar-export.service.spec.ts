@@ -23,6 +23,7 @@ describe('DsarExportService', () => {
   let storageService: jest.Mocked<GcpStorageService>;
   let identityCryptoService: { encryptText: jest.Mock };
   let redisService: { isConfigured: boolean; incrWithTtl: jest.Mock };
+  let eventEmitter: { emit: jest.Mock };
 
   const userId = '01JB0Z9G4K3V8W2N7Q1M9P6R5U';
   const exportId = '01JB0Z9G4K3V8W2N7Q1M9P6R5T';
@@ -116,6 +117,7 @@ describe('DsarExportService', () => {
     storageService = module.get(GcpStorageService);
     identityCryptoService = module.get(IdentityCryptoService);
     redisService = module.get(RedisService);
+    eventEmitter = module.get(EventEmitter2);
   });
 
   it('should be defined', () => {
@@ -248,6 +250,14 @@ describe('DsarExportService', () => {
 
       expect(result.passphrase).toBeDefined();
       expect(result.passphrase?.length).toBe(16);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'DSAR_EXPORT_REQUESTED',
+          userId,
+          resourceId: mockExportRecord.id,
+        }),
+      );
     });
 
     it('should update record to FAILED and rethrow if Pub/Sub publishing fails', async () => {
