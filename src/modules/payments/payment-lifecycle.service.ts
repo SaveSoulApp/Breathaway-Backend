@@ -31,7 +31,7 @@ import {
   lockPaymentOrderForUpdate,
   runInTransactionWithPostCommit,
 } from '@infrastructure/database/transaction.utils';
-import { AuditActionType } from '@modules/audit/dto';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 import { JwtAuthCacheService } from '@modules/auth/services/jwt-auth-cache.service';
 import { BlocksService } from '@modules/blocks/blocks.service';
 import { CreditsService } from '@modules/credits/credits.service';
@@ -487,6 +487,10 @@ export class PaymentLifecycleService extends BaseService {
               actionType: AuditActionType.PAYMENT_REFUNDED,
               userId: lockedOrder.userId,
               resourceId: refundRow.id,
+              actorType:
+                actorType === PaymentEventActorType.ADMIN
+                  ? AuditActorType.ADMIN
+                  : AuditActorType.SYSTEM,
               metadata: {
                 orderId: lockedOrder.id,
                 refundTransactionId: refundTx.id,
@@ -1339,6 +1343,10 @@ export class PaymentLifecycleService extends BaseService {
                 : AuditActionType.PAYMENT_DISPUTE_RESOLVED,
             userId: order.userId,
             resourceId: freshDispute.id,
+            actorType:
+              resolutionSource === PaymentResolutionSource.ADMIN
+                ? AuditActorType.ADMIN
+                : AuditActorType.SYSTEM,
             metadata: {
               orderId: order.id,
               gateway,
@@ -1359,6 +1367,7 @@ export class PaymentLifecycleService extends BaseService {
               actionType: AuditActionType.LIKE_RESTORED,
               userId: order.userId,
               resourceId: restoredLikeId,
+              actorType: AuditActorType.SYSTEM,
               metadata: { reason: 'DISPUTE_WON', disputeId: freshDispute.id },
             });
           }
@@ -1368,6 +1377,7 @@ export class PaymentLifecycleService extends BaseService {
               actionType: AuditActionType.MATCH_RESTORED,
               userId: order.userId,
               resourceId: restoredMatchId,
+              actorType: AuditActorType.SYSTEM,
               metadata: { reason: 'DISPUTE_WON', disputeId: freshDispute.id },
             });
           }
@@ -1377,6 +1387,7 @@ export class PaymentLifecycleService extends BaseService {
               actionType: AuditActionType.USER_MODERATION_UPDATED,
               userId: order.userId,
               resourceId: order.userId,
+              actorType: AuditActorType.SYSTEM,
               metadata: {
                 status: UserStatus.ACTIVE,
                 disputeId: freshDispute.id,
@@ -1846,6 +1857,7 @@ export class PaymentLifecycleService extends BaseService {
         actionType: AuditActionType.PAYMENT_DISPUTED,
         userId,
         resourceId: disputeId,
+        actorType: AuditActorType.SYSTEM,
         metadata: {
           orderId,
           gateway,
@@ -1867,6 +1879,7 @@ export class PaymentLifecycleService extends BaseService {
           actionType: AuditActionType.USER_MODERATION_UPDATED,
           userId,
           resourceId: userId,
+          actorType: AuditActorType.SYSTEM,
           metadata: {
             status: UserStatus.SUSPENDED,
             disputeId,
@@ -1880,6 +1893,7 @@ export class PaymentLifecycleService extends BaseService {
           actionType: AuditActionType.LIKE_VOIDED,
           userId,
           resourceId: snap.likeId,
+          actorType: AuditActorType.SYSTEM,
           metadata: {
             reason: 'CHARGEBACK_DISPUTE',
             disputeId,
@@ -1891,6 +1905,7 @@ export class PaymentLifecycleService extends BaseService {
             actionType: AuditActionType.MATCH_UNMATCHED,
             userId,
             resourceId: snap.matchId,
+            actorType: AuditActorType.SYSTEM,
             metadata: {
               reason: 'CHARGEBACK_DISPUTE',
               disputeId,
@@ -1903,6 +1918,7 @@ export class PaymentLifecycleService extends BaseService {
             actionType: AuditActionType.LIKE_VOIDED,
             userId: snap.counterpartUserId,
             resourceId: snap.counterpartLikeId,
+            actorType: AuditActorType.SYSTEM,
             metadata: {
               reason: 'COUNTERPART_CHARGEBACK_DISPUTE',
               disputeId,
@@ -2121,6 +2137,7 @@ export class PaymentLifecycleService extends BaseService {
               actionType: AuditActionType.PAYMENT_DISPUTE_RESOLVED,
               userId: lockedOrder.userId,
               resourceId: disputeRow.id,
+              actorType: AuditActorType.SYSTEM,
               metadata: {
                 orderId: lockedOrder.id,
                 gateway,
@@ -2313,6 +2330,7 @@ export class PaymentLifecycleService extends BaseService {
               actionType: AuditActionType.PAYMENT_INQUIRY_OPENED,
               userId: lockedOrder.userId,
               resourceId: disputeRow.id,
+              actorType: AuditActorType.SYSTEM,
               metadata: {
                 orderId: lockedOrder.id,
                 gateway,
@@ -2695,6 +2713,7 @@ export class PaymentLifecycleService extends BaseService {
             actionType: AuditActionType.PAYMENT_INQUIRY_CLOSED,
             userId: freshDispute.userId,
             resourceId: freshDispute.id,
+            actorType: AuditActorType.SYSTEM,
             metadata: {
               orderId: existing.paymentOrderId,
               gateway,
@@ -2859,6 +2878,8 @@ export class PaymentLifecycleService extends BaseService {
             actionType: AuditActionType.ADMIN_DISPUTE_HOLD_LIFTED,
             userId: dispute.userId,
             resourceId: dispute.id,
+            actorType: AuditActorType.ADMIN,
+            actorId: params.adminActorId,
             metadata: {
               orderId: dispute.paymentOrderId,
               reason: params.reason,

@@ -273,6 +273,17 @@ export class CreditsService extends BaseService {
     return { activeBuckets, expiredBuckets, existingExpiredCreditIds };
   }
 
+  /**
+   * Computes a user's spendable credit balance from pre-fetched ledger rows using
+   * the same first-to-expire FIFO allocation as `getBalance`.
+   */
+  computeBalanceFromRows(
+    ledger: LedgerBalanceRow[],
+    asOf: Date = DateUtil.now(),
+  ): number {
+    return this.computeBalanceFromLedger(ledger, asOf);
+  }
+
   private computeBalanceFromLedger(
     ledger: LedgerBalanceRow[],
     now: Date,

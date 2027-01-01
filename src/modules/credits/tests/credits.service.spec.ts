@@ -1777,4 +1777,44 @@ describe('CreditsService', () => {
       expect(afterBonusExpiry).toEqual([]);
     });
   });
+
+  describe('computeBalanceFromRows', () => {
+    it('computes FIFO balance directly from pre-fetched ledger rows', () => {
+      const asOf = new Date('2026-08-10T00:00:00Z');
+      const balance = service.computeBalanceFromRows(
+        [
+          {
+            id: 'c1',
+            transactionType: CreditTransactionType.CREDIT,
+            amount: 5,
+            source: CreditSource.BONUS,
+            referenceId: null,
+            expiresAt: new Date('2026-08-05T00:00:00Z'),
+            createdAt: new Date('2026-08-01T00:00:00Z'),
+          },
+          {
+            id: 'c2',
+            transactionType: CreditTransactionType.CREDIT,
+            amount: 5,
+            source: CreditSource.PURCHASE,
+            referenceId: 'tx-1',
+            expiresAt: null,
+            createdAt: new Date('2026-08-02T00:00:00Z'),
+          },
+          {
+            id: 'd1',
+            transactionType: CreditTransactionType.DEBIT,
+            amount: 1,
+            source: CreditSource.LIKE_USAGE,
+            referenceId: 'like-1',
+            expiresAt: null,
+            createdAt: new Date('2026-08-03T00:00:00Z'),
+          },
+        ],
+        asOf,
+      );
+
+      expect(balance).toBe(5);
+    });
+  });
 });

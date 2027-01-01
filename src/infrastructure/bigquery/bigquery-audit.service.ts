@@ -23,6 +23,7 @@ export interface BigQueryUserAuditQueryOptions {
   userId: string;
   from?: Date;
   to?: Date;
+  actionTypes?: string[];
   limit?: number;
 }
 
@@ -88,7 +89,7 @@ export class BigQueryAuditService extends BaseService {
   async queryUserAuditLogsWithStatus(
     options: BigQueryUserAuditQueryOptions,
   ): Promise<BigQueryAuditQueryResult> {
-    const { userId, from, to, limit = 1000 } = options;
+    const { userId, from, to, actionTypes, limit = 1000 } = options;
     const ctx = {
       userId,
       limit,
@@ -112,6 +113,11 @@ export class BigQueryAuditService extends BaseService {
     if (to) {
       whereClauses.push('publish_time <= TIMESTAMP(@toIso)');
       params.toIso = to.toISOString();
+    }
+
+    if (actionTypes && actionTypes.length > 0) {
+      whereClauses.push('JSON_VALUE(data.actionType) IN UNNEST(@actionTypes)');
+      params.actionTypes = actionTypes;
     }
 
     whereClauses.push('JSON_VALUE(data.userId) = @userId');

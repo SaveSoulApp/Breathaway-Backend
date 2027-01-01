@@ -636,20 +636,6 @@ export class SubscriptionsService extends BaseService {
             tx,
           );
 
-          enqueuePostCommit(tx, () => {
-            this.emitAuditLog({
-              actionType: AuditActionType.SUBSCRIPTION_BILLING_RECOVERED,
-              userId: sub.userId,
-              resourceId: sub.id,
-              actorType: AuditActorType.SYSTEM,
-              metadata: {
-                newPeriodEnd: params.newPeriodEnd.toISOString(),
-                storePlatform: params.storePlatform,
-                creditsGranted: sub.plan.creditsGranted,
-              },
-            });
-          });
-
           return sub;
         },
       );
@@ -682,6 +668,7 @@ export class SubscriptionsService extends BaseService {
       actionType: AuditActionType.SUBSCRIPTION_RENEWED,
       userId: updatedSubscription.userId,
       resourceId: updatedSubscription.id,
+      actorType: AuditActorType.SYSTEM,
       metadata: {
         newPeriodEnd: params.newPeriodEnd.toISOString(),
         storePlatform: params.storePlatform,
@@ -750,6 +737,7 @@ export class SubscriptionsService extends BaseService {
       actionType: AuditActionType.SUBSCRIPTION_CANCELLED,
       userId: subscription.userId,
       resourceId: subscription.id,
+      actorType: AuditActorType.SYSTEM,
       metadata: {
         cancelledAt: now.toISOString(),
         storePlatform: params.storePlatform,
@@ -919,16 +907,6 @@ export class SubscriptionsService extends BaseService {
       throw error;
     }
 
-    this.emitAuditLog({
-      actionType: AuditActionType.SUBSCRIPTION_GRACE_PERIOD_ENTERED,
-      userId: updatedSubscription.userId,
-      resourceId: updatedSubscription.id,
-      actorType: AuditActorType.SYSTEM,
-      metadata: {
-        storePlatform: params.storePlatform,
-      },
-    });
-
     return updatedSubscription;
   }
 
@@ -986,6 +964,7 @@ export class SubscriptionsService extends BaseService {
       actionType: AuditActionType.SUBSCRIPTION_REVOKED,
       userId: subscription.userId,
       resourceId: subscription.id,
+      actorType: AuditActorType.SYSTEM,
       metadata: { storePlatform: params.storePlatform },
     });
 
@@ -1054,6 +1033,7 @@ export class SubscriptionsService extends BaseService {
       actionType: AuditActionType.SUBSCRIPTION_EXPIRED,
       userId: subscription.userId,
       resourceId: subscription.id,
+      actorType: AuditActorType.SYSTEM,
       metadata: { storePlatform },
     });
 

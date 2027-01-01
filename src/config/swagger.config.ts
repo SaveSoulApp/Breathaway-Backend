@@ -10,6 +10,7 @@ import { isProductionEnvironment } from '@common/utils/env.utils';
 import { AdminModule } from '@modules/admin/admin.module';
 import { AdminSecurityModule } from '@modules/admin/security/admin-security.module';
 import { StatusModule } from '@modules/admin/status/status.module';
+import { UserTimelineModule } from '@modules/admin/user-timeline/user-timeline.module';
 import { AuthModule } from '@modules/auth/auth.module';
 import { BlocksModule } from '@modules/blocks/blocks.module';
 import { ChatsModule } from '@modules/chats/chats.module';
@@ -288,6 +289,7 @@ function adminApiDocumentation(app: INestApplication): void {
     SocialIdentitiesModule,
     StatusModule,
     TransactionsModule,
+    UserTimelineModule,
   ];
   const adminConfig = new DocumentBuilder()
     .setTitle('BreathAway Admin APIs')

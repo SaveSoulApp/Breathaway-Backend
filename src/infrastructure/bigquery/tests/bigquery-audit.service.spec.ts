@@ -104,6 +104,7 @@ describe('BigQueryAuditService', () => {
         userId: 'user-123',
         from,
         to,
+        actionTypes: ['USER_LOGIN'],
         limit: 100,
       });
 
@@ -114,6 +115,7 @@ describe('BigQueryAuditService', () => {
             limit: 100,
             fromIso: from.toISOString(),
             toIso: to.toISOString(),
+            actionTypes: ['USER_LOGIN'],
           },
         }),
       );

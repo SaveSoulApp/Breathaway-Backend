@@ -39,6 +39,26 @@ import {
 import { CHAT_MESSAGE_SENT_EVENT, ChatMessageSentEvent } from './events';
 import { ChatRoomRecord } from './interfaces';
 import { ChatCryptoService } from './services/chat-crypto.service';
+
+export interface ChatRoomTimelineMetadata {
+  roomId: string;
+  userOneId: string;
+  userTwoId: string;
+  counterpartUserId: string;
+  createdAt: string;
+  updatedAt: string;
+  firstMessageSentAt: string | null;
+  firstMessageSentId: string | null;
+  firstMessageReceivedAt: string | null;
+  firstMessageReceivedId: string | null;
+  sentCount: number;
+  receivedCount: number;
+}
+
+export interface ChatTimelineMetadataResult {
+  rooms: ChatRoomTimelineMetadata[];
+  status: 'ok' | 'unavailable';
+}
 import {
   generateRoomParticipants,
   getOtherParticipantId,
@@ -1810,5 +1830,188 @@ export class ChatsService extends BaseService {
       });
       return [];
     }
+  }
+
+  /**
+   * Fetches lightweight, metadata-only chat room milestones for a user's admin timeline.
+   *
+   * Uses the single-round-trip `get_user_chat_timeline_metadata` RPC when deployed and
+   * falls back gracefully to batched PostgREST metadata queries otherwise. Never selects
+   * `wrappedRoomKey` or `Message.content`, ensuring E2EE message bodies are never exposed.
+   */
+  async getChatTimelineMetadata(
+    userId: string,
+  ): Promise<ChatTimelineMetadataResult> {
+    const ctx = { userId, step: 'chat_timeline_metadata' };
+
+    try {
+      const rpcRows = await this.tryFetchChatTimelineMetadataRpc(userId);
+      if (rpcRows !== null) {
+        return { rooms: rpcRows, status: 'ok' };
+      }
+
+      return await this.fetchChatTimelineMetadataFallback(userId, ctx);
+    } catch (err: unknown) {
+      this.logger.warn(
+        'Unexpected error fetching Supabase chat timeline metadata',
+        {
+          ...ctx,
+          step: 'unexpected_error',
+          err: serializeError(err),
+        },
+      );
+      return { rooms: [], status: 'unavailable' };
+    }
+  }
+
+  private async tryFetchChatTimelineMetadataRpc(
+    userId: string,
+  ): Promise<ChatRoomTimelineMetadata[] | null> {
+    if (typeof this.supabase.rpc !== 'function') {
+      return null;
+    }
+
+    const rpcResponse = await this.supabase.rpc(
+      'get_user_chat_timeline_metadata',
+      { p_user_id: userId },
+    );
+
+    if (rpcResponse.error || !Array.isArray(rpcResponse.data)) {
+      return null;
+    }
+
+    type RpcRow = {
+      roomId: string;
+      userOneId: string;
+      userTwoId: string;
+      createdAt: string;
+      updatedAt: string;
+      firstMessageSentAt: string | null;
+      firstMessageSentId: string | null;
+      firstMessageReceivedAt: string | null;
+      firstMessageReceivedId: string | null;
+      sentCount: number | string;
+      receivedCount: number | string;
+    };
+
+    return (rpcResponse.data as RpcRow[]).map((row) => ({
+      roomId: row.roomId,
+      userOneId: row.userOneId,
+      userTwoId: row.userTwoId,
+      counterpartUserId:
+        row.userOneId === userId ? row.userTwoId : row.userOneId,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      firstMessageSentAt: row.firstMessageSentAt ?? null,
+      firstMessageSentId: row.firstMessageSentId ?? null,
+      firstMessageReceivedAt: row.firstMessageReceivedAt ?? null,
+      firstMessageReceivedId: row.firstMessageReceivedId ?? null,
+      sentCount: Number(row.sentCount ?? 0),
+      receivedCount: Number(row.receivedCount ?? 0),
+    }));
+  }
+
+  private async fetchChatTimelineMetadataFallback(
+    userId: string,
+    ctx: { userId: string; step: string },
+  ): Promise<ChatTimelineMetadataResult> {
+    const roomsResponse = await this.supabase
+      .from('ChatRoom')
+      .select('id, userOneId, userTwoId, createdAt, updatedAt')
+      .or(`userOneId.eq.${userId},userTwoId.eq.${userId}`);
+
+    if (roomsResponse.error || !roomsResponse.data) {
+      this.logger.warn(
+        'Failed to fetch chat rooms from Supabase for timeline',
+        {
+          ...ctx,
+          step: 'fetch_rooms',
+          err: serializeError(roomsResponse.error),
+        },
+      );
+      return { rooms: [], status: 'unavailable' };
+    }
+
+    const rawRooms = roomsResponse.data as Array<{
+      id: string;
+      userOneId: string;
+      userTwoId: string;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+
+    if (rawRooms.length === 0) {
+      return { rooms: [], status: 'ok' };
+    }
+
+    const BATCH_SIZE = 5;
+    const rooms: ChatRoomTimelineMetadata[] = [];
+
+    for (let i = 0; i < rawRooms.length; i += BATCH_SIZE) {
+      const batch = rawRooms.slice(i, i + BATCH_SIZE);
+      const batchMetadata = await Promise.all(
+        batch.map(async (room) => {
+          const [firstSentRes, firstReceivedRes, sentCountRes, recvCountRes] =
+            await Promise.all([
+              this.supabase
+                .from('Message')
+                .select('id, createdAt')
+                .eq('roomId', room.id)
+                .eq('senderId', userId)
+                .order('createdAt', { ascending: true })
+                .limit(1),
+              this.supabase
+                .from('Message')
+                .select('id, createdAt')
+                .eq('roomId', room.id)
+                .neq('senderId', userId)
+                .order('createdAt', { ascending: true })
+                .limit(1),
+              this.supabase
+                .from('Message')
+                .select('id', { count: 'exact', head: true })
+                .eq('roomId', room.id)
+                .eq('senderId', userId),
+              this.supabase
+                .from('Message')
+                .select('id', { count: 'exact', head: true })
+                .eq('roomId', room.id)
+                .neq('senderId', userId),
+            ]);
+
+          const firstSentRow = (
+            firstSentRes.data as Array<{
+              id: string;
+              createdAt: string;
+            }> | null
+          )?.[0];
+          const firstReceivedRow = (
+            firstReceivedRes.data as Array<{
+              id: string;
+              createdAt: string;
+            }> | null
+          )?.[0];
+
+          return {
+            roomId: room.id,
+            userOneId: room.userOneId,
+            userTwoId: room.userTwoId,
+            counterpartUserId:
+              room.userOneId === userId ? room.userTwoId : room.userOneId,
+            createdAt: room.createdAt,
+            updatedAt: room.updatedAt,
+            firstMessageSentAt: firstSentRow?.createdAt ?? null,
+            firstMessageSentId: firstSentRow?.id ?? null,
+            firstMessageReceivedAt: firstReceivedRow?.createdAt ?? null,
+            firstMessageReceivedId: firstReceivedRow?.id ?? null,
+            sentCount: sentCountRes.count ?? 0,
+            receivedCount: recvCountRes.count ?? 0,
+          };
+        }),
+      );
+      rooms.push(...batchMetadata);
+    }
+
+    return { rooms, status: 'ok' };
   }
 }
