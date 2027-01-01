@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { IdentityCryptoModule } from '@core/identity-crypto/identity-crypto.module';
+import { BigQueryModule } from '@infrastructure/bigquery/bigquery.module';
 import { ChatsModule } from '@modules/chats/chats.module';
 import { CreditsModule } from '@modules/credits/credits.module';
 
@@ -14,7 +15,7 @@ import { UserTimelineService } from './user-timeline.service';
  * decoupled from `AdminUsersService`.
  */
 @Module({
-  imports: [IdentityCryptoModule, ChatsModule, CreditsModule],
+  imports: [IdentityCryptoModule, BigQueryModule, ChatsModule, CreditsModule],
   controllers: [UserTimelineController],
   providers: [UserTimelineService],
   exports: [UserTimelineService],
