@@ -13,3 +13,4 @@ export {
 
 export { RazorpayWebhookRequestDto } from './request/razorpay-payment-webhook.request.dto';
 export { CashfreeWebhookRequestDto } from './request/cashfree-payment-webhook.request.dto';
+export { StripeWebhookRequestDto } from './request/stripe-payment-webhook.request.dto';

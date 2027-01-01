@@ -11,7 +11,10 @@ import { UsersModule } from '@modules/users/users.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 // Mock Supabase SDK so ChatsModule dependency does not require external credentials
 jest.mock('@supabase/supabase-js', () => ({
@@ -51,9 +54,15 @@ describe('UsersController (e2e)', () => {
     testUserId = user.id;
     allCreatedUserIds.push(user.id);
 
-    validJwt = signTestAccessToken(jwtService, configService, user.id, {
-      secret: configService.get<string>('JWT_SECRET') || 'test-secret',
-    });
+    validJwt = await createTestSessionAndToken(
+      prisma,
+      jwtService,
+      configService,
+      user.id,
+      {
+        secret: configService.get<string>('JWT_SECRET') || 'test-secret',
+      },
+    );
   });
 
   afterAll(async () => {

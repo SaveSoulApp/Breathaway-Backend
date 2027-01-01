@@ -26,6 +26,8 @@ import {
 import { GatewayOrderStatus } from '../gateways/payment-gateway.interface';
 import { CashfreeGateway } from '../gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from '../gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from '../gateways/stripe/stripe.gateway';
+import { PaymentLifecycleService } from '../payment-lifecycle.service';
 import { PaymentsReconciliationService } from '../payments.reconciliation';
 
 describe('PaymentsReconciliationService', () => {
@@ -35,6 +37,7 @@ describe('PaymentsReconciliationService', () => {
   let transactionsServiceMock: jest.Mocked<TransactionsService>;
   let razorpayGatewayMock: jest.Mocked<RazorpayGateway>;
   let cashfreeGatewayMock: jest.Mocked<CashfreeGateway>;
+  let stripeGatewayMock: jest.Mocked<StripeGateway>;
   let eventEmitterMock: { emit: jest.Mock };
 
   beforeEach(async () => {
@@ -63,6 +66,18 @@ describe('PaymentsReconciliationService', () => {
       verifySignature: jest.fn(),
       fetchCapturedPaymentId: jest.fn().mockResolvedValue('pay_cf_rec_456'),
     } as unknown as jest.Mocked<CashfreeGateway>;
+
+    stripeGatewayMock = {
+      provider: PaymentGateway.STRIPE,
+      createOrder: jest.fn(),
+      fetchOrderSummary: jest.fn().mockResolvedValue({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_stripe_rec_456',
+      }),
+      fetchOrderStatus: jest.fn(),
+      verifySignature: jest.fn(),
+      fetchCapturedPaymentId: jest.fn().mockResolvedValue('pi_stripe_rec_456'),
+    } as unknown as jest.Mocked<StripeGateway>;
 
     eventEmitterMock = {
       emit: jest.fn(),
@@ -98,6 +113,13 @@ describe('PaymentsReconciliationService', () => {
         { provide: TransactionsService, useValue: transactionsServiceMock },
         { provide: RazorpayGateway, useValue: razorpayGatewayMock },
         { provide: CashfreeGateway, useValue: cashfreeGatewayMock },
+        { provide: StripeGateway, useValue: stripeGatewayMock },
+        {
+          provide: PaymentLifecycleService,
+          useValue: {
+            recordOrderEvent: jest.fn().mockResolvedValue(undefined),
+          },
+        },
         { provide: EventEmitter2, useValue: eventEmitterMock },
         { provide: LoggerService, useValue: loggerServiceMock },
       ],
@@ -410,6 +432,47 @@ describe('PaymentsReconciliationService', () => {
       // Assert
       expect(prisma.paymentOrder.update).not.toHaveBeenCalled();
       expect(result).toEqual({ total: 1, settled: 0, failed: 0, expired: 0 });
+    });
+
+    it('should preserve 3-decimal currency precision via internalAmountToMajorDecimal when reconciling captured orders', async () => {
+      const staleCreatedAt = DateUtil.dayjs(DateUtil.now())
+        .subtract(20, 'minute')
+        .toDate();
+
+      (prisma.paymentOrder.findMany as jest.Mock).mockResolvedValue([
+        {
+          id: 'order_kwd_1',
+          userId: 'user_1',
+          planId: 'plan_1',
+          amount: 1500,
+          currency: 'KWD',
+          countryCode: 'KW',
+          gateway: PaymentGateway.STRIPE,
+          gatewayOrderId: 'cs_kwd_1',
+          status: PaymentOrderStatus.PENDING,
+          createdAt: staleCreatedAt,
+          plan: { id: 'plan_1', creditsGranted: 10 },
+        },
+      ]);
+      stripeGatewayMock.fetchOrderSummary.mockResolvedValue({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_kwd_1',
+      });
+      (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
+      transactionsServiceMock.record.mockResolvedValue({
+        id: 'tx_kwd_1',
+      } as never);
+
+      const result = await service.reconcileStaleOrders();
+
+      expect(result).toEqual({ total: 1, settled: 1, failed: 0, expired: 0 });
+      expect(transactionsServiceMock.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount: 15,
+          currency: 'KWD',
+        }),
+        prisma,
+      );
     });
   });
 });

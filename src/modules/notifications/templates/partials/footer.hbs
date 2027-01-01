@@ -19,7 +19,11 @@
     &copy;
     {{currentYear}}
     BreathAway. All rights reserved.<br />
-    You are receiving this email because you have an account with BreathAway.<br
-    />
+    You are receiving this email because you have an account with BreathAway.
+    {{#if unsubscribeUrl}}
+      <br />
+      Don't want to receive these emails?
+      <a href='{{{unsubscribeUrl}}}'>Unsubscribe</a>
+    {{/if}}
   </p>
 </div>

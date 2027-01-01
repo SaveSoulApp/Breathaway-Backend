@@ -1,6 +1,6 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ValidateNested } from 'class-validator';
+import { IsOptional, ValidateNested } from 'class-validator';
 
 import { TotalCreditsGivenDto } from './report.response.dto';
 
@@ -41,6 +41,9 @@ export class GatewayRevenueDto {
 
   @ApiProperty({ description: 'Revenue handled via Decentro' })
   decentro: number;
+
+  @ApiProperty({ description: 'Revenue handled via Stripe' })
+  stripe: number;
 }
 
 export class FinancialRevenueDto {
@@ -48,6 +51,25 @@ export class FinancialRevenueDto {
     description: 'Estimated gross total revenue normalized in primary currency',
   })
   totalGross: number;
+
+  @ApiPropertyOptional({
+    description: 'Total refunded amount across completed REFUND transactions',
+  })
+  @IsOptional()
+  totalRefunded?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Total chargeback amount across completed CHARGEBACK transactions',
+  })
+  @IsOptional()
+  totalChargebacks?: number;
+
+  @ApiPropertyOptional({
+    description: 'Net revenue (totalGross - totalRefunded - totalChargebacks)',
+  })
+  @IsOptional()
+  totalNet?: number;
 
   @ApiProperty({ type: [CurrencyRevenueDto] })
   @ValidateNested({ each: true })
@@ -80,6 +102,22 @@ export class FinancialOrdersDto {
 
   @ApiProperty({ description: 'Orders refunded post-capture' })
   refunded: number;
+
+  @ApiPropertyOptional({
+    description: 'Orders partially refunded post-capture',
+  })
+  @IsOptional()
+  partiallyRefunded?: number;
+
+  @ApiPropertyOptional({ description: 'Orders currently under dispute' })
+  @IsOptional()
+  disputed?: number;
+
+  @ApiPropertyOptional({
+    description: 'Orders permanently charged back (LOST)',
+  })
+  @IsOptional()
+  chargedBack?: number;
 
   @ApiProperty({
     description: 'Payment success conversion percentage (paid / total) * 100',

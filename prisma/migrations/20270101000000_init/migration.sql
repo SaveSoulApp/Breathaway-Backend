@@ -20,13 +20,22 @@ CREATE TYPE "MatchStatus" AS ENUM ('ACTIVE', 'UNMATCHED', 'BLOCKED');
 CREATE TYPE "CreditTransactionType" AS ENUM ('CREDIT', 'DEBIT');
 
 -- CreateEnum
-CREATE TYPE "CreditSource" AS ENUM ('PURCHASE', 'BONUS', 'REFERRAL', 'LIKE_USAGE', 'ADMIN', 'EXPIRED', 'SUBSCRIPTION');
+CREATE TYPE "CreditSource" AS ENUM ('PURCHASE', 'BONUS', 'REFERRAL', 'LIKE_USAGE', 'ADMIN', 'EXPIRED', 'SUBSCRIPTION', 'REFUND', 'CHARGEBACK', 'DISPUTE_REVERSAL');
 
 -- CreateEnum
 CREATE TYPE "DevicePlatform" AS ENUM ('ANDROID', 'IOS', 'WEB');
 
 -- CreateEnum
 CREATE TYPE "GenderType" AS ENUM ('MALE', 'FEMALE', 'NONBINARY', 'OTHER');
+
+-- CreateEnum
+CREATE TYPE "UserStatus" AS ENUM ('ACTIVE', 'SUSPENDED', 'BANNED');
+
+-- CreateEnum
+CREATE TYPE "UserReportReason" AS ENUM ('HARASSMENT', 'SPAM', 'INAPPROPRIATE_CONTENT', 'IMPERSONATION', 'SCAM_OR_FRAUD', 'UNDERAGE', 'OTHER');
+
+-- CreateEnum
+CREATE TYPE "UserReportStatus" AS ENUM ('PENDING', 'UNDER_REVIEW', 'RESOLVED_ACTION_TAKEN', 'DISMISSED');
 
 -- CreateEnum
 CREATE TYPE "ConsentChannel" AS ENUM ('PUSH', 'EMAIL', 'SMS', 'WHATSAPP');
@@ -41,22 +50,40 @@ CREATE TYPE "LegalDocumentType" AS ENUM ('TERMS_OF_SERVICE', 'PRIVACY_POLICY', '
 CREATE TYPE "LegalConsentContext" AS ENUM ('SIGNUP', 'SIGNIN_REACCEPTANCE', 'IN_APP_REACCEPTANCE');
 
 -- CreateEnum
-CREATE TYPE "PaymentGateway" AS ENUM ('REVENUECAT', 'RAZORPAY', 'CASHFREE', 'EASEBUZZ', 'DECENTRO');
+CREATE TYPE "PaymentGateway" AS ENUM ('REVENUECAT', 'RAZORPAY', 'CASHFREE', 'EASEBUZZ', 'DECENTRO', 'STRIPE');
 
 -- CreateEnum
 CREATE TYPE "TransactionChannel" AS ENUM ('IOS', 'ANDROID', 'WEB');
 
 -- CreateEnum
-CREATE TYPE "TransactionType" AS ENUM ('PURCHASE', 'REFUND');
+CREATE TYPE "TransactionType" AS ENUM ('PURCHASE', 'REFUND', 'CHARGEBACK');
 
 -- CreateEnum
-CREATE TYPE "TransactionStatus" AS ENUM ('PENDING', 'COMPLETED', 'FAILED', 'REFUNDED');
+CREATE TYPE "TransactionStatus" AS ENUM ('PENDING', 'COMPLETED', 'FAILED', 'REFUNDED', 'DISPUTED', 'CHARGED_BACK');
 
 -- CreateEnum
 CREATE TYPE "TransactionEnvironment" AS ENUM ('SANDBOX', 'PRODUCTION');
 
 -- CreateEnum
-CREATE TYPE "PaymentOrderStatus" AS ENUM ('PENDING', 'PAID', 'FAILED', 'EXPIRED', 'REFUNDED');
+CREATE TYPE "PaymentOrderStatus" AS ENUM ('PENDING', 'PAID', 'FAILED', 'EXPIRED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'DISPUTED', 'CHARGED_BACK');
+
+-- CreateEnum
+CREATE TYPE "DisputeStatus" AS ENUM ('OPEN', 'WON', 'LOST', 'CLOSED');
+
+-- CreateEnum
+CREATE TYPE "DisputeType" AS ENUM ('INQUIRY', 'CHARGEBACK', 'PRE_ARBITRATION', 'ARBITRATION');
+
+-- CreateEnum
+CREATE TYPE "PaymentRefundType" AS ENUM ('MERCHANT_INITIATED', 'AUTOMATIC');
+
+-- CreateEnum
+CREATE TYPE "PaymentEventActorType" AS ENUM ('WEBHOOK', 'SYSTEM', 'ADMIN');
+
+-- CreateEnum
+CREATE TYPE "PaymentResolutionSource" AS ENUM ('WEBHOOK', 'ADMIN');
+
+-- CreateEnum
+CREATE TYPE "PaymentOrderEventType" AS ENUM ('ORDER_CREATED', 'PAYMENT_CAPTURED', 'PAYMENT_FAILED', 'PAYMENT_EXPIRED', 'REFUND_PROCESSED', 'INQUIRY_OPENED', 'INQUIRY_CLOSED', 'DISPUTE_OPENED', 'DISPUTE_UPDATED', 'CREDITS_REVOKED', 'LIKES_VOIDED', 'LIKES_RESTORED', 'ACCOUNT_SUSPENDED', 'DISPUTE_WON', 'DISPUTE_LOST', 'CREDITS_RESTORED', 'CREDITS_ADJUSTED', 'ACCOUNT_RESTORED', 'ADMIN_HOLD_LIFTED', 'ADMIN_DISPUTE_RESOLVED');
 
 -- CreateEnum
 CREATE TYPE "SubscriptionPlanStatus" AS ENUM ('ACTIVE', 'INACTIVE');
@@ -86,6 +113,10 @@ CREATE TYPE "WhatsAppDeliveryStatus" AS ENUM ('AWAITING_STATUS', 'PENDING_RETRY'
 CREATE TABLE "User" (
     "id" TEXT NOT NULL,
     "countryCode" CHAR(2),
+    "status" "UserStatus" NOT NULL DEFAULT 'ACTIVE',
+    "suspendedUntil" TIMESTAMPTZ,
+    "bannedAt" TIMESTAMPTZ,
+    "statusReason" VARCHAR(512),
     "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "deletedAt" TIMESTAMPTZ,
 
@@ -323,7 +354,7 @@ CREATE TABLE "Transaction" (
     "channel" "TransactionChannel",
     "productId" TEXT NOT NULL,
     "creditsGranted" INTEGER,
-    "amount" DECIMAL(12,2),
+    "amount" DECIMAL(14,3),
     "currency" CHAR(3),
     "countryCode" CHAR(2),
     "occurredAt" TIMESTAMPTZ NOT NULL,
@@ -337,7 +368,8 @@ CREATE TABLE "Transaction" (
 -- CreateTable
 CREATE TABLE "PaymentOrder" (
     "id" TEXT NOT NULL,
-    "userId" TEXT NOT NULL,
+    "userId" TEXT,
+    "userPhoneHash" BYTEA,
     "planId" TEXT NOT NULL,
     "amount" INTEGER NOT NULL,
     "originalAmount" INTEGER,
@@ -353,6 +385,85 @@ CREATE TABLE "PaymentOrder" (
     "updatedAt" TIMESTAMPTZ NOT NULL,
 
     CONSTRAINT "PaymentOrder_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "PaymentRefund" (
+    "id" TEXT NOT NULL,
+    "paymentOrderId" TEXT NOT NULL,
+    "userId" TEXT,
+    "refundTransactionId" TEXT NOT NULL,
+    "gateway" "PaymentGateway" NOT NULL,
+    "gatewayRefundId" TEXT NOT NULL,
+    "refundType" "PaymentRefundType" NOT NULL DEFAULT 'MERCHANT_INITIATED',
+    "gatewayStatus" VARCHAR(64),
+    "acquirerRef" VARCHAR(128),
+    "amount" INTEGER NOT NULL,
+    "currency" CHAR(3) NOT NULL,
+    "creditsRevoked" INTEGER NOT NULL DEFAULT 0,
+    "reason" VARCHAR(255),
+    "occurredAt" TIMESTAMPTZ NOT NULL,
+    "rawPayload" JSONB,
+    "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "PaymentRefund_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "PaymentDispute" (
+    "id" TEXT NOT NULL,
+    "paymentOrderId" TEXT NOT NULL,
+    "userId" TEXT,
+    "chargebackTransactionId" TEXT,
+    "gateway" "PaymentGateway" NOT NULL,
+    "gatewayDisputeId" TEXT NOT NULL,
+    "disputeType" "DisputeType" NOT NULL DEFAULT 'CHARGEBACK',
+    "status" "DisputeStatus" NOT NULL DEFAULT 'OPEN',
+    "gatewayStatus" VARCHAR(64),
+    "paymentMethod" VARCHAR(32),
+    "amount" INTEGER NOT NULL,
+    "feeAmount" INTEGER,
+    "currency" CHAR(3) NOT NULL,
+    "reason" VARCHAR(255),
+    "creditsRequested" INTEGER NOT NULL DEFAULT 0,
+    "creditsRevoked" INTEGER NOT NULL DEFAULT 0,
+    "likesVoidedCount" INTEGER NOT NULL DEFAULT 0,
+    "voidedLikeIds" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    "voidedMatchIds" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    "voidedLikeSnapshots" JSONB,
+    "accountHeld" BOOLEAN NOT NULL DEFAULT false,
+    "openedAt" TIMESTAMPTZ NOT NULL,
+    "respondBy" TIMESTAMPTZ,
+    "closedAt" TIMESTAMPTZ,
+    "resolutionSource" "PaymentResolutionSource",
+    "resolvedBy" VARCHAR(128),
+    "rawPayload" JSONB,
+    "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT "PaymentDispute_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "PaymentOrderEvent" (
+    "id" TEXT NOT NULL,
+    "paymentOrderId" TEXT NOT NULL,
+    "transactionId" TEXT,
+    "refundId" TEXT,
+    "disputeId" TEXT,
+    "eventType" "PaymentOrderEventType" NOT NULL,
+    "actorType" "PaymentEventActorType" NOT NULL DEFAULT 'SYSTEM',
+    "actorId" VARCHAR(128),
+    "previousStatus" "PaymentOrderStatus",
+    "newStatus" "PaymentOrderStatus",
+    "gatewayEventId" VARCHAR(128),
+    "amount" INTEGER,
+    "creditsDelta" INTEGER,
+    "metadata" JSONB,
+    "occurredAt" TIMESTAMPTZ NOT NULL,
+    "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "PaymentOrderEvent_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -554,14 +665,68 @@ CREATE TABLE "WhatsAppDeliveryTracker" (
     CONSTRAINT "WhatsAppDeliveryTracker_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "AdminUser" (
+    "id" TEXT NOT NULL,
+    "adminSub" VARCHAR(64),
+    "email" VARCHAR(255) NOT NULL,
+    "displayName" VARCHAR(120),
+    "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "totpEnabled" BOOLEAN NOT NULL DEFAULT false,
+    "totpSecretEncrypted" TEXT,
+    "totpEnrolledAt" TIMESTAMPTZ,
+    "totpLastUsedTimeStep" BIGINT,
+    "totpLastUsedAt" TIMESTAMPTZ,
+    "totpFailedAttempts" INTEGER NOT NULL DEFAULT 0,
+    "totpLockedUntil" TIMESTAMPTZ,
+    "addedByEmail" VARCHAR(255),
+    "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT "AdminUser_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "AdminTotpBackupCode" (
+    "id" TEXT NOT NULL,
+    "adminUserId" TEXT NOT NULL,
+    "codeHash" BYTEA NOT NULL,
+    "usedAt" TIMESTAMPTZ,
+    "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "AdminTotpBackupCode_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "UserReport" (
+    "id" TEXT NOT NULL,
+    "reporterUserId" TEXT NOT NULL,
+    "reportedUserId" TEXT NOT NULL,
+    "roomId" UUID,
+    "messageId" UUID,
+    "reason" "UserReportReason" NOT NULL,
+    "description" TEXT,
+    "status" "UserReportStatus" NOT NULL DEFAULT 'PENDING',
+    "reviewedByAdminId" TEXT,
+    "reviewNotes" TEXT,
+    "reviewedAt" TIMESTAMPTZ,
+    "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ NOT NULL,
+
+    CONSTRAINT "UserReport_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE INDEX "User_createdAt_idx" ON "User"("createdAt");
 
 -- CreateIndex
-CREATE INDEX "User_deletedAt_idx" ON "User"("deletedAt");
+CREATE INDEX "User_deletedAt_createdAt_idx" ON "User"("deletedAt", "createdAt");
 
 -- CreateIndex
 CREATE INDEX "User_countryCode_idx" ON "User"("countryCode");
+
+-- CreateIndex
+CREATE INDEX "User_status_idx" ON "User"("status");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "UserProfile_userId_key" ON "UserProfile"("userId");
@@ -591,10 +756,13 @@ CREATE UNIQUE INDEX "Identity_type_publicValueHash_key" ON "Identity"("type", "p
 CREATE UNIQUE INDEX "Identity_type_platformIdHash_key" ON "Identity"("type", "platformIdHash");
 
 -- CreateIndex
-CREATE INDEX "Like_senderUserId_deletedAt_status_idx" ON "Like"("senderUserId", "deletedAt", "status");
+CREATE INDEX "Like_senderUserId_deletedAt_status_createdAt_idx" ON "Like"("senderUserId", "deletedAt", "status", "createdAt" DESC);
 
 -- CreateIndex
-CREATE INDEX "Like_targetIdentityId_idx" ON "Like"("targetIdentityId");
+CREATE INDEX "Like_targetIdentityId_status_deletedAt_idx" ON "Like"("targetIdentityId", "status", "deletedAt");
+
+-- CreateIndex
+CREATE INDEX "Like_deletedAt_createdAt_idx" ON "Like"("deletedAt", "createdAt");
 
 -- CreateIndex
 CREATE INDEX "Like_status_idx" ON "Like"("status");
@@ -612,10 +780,13 @@ CREATE UNIQUE INDEX "Match_likeOneId_key" ON "Match"("likeOneId");
 CREATE UNIQUE INDEX "Match_likeTwoId_key" ON "Match"("likeTwoId");
 
 -- CreateIndex
-CREATE INDEX "Match_userOneId_deletedAt_status_idx" ON "Match"("userOneId", "deletedAt", "status");
+CREATE INDEX "Match_userOneId_deletedAt_status_matchedAt_idx" ON "Match"("userOneId", "deletedAt", "status", "matchedAt" DESC);
 
 -- CreateIndex
-CREATE INDEX "Match_userTwoId_deletedAt_status_idx" ON "Match"("userTwoId", "deletedAt", "status");
+CREATE INDEX "Match_userTwoId_deletedAt_status_matchedAt_idx" ON "Match"("userTwoId", "deletedAt", "status", "matchedAt" DESC);
+
+-- CreateIndex
+CREATE INDEX "Match_deletedAt_matchedAt_idx" ON "Match"("deletedAt", "matchedAt");
 
 -- CreateIndex
 CREATE INDEX "Match_status_idx" ON "Match"("status");
@@ -642,7 +813,13 @@ CREATE UNIQUE INDEX "Block_blockerUserId_blockedUserId_key" ON "Block"("blockerU
 CREATE UNIQUE INDEX "Device_token_key" ON "Device"("token");
 
 -- CreateIndex
-CREATE INDEX "Device_userId_idx" ON "Device"("userId");
+CREATE INDEX "Device_userId_createdAt_idx" ON "Device"("userId", "createdAt" DESC);
+
+-- CreateIndex
+CREATE INDEX "Device_userId_isActive_deviceId_idx" ON "Device"("userId", "isActive", "deviceId");
+
+-- CreateIndex
+CREATE INDEX "Device_createdAt_idx" ON "Device"("createdAt");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "UserSession_jti_key" ON "UserSession"("jti");
@@ -651,13 +828,16 @@ CREATE UNIQUE INDEX "UserSession_jti_key" ON "UserSession"("jti");
 CREATE UNIQUE INDEX "UserSession_tokenHash_key" ON "UserSession"("tokenHash");
 
 -- CreateIndex
-CREATE INDEX "UserSession_userId_idx" ON "UserSession"("userId");
-
--- CreateIndex
 CREATE INDEX "UserSession_familyId_idx" ON "UserSession"("familyId");
 
 -- CreateIndex
 CREATE INDEX "UserSession_expiresAt_idx" ON "UserSession"("expiresAt");
+
+-- CreateIndex
+CREATE INDEX "UserSession_revokedAt_idx" ON "UserSession"("revokedAt");
+
+-- CreateIndex
+CREATE INDEX "UserSession_createdAt_userId_idx" ON "UserSession"("createdAt", "userId");
 
 -- CreateIndex
 CREATE INDEX "UserSession_userId_revokedAt_expiresAt_idx" ON "UserSession"("userId", "revokedAt", "expiresAt");
@@ -666,10 +846,10 @@ CREATE INDEX "UserSession_userId_revokedAt_expiresAt_idx" ON "UserSession"("user
 CREATE INDEX "UserSession_userId_familyId_revokedAt_idx" ON "UserSession"("userId", "familyId", "revokedAt");
 
 -- CreateIndex
-CREATE INDEX "CreditLedger_userId_idx" ON "CreditLedger"("userId");
+CREATE INDEX "CreditLedger_userId_createdAt_idx" ON "CreditLedger"("userId", "createdAt");
 
 -- CreateIndex
-CREATE INDEX "CreditLedger_userId_createdAt_idx" ON "CreditLedger"("userId", "createdAt");
+CREATE INDEX "CreditLedger_userId_referenceId_idx" ON "CreditLedger"("userId", "referenceId");
 
 -- CreateIndex
 CREATE INDEX "CreditLedger_userId_transactionType_expiresAt_idx" ON "CreditLedger"("userId", "transactionType", "expiresAt");
@@ -679,6 +859,9 @@ CREATE INDEX "CreditLedger_transactionType_expiresAt_userId_idx" ON "CreditLedge
 
 -- CreateIndex
 CREATE INDEX "CreditLedger_expiresAt_idx" ON "CreditLedger"("expiresAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CreditLedger_source_referenceId_key" ON "CreditLedger"("source", "referenceId") WHERE ("source" = 'EXPIRED');
 
 -- CreateIndex
 CREATE UNIQUE INDEX "NotificationPreference_userId_key" ON "NotificationPreference"("userId");
@@ -705,13 +888,16 @@ CREATE INDEX "UserLegalConsent_userId_documentType_acceptedAt_idx" ON "UserLegal
 CREATE INDEX "UserLegalConsent_documentVersionId_idx" ON "UserLegalConsent"("documentVersionId");
 
 -- CreateIndex
-CREATE INDEX "Transaction_userId_idx" ON "Transaction"("userId");
+CREATE INDEX "Transaction_userId_occurredAt_idx" ON "Transaction"("userId", "occurredAt" DESC);
 
 -- CreateIndex
 CREATE INDEX "Transaction_userPhoneHash_idx" ON "Transaction"("userPhoneHash");
 
 -- CreateIndex
 CREATE INDEX "Transaction_gateway_gatewayEventId_idx" ON "Transaction"("gateway", "gatewayEventId");
+
+-- CreateIndex
+CREATE INDEX "Transaction_type_status_occurredAt_idx" ON "Transaction"("type", "status", "occurredAt");
 
 -- CreateIndex
 CREATE INDEX "Transaction_status_idx" ON "Transaction"("status");
@@ -726,13 +912,16 @@ CREATE INDEX "Transaction_channel_idx" ON "Transaction"("channel");
 CREATE INDEX "Transaction_channel_occurredAt_idx" ON "Transaction"("channel", "occurredAt");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Transaction_gateway_gatewayTransactionId_key" ON "Transaction"("gateway", "gatewayTransactionId");
+CREATE UNIQUE INDEX "Transaction_gateway_gatewayTransactionId_type_key" ON "Transaction"("gateway", "gatewayTransactionId", "type");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "PaymentOrder_transactionId_key" ON "PaymentOrder"("transactionId");
 
 -- CreateIndex
-CREATE INDEX "PaymentOrder_userId_idx" ON "PaymentOrder"("userId");
+CREATE INDEX "PaymentOrder_userId_createdAt_idx" ON "PaymentOrder"("userId", "createdAt" DESC);
+
+-- CreateIndex
+CREATE INDEX "PaymentOrder_userPhoneHash_idx" ON "PaymentOrder"("userPhoneHash");
 
 -- CreateIndex
 CREATE INDEX "PaymentOrder_status_idx" ON "PaymentOrder"("status");
@@ -742,6 +931,45 @@ CREATE INDEX "PaymentOrder_status_createdAt_idx" ON "PaymentOrder"("status", "cr
 
 -- CreateIndex
 CREATE UNIQUE INDEX "PaymentOrder_gateway_gatewayOrderId_key" ON "PaymentOrder"("gateway", "gatewayOrderId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "PaymentRefund_refundTransactionId_key" ON "PaymentRefund"("refundTransactionId");
+
+-- CreateIndex
+CREATE INDEX "PaymentRefund_paymentOrderId_occurredAt_idx" ON "PaymentRefund"("paymentOrderId", "occurredAt");
+
+-- CreateIndex
+CREATE INDEX "PaymentRefund_userId_createdAt_idx" ON "PaymentRefund"("userId", "createdAt" DESC);
+
+-- CreateIndex
+CREATE UNIQUE INDEX "PaymentRefund_gateway_gatewayRefundId_key" ON "PaymentRefund"("gateway", "gatewayRefundId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "PaymentDispute_chargebackTransactionId_key" ON "PaymentDispute"("chargebackTransactionId");
+
+-- CreateIndex
+CREATE INDEX "PaymentDispute_paymentOrderId_openedAt_idx" ON "PaymentDispute"("paymentOrderId", "openedAt");
+
+-- CreateIndex
+CREATE INDEX "PaymentDispute_userId_status_idx" ON "PaymentDispute"("userId", "status");
+
+-- CreateIndex
+CREATE INDEX "PaymentDispute_status_openedAt_idx" ON "PaymentDispute"("status", "openedAt");
+
+-- CreateIndex
+CREATE INDEX "PaymentDispute_status_respondBy_idx" ON "PaymentDispute"("status", "respondBy");
+
+-- CreateIndex
+CREATE INDEX "PaymentDispute_openedAt_idx" ON "PaymentDispute"("openedAt" DESC);
+
+-- CreateIndex
+CREATE UNIQUE INDEX "PaymentDispute_gateway_gatewayDisputeId_key" ON "PaymentDispute"("gateway", "gatewayDisputeId");
+
+-- CreateIndex
+CREATE INDEX "PaymentOrderEvent_paymentOrderId_createdAt_id_idx" ON "PaymentOrderEvent"("paymentOrderId", "createdAt", "id");
+
+-- CreateIndex
+CREATE INDEX "PaymentOrderEvent_eventType_createdAt_idx" ON "PaymentOrderEvent"("eventType", "createdAt");
 
 -- CreateIndex
 CREATE INDEX "PaymentGatewayRoute_countryCode_enabled_priority_idx" ON "PaymentGatewayRoute"("countryCode", "enabled", "priority");
@@ -780,10 +1008,10 @@ CREATE INDEX "SubscriptionPlanPriceHistory_planId_effectiveFrom_effective_idx" O
 CREATE INDEX "SubscriptionPlanPriceHistory_priceId_effectiveFrom_idx" ON "SubscriptionPlanPriceHistory"("priceId", "effectiveFrom");
 
 -- CreateIndex
-CREATE INDEX "UserSubscription_userId_idx" ON "UserSubscription"("userId");
+CREATE INDEX "UserSubscription_userId_status_createdAt_idx" ON "UserSubscription"("userId", "status", "createdAt" DESC);
 
 -- CreateIndex
-CREATE INDEX "UserSubscription_status_idx" ON "UserSubscription"("status");
+CREATE INDEX "UserSubscription_status_expiresAt_idx" ON "UserSubscription"("status", "expiresAt");
 
 -- CreateIndex
 CREATE INDEX "UserSubscription_storeTransactionId_idx" ON "UserSubscription"("storeTransactionId");
@@ -807,28 +1035,40 @@ CREATE INDEX "SubscriptionEvent_storeEventId_idx" ON "SubscriptionEvent"("storeE
 CREATE UNIQUE INDEX "SubscriptionEvent_storePlatform_storeEventId_key" ON "SubscriptionEvent"("storePlatform", "storeEventId");
 
 -- CreateIndex
-CREATE INDEX "ChatRoom_userOneId_idx" ON "ChatRoom"("userOneId");
+CREATE INDEX "ChatRoom_userOneId_updatedAt_idx" ON "ChatRoom"("userOneId", "updatedAt" DESC);
 
 -- CreateIndex
-CREATE INDEX "ChatRoom_userTwoId_idx" ON "ChatRoom"("userTwoId");
+CREATE INDEX "ChatRoom_userTwoId_updatedAt_idx" ON "ChatRoom"("userTwoId", "updatedAt" DESC);
 
 -- CreateIndex
 CREATE UNIQUE INDEX "ChatRoom_userOneId_userTwoId_key" ON "ChatRoom"("userOneId", "userTwoId");
 
 -- CreateIndex
-CREATE INDEX "Message_roomId_idx" ON "Message"("roomId");
+CREATE INDEX "Message_roomId_createdAt_idx" ON "Message"("roomId", "createdAt" DESC);
 
 -- CreateIndex
-CREATE INDEX "Message_roomId_createdAt_idx" ON "Message"("roomId", "createdAt" DESC);
+CREATE INDEX "Message_roomId_senderId_createdAt_idx" ON "Message"("roomId", "senderId", "createdAt") WHERE ("readAt" IS NULL);
+
+-- CreateIndex
+CREATE INDEX "Message_createdAt_idx" ON "Message"("createdAt");
+
+-- CreateIndex
+CREATE INDEX "Message_readAt_idx" ON "Message"("readAt");
 
 -- CreateIndex
 CREATE INDEX "Notification_userId_createdAt_idx" ON "Notification"("userId", "createdAt" DESC);
 
 -- CreateIndex
-CREATE INDEX "Notification_userId_isRead_idx" ON "Notification"("userId", "isRead");
+CREATE INDEX "Notification_userId_createdAt_id_idx" ON "Notification"("userId", "createdAt" DESC, "id" DESC) WHERE ("isDismissed" = false);
+
+-- CreateIndex
+CREATE INDEX "Notification_userId_isRead_idx" ON "Notification"("userId", "isRead") WHERE ("isDismissed" = false);
 
 -- CreateIndex
 CREATE INDEX "Notification_userId_category_idx" ON "Notification"("userId", "category");
+
+-- CreateIndex
+CREATE INDEX "Notification_createdAt_idx" ON "Notification"("createdAt");
 
 -- CreateIndex
 CREATE INDEX "DsarExport_userId_requestedAt_idx" ON "DsarExport"("userId", "requestedAt" DESC);
@@ -850,6 +1090,33 @@ CREATE INDEX "WhatsAppDeliveryTracker_recipientPhoneHash_createdAt_idx" ON "What
 
 -- CreateIndex
 CREATE INDEX "WhatsAppDeliveryTracker_userId_idx" ON "WhatsAppDeliveryTracker"("userId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "AdminUser_adminSub_key" ON "AdminUser"("adminSub");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "AdminUser_email_key" ON "AdminUser"("email");
+
+-- CreateIndex
+CREATE INDEX "AdminUser_isActive_idx" ON "AdminUser"("isActive");
+
+-- CreateIndex
+CREATE INDEX "AdminUser_totpEnabled_idx" ON "AdminUser"("totpEnabled");
+
+-- CreateIndex
+CREATE INDEX "AdminTotpBackupCode_adminUserId_usedAt_idx" ON "AdminTotpBackupCode"("adminUserId", "usedAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "AdminTotpBackupCode_adminUserId_codeHash_key" ON "AdminTotpBackupCode"("adminUserId", "codeHash");
+
+-- CreateIndex
+CREATE INDEX "UserReport_reporterUserId_createdAt_idx" ON "UserReport"("reporterUserId", "createdAt" DESC);
+
+-- CreateIndex
+CREATE INDEX "UserReport_reportedUserId_status_idx" ON "UserReport"("reportedUserId", "status");
+
+-- CreateIndex
+CREATE INDEX "UserReport_status_createdAt_idx" ON "UserReport"("status", "createdAt" ASC);
 
 -- AddForeignKey
 ALTER TABLE "UserProfile" ADD CONSTRAINT "UserProfile_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -912,13 +1179,43 @@ ALTER TABLE "UserLegalConsent" ADD CONSTRAINT "UserLegalConsent_documentVersionI
 ALTER TABLE "Transaction" ADD CONSTRAINT "Transaction_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "PaymentOrder" ADD CONSTRAINT "PaymentOrder_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "PaymentOrder" ADD CONSTRAINT "PaymentOrder_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "PaymentOrder" ADD CONSTRAINT "PaymentOrder_planId_fkey" FOREIGN KEY ("planId") REFERENCES "SubscriptionPlan"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "PaymentOrder" ADD CONSTRAINT "PaymentOrder_transactionId_fkey" FOREIGN KEY ("transactionId") REFERENCES "Transaction"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentRefund" ADD CONSTRAINT "PaymentRefund_paymentOrderId_fkey" FOREIGN KEY ("paymentOrderId") REFERENCES "PaymentOrder"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentRefund" ADD CONSTRAINT "PaymentRefund_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentRefund" ADD CONSTRAINT "PaymentRefund_refundTransactionId_fkey" FOREIGN KEY ("refundTransactionId") REFERENCES "Transaction"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentDispute" ADD CONSTRAINT "PaymentDispute_paymentOrderId_fkey" FOREIGN KEY ("paymentOrderId") REFERENCES "PaymentOrder"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentDispute" ADD CONSTRAINT "PaymentDispute_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentDispute" ADD CONSTRAINT "PaymentDispute_chargebackTransactionId_fkey" FOREIGN KEY ("chargebackTransactionId") REFERENCES "Transaction"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentOrderEvent" ADD CONSTRAINT "PaymentOrderEvent_paymentOrderId_fkey" FOREIGN KEY ("paymentOrderId") REFERENCES "PaymentOrder"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentOrderEvent" ADD CONSTRAINT "PaymentOrderEvent_transactionId_fkey" FOREIGN KEY ("transactionId") REFERENCES "Transaction"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentOrderEvent" ADD CONSTRAINT "PaymentOrderEvent_refundId_fkey" FOREIGN KEY ("refundId") REFERENCES "PaymentRefund"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentOrderEvent" ADD CONSTRAINT "PaymentOrderEvent_disputeId_fkey" FOREIGN KEY ("disputeId") REFERENCES "PaymentDispute"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "SubscriptionPlanPrice" ADD CONSTRAINT "SubscriptionPlanPrice_planId_fkey" FOREIGN KEY ("planId") REFERENCES "SubscriptionPlan"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -950,3 +1247,11 @@ ALTER TABLE "DsarExport" ADD CONSTRAINT "DsarExport_userId_fkey" FOREIGN KEY ("u
 -- AddForeignKey
 ALTER TABLE "WhatsAppDeliveryTracker" ADD CONSTRAINT "WhatsAppDeliveryTracker_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
+-- AddForeignKey
+ALTER TABLE "AdminTotpBackupCode" ADD CONSTRAINT "AdminTotpBackupCode_adminUserId_fkey" FOREIGN KEY ("adminUserId") REFERENCES "AdminUser"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "UserReport" ADD CONSTRAINT "UserReport_reporterUserId_fkey" FOREIGN KEY ("reporterUserId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "UserReport" ADD CONSTRAINT "UserReport_reportedUserId_fkey" FOREIGN KEY ("reportedUserId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;

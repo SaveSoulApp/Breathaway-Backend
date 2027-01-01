@@ -24,3 +24,9 @@ variable "maintenance_service_name" {
   type        = string
   default     = "maintenance-service"
 }
+
+variable "enable_health_uptime_check" {
+  description = "Whether to enable the periodic Cloud Monitoring HTTPS uptime check probing GET /health"
+  type        = bool
+  default     = false
+}

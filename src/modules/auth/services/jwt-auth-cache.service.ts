@@ -2,6 +2,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
 
+import { parseDurationToSeconds } from '@common/utils/date.utils';
 import { ContextualLogger, LOG_EVENT, LoggerService } from '@core/logger';
 import { RedisService } from '@infrastructure/redis';
 import { USER_DELETED_EVENT, UserDeletedEvent } from '@modules/profiles/events';
@@ -26,18 +27,19 @@ import {
  * TTL Alignment & Active Session Window:
  * - JWT_CACHE_TTL_SECONDS (default: 300s / 5 minutes) defines the sliding active-session window
  *   during which positive status is served directly from Redis memory without querying PostgreSQL.
- * - Even though JWT_EXPIRES_IN is 15 minutes (900s), a 5-minute cache TTL deliberately bounds
+ * - Even though JWT_EXPIRES_IN is 60 minutes (3600s), a 5-minute cache TTL deliberately bounds
  *   the window for detecting out-of-band administrative actions (such as direct DB edits or manual
  *   deactivations) to at most 5 minutes.
- * - Active users make at most 3 database verification checks across their token's entire 15-minute
+ * - Active users make at most 12 database verification checks across their token's entire 60-minute
  *   lifetime (saving >96% of repetitive queries). Operators wishing to eliminate all intermediate
- *   lookups can set JWT_CACHE_TTL_SECONDS=900 to match JWT_EXPIRES_IN exactly.
+ *   lookups can set JWT_CACHE_TTL_SECONDS=3600 to match JWT_EXPIRES_IN exactly.
  */
 @Injectable()
 export class JwtAuthCacheService {
   private readonly logger: ContextualLogger;
   private readonly cacheEnabled: boolean;
   private readonly ttlSeconds: number;
+  private readonly revokedTokenTtlSeconds: number;
 
   constructor(
     private readonly configService: ConfigService,
@@ -64,6 +66,17 @@ export class JwtAuthCacheService {
       Number.isFinite(rawTtl) && rawTtl > 0
         ? rawTtl
         : DEFAULT_JWT_CACHE_TTL_SECONDS;
+
+    const accessExpiresIn = this.configService.get<string>(
+      'JWT_EXPIRES_IN',
+      '60m',
+    );
+    const parsedAccessTtl = parseDurationToSeconds(
+      accessExpiresIn,
+      REVOKED_TOKEN_TTL_SECONDS,
+    );
+    this.revokedTokenTtlSeconds =
+      parsedAccessTtl > 0 ? parsedAccessTtl : REVOKED_TOKEN_TTL_SECONDS;
   }
 
   /**
@@ -290,7 +303,7 @@ export class JwtAuthCacheService {
           `${AUTH_REVOKED_TOKEN_PREFIX}${jti}`,
           '1',
           'EX',
-          REVOKED_TOKEN_TTL_SECONDS,
+          this.revokedTokenTtlSeconds,
         );
         this.logger.debug('Revoked specific JWT session from Redis cache', {
           step: 'jwt_cache_session_revoked',
@@ -331,7 +344,7 @@ export class JwtAuthCacheService {
         `${AUTH_REVOKED_FAMILY_PREFIX}${familyId}`,
         '1',
         'EX',
-        REVOKED_TOKEN_TTL_SECONDS,
+        this.revokedTokenTtlSeconds,
       );
       this.logger.debug('Revoked session family in Redis cache', {
         step: 'jwt_cache_family_revoked',
@@ -361,7 +374,7 @@ export class JwtAuthCacheService {
         `${AUTH_REVOKED_BEFORE_PREFIX}${userId}`,
         String(cutoffSeconds),
         'EX',
-        REVOKED_TOKEN_TTL_SECONDS,
+        this.revokedTokenTtlSeconds,
       );
       this.logger.debug('Recorded user-wide revocation cutoff in Redis cache', {
         step: 'jwt_cache_cutoff_recorded',

@@ -9,18 +9,25 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
 import { Request } from 'express';
 import { GoogleAuth, OAuth2Client, TokenPayload } from 'google-auth-library';
 import { ClsService } from 'nestjs-cls';
 
-import { serializeError } from '@common/utils/error.utils';
+import {
+  ADMIN_TOTP_METADATA_KEY,
+  AdminTotpMetadata,
+} from '@common/decorators/require-admin-totp.decorator';
+import { scrubPii, serializeError } from '@common/utils/error.utils';
 import { ContextualLogger, LoggerService } from '@core/logger';
 import { RedisService } from '@infrastructure/redis';
+import { AdminTotpService } from '@modules/admin/security/admin-totp.service';
 
 export interface AdminUserIdentity {
   email: string;
   sub: string;
   emailHash: string;
+  name?: string;
 }
 
 /**
@@ -58,6 +65,8 @@ export class AdminOidcAuthGuard implements CanActivate {
     loggerService: LoggerService,
     private readonly configService: ConfigService,
     private readonly clsService: ClsService,
+    private readonly reflector: Reflector,
+    private readonly adminTotpService: AdminTotpService,
     @Optional() private readonly redisService?: RedisService,
   ) {
     this.logger = loggerService.forContext(AdminOidcAuthGuard.name);
@@ -159,7 +168,7 @@ export class AdminOidcAuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid token issuer');
     }
 
-    // Verify email claim
+    // Verify email and subject claims
     if (!payload.email || !payload.email_verified) {
       this.logger.warn('Token email is unverified or missing', {
         step: 'authenticate',
@@ -168,8 +177,23 @@ export class AdminOidcAuthGuard implements CanActivate {
       throw new UnauthorizedException('Google account email is not verified');
     }
 
+    if (
+      !payload.sub ||
+      typeof payload.sub !== 'string' ||
+      !payload.sub.trim()
+    ) {
+      this.logger.warn('Token subject claim is missing', {
+        step: 'authenticate',
+        email: payload.email,
+      });
+      throw new UnauthorizedException('Google account subject is missing');
+    }
+
     const email = payload.email.toLowerCase();
     const isAuthorized = await this.isAuthorizedAdmin(email);
+    const safeRoute = scrubPii(
+      request.path || request.originalUrl?.split('?')[0],
+    );
 
     if (!isAuthorized) {
       this.logger.warn(
@@ -177,7 +201,7 @@ export class AdminOidcAuthGuard implements CanActivate {
         {
           step: 'authorize',
           adminEmail: email,
-          route: request.originalUrl,
+          route: safeRoute,
           method: request.method,
         },
       );
@@ -193,17 +217,35 @@ export class AdminOidcAuthGuard implements CanActivate {
     this.clsService.set('adminSub', payload.sub);
     this.clsService.set('adminEmailHash', emailHash);
 
-    (request as Request & { adminUser?: AdminUserIdentity }).adminUser = {
+    const adminIdentity: AdminUserIdentity = {
       email,
       sub: payload.sub,
       emailHash,
+      name: typeof payload.name === 'string' ? payload.name : undefined,
     };
+
+    (request as Request & { adminUser?: AdminUserIdentity }).adminUser =
+      adminIdentity;
+
+    const totpRequirement = this.reflector.getAllAndOverride<
+      AdminTotpMetadata | undefined
+    >(ADMIN_TOTP_METADATA_KEY, [context.getHandler(), context.getClass()]);
+
+    if (totpRequirement) {
+      await this.adminTotpService.enforceStepUp(
+        request,
+        adminIdentity,
+        totpRequirement,
+      );
+    } else {
+      await this.adminTotpService.ensureActiveIfProvisioned(adminIdentity);
+    }
 
     this.logger.info('Admin successfully authenticated and authorized', {
       step: 'authenticate',
       adminEmail: email,
       adminSub: payload.sub,
-      route: request.originalUrl,
+      route: safeRoute,
       method: request.method,
     });
 

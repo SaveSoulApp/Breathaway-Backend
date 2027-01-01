@@ -109,3 +109,16 @@ flowchart LR
 - **Prefix Protection**: Phone hints extract national subscriber digits (`parsed.nationalNumber`) so users do not waste reveal slots on country codes, then prepend `+<countryCallingCode> ` for display.
 - **Anti-Overexposure Cap**: Enforces `MIN_MASKED_HINT_LENGTH = 5`, `MAX_MASKED_HINT_REVEALED_CHARS = 3`, and `MAX_MASKED_HINT_EXPOSURE_RATIO = 0.4`.
 - **Markdown-Safe Masking**: Uses `•` (`MASKED_HINT_CHAR`) instead of `*` so WhatsApp templates do not misinterpret adjacent asterisks as bold formatting.
+
+---
+
+## 8. Tiered Admin Step-Up Authentication (`@RequireAdminTotp`)
+
+While `AdminOidcAuthGuard` validates Google OIDC tokens and GCP IAM project roles, `AdminSecurityModule` (`src/modules/admin/security/`) adds defense-in-depth step-up controls on sensitive administrative surfaces:
+
+- **Envelope-Encrypted TOTP Secrets**: Base32 secrets are encrypted using `IdentityCryptoService.encryptText(..., CRYPTO_AAD.ADMIN_TOTP_SECRET)` (`enc:v1:...` AES-256-GCM + KMS-wrapped data key) and bound to `AdminUser.adminSub` on first sign-in.
+- **Atomic Single-Use Replay Guard**: `totpLastUsedTimeStep` (`BigInt`) is updated inside a conditional `updateMany` (`totpLastUsedTimeStep < matchedStep`) so no 6-digit code can be replayed within its 30-second window, even under concurrent requests.
+- **Atomic Brute-Force Lockout**: Failed TOTP, replay, and backup-code attempts atomically increment `totpFailedAttempts` (resetting to `1` after an expired `totpLockedUntil` cooldown) and lock verification for 15 minutes after 5 consecutive failures.
+- **Fail-Closed Production Step-Up Store**: `AdminStepUpStoreService` persists pending enrollment secrets (10-minute TTL, 5-attempt cap) and 15-minute step-up session tokens (`sha256` hashed keys, invalidated on TOTP reset) in Redis and throws `500` if Redis is unconfigured in production.
+- **Hashed Backup Recovery Codes**: 8 single-use `XXXX-XXXX` backup codes are stored exclusively as `IKeyManager.computeHash` (`ByteA`) digests in `AdminTotpBackupCode` and displayed once at enrollment or rotation.
+- **Immediate Dashboard Kill-Switch**: `AdminUser.isActive = false` blocks all admin endpoints immediately (including Tier 1 reads) without waiting for the 5-minute GCP IAM Redis cache to expire.

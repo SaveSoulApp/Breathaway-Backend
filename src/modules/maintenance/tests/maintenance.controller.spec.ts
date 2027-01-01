@@ -1,5 +1,5 @@
 import { GoneException } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
+import { LazyModuleLoader, Reflector } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import { THROTTLER_SKIP } from '@nestjs/throttler/dist/throttler.constants';
@@ -7,7 +7,6 @@ import { ClsService } from 'nestjs-cls';
 
 import { GcpOidcAuthGuard } from '@common/guards';
 import { LoggerService } from '@core/logger';
-import { InstagramService } from '@modules/instagram/instagram.service';
 import { WhatsAppDeliveryRetryService } from '@modules/notifications/whatsapp/whatsapp-delivery-retry.service';
 
 import { PaymentsReconciliationService } from '../../payments/payments.reconciliation';
@@ -18,8 +17,8 @@ describe('MaintenanceController', () => {
   let controller: MaintenanceController;
   let service: jest.Mocked<MaintenanceService>;
   let reconciliationService: jest.Mocked<PaymentsReconciliationService>;
-  let instagramService: jest.Mocked<InstagramService>;
   let whatsAppDeliveryRetryService: jest.Mocked<WhatsAppDeliveryRetryService>;
+  let lazyModuleLoader: { load: jest.Mock };
 
   beforeEach(async () => {
     const mockMaintenanceService = {
@@ -27,18 +26,30 @@ describe('MaintenanceController', () => {
       expireSubscriptions: jest.fn(),
       warnExpiringCreditBundles: jest.fn(),
       purgeExpiredUserSessions: jest.fn(),
+      purgeOldNotifications: jest.fn(),
     };
 
     const mockReconciliationService = {
       reconcileStaleOrders: jest.fn(),
     };
 
-    const mockInstagramService = {
-      refreshSystemAccessToken: jest.fn(),
-    };
-
     const mockWhatsAppDeliveryRetryService = {
       processDueDeliveries: jest.fn(),
+    };
+
+    const mockModuleRef = {
+      get: jest.fn((token: unknown) => {
+        if (token === MaintenanceService) return mockMaintenanceService;
+        if (token === PaymentsReconciliationService)
+          return mockReconciliationService;
+        if (token === WhatsAppDeliveryRetryService)
+          return mockWhatsAppDeliveryRetryService;
+        return undefined;
+      }),
+    };
+
+    lazyModuleLoader = {
+      load: jest.fn().mockResolvedValue(mockModuleRef),
     };
 
     const loggerServiceMock = {
@@ -56,12 +67,12 @@ describe('MaintenanceController', () => {
       providers: [
         { provide: ClsService, useValue: { get: jest.fn() } },
         { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        { provide: LazyModuleLoader, useValue: lazyModuleLoader },
         { provide: MaintenanceService, useValue: mockMaintenanceService },
         {
           provide: PaymentsReconciliationService,
           useValue: mockReconciliationService,
         },
-        { provide: InstagramService, useValue: mockInstagramService },
         {
           provide: WhatsAppDeliveryRetryService,
           useValue: mockWhatsAppDeliveryRetryService,
@@ -76,7 +87,6 @@ describe('MaintenanceController', () => {
     controller = module.get<MaintenanceController>(MaintenanceController);
     service = module.get(MaintenanceService);
     reconciliationService = module.get(PaymentsReconciliationService);
-    instagramService = module.get(InstagramService);
     whatsAppDeliveryRetryService = module.get(WhatsAppDeliveryRetryService);
   });
 
@@ -149,10 +159,10 @@ describe('MaintenanceController', () => {
   });
 
   describe('rotateInstagramToken', () => {
-    it('should throw GoneException and not call instagramService.refreshSystemAccessToken', () => {
+    it('should throw GoneException without loading MaintenanceWorkerModule', () => {
       // Act & Assert
       expect(() => controller.rotateInstagramToken()).toThrow(GoneException);
-      expect(instagramService.refreshSystemAccessToken).not.toHaveBeenCalled();
+      expect(lazyModuleLoader.load).not.toHaveBeenCalled();
     });
   });
 
@@ -169,6 +179,22 @@ describe('MaintenanceController', () => {
 
       // Assert
       expect(service.purgeExpiredUserSessions).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('purgeOldNotifications', () => {
+    it('should invoke maintenanceService.purgeOldNotifications', async () => {
+      // Arrange
+      service.purgeOldNotifications.mockResolvedValue({
+        deletedCount: 25,
+        cutoffDate: '2026-09-27T00:00:00.000Z',
+      });
+
+      // Act
+      await controller.purgeOldNotifications();
+
+      // Assert
+      expect(service.purgeOldNotifications).toHaveBeenCalledTimes(1);
     });
   });
 

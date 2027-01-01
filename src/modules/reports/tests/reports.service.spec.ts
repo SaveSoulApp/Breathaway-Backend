@@ -15,6 +15,7 @@ import {
   StorePlatform,
   SubscriptionStatus,
   TransactionChannel,
+  TransactionType,
 } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
@@ -69,11 +70,6 @@ describe('ReportsService', () => {
   describe('getSummaryReport', () => {
     it('should generate executive KPI summary report with rounded banner metrics', async () => {
       prisma.user.count.mockResolvedValue(100);
-      (prisma.userSession.findMany as jest.Mock).mockResolvedValue([
-        { userId: 'u1' },
-        { userId: 'u2' },
-        { userId: 'u3' },
-      ]);
       prisma.userProfile.count.mockResolvedValue(80);
       (prisma.transaction.aggregate as jest.Mock)
         .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(25000) } })
@@ -91,9 +87,9 @@ describe('ReportsService', () => {
       prisma.message.count
         .mockResolvedValueOnce(400) // totalMessages
         .mockResolvedValueOnce(350); // readMessages
-      (prisma.$queryRaw as jest.Mock).mockResolvedValue([
-        { count: BigInt(35) },
-      ]);
+      (prisma.$queryRaw as jest.Mock)
+        .mockResolvedValueOnce([{ count: BigInt(3) }])
+        .mockResolvedValueOnce([{ count: BigInt(35) }]);
 
       const result = await service.getSummaryReport({});
 
@@ -126,9 +122,6 @@ describe('ReportsService', () => {
   describe('getUsersReport', () => {
     it('should generate user demographics with unknown gender fallback, age brackets, geography, and devices', async () => {
       prisma.user.count.mockResolvedValue(100);
-      (prisma.userSession.findMany as jest.Mock).mockResolvedValue([
-        { userId: 'u1' },
-      ]);
       prisma.userProfile.count.mockResolvedValue(80);
       (prisma.userProfile.groupBy as jest.Mock).mockResolvedValue([
         { gender: GenderType.MALE, _count: 45 },
@@ -137,6 +130,7 @@ describe('ReportsService', () => {
         { gender: GenderType.OTHER, _count: 1 },
       ]);
       (prisma.$queryRaw as jest.Mock)
+        .mockResolvedValueOnce([{ count: BigInt(1) }])
         .mockResolvedValueOnce([
           { bracket: 'age18To24', count: BigInt(20) },
           { bracket: 'age25To34', count: BigInt(45) },
@@ -289,10 +283,22 @@ describe('ReportsService', () => {
             gateway: PaymentGateway.RAZORPAY,
             _sum: { amount: new Prisma.Decimal(2000) },
           },
+        ])
+        .mockResolvedValueOnce([
+          {
+            type: TransactionType.REFUND,
+            _sum: { amount: new Prisma.Decimal(500) },
+          },
+          {
+            type: TransactionType.CHARGEBACK,
+            _sum: { amount: new Prisma.Decimal(250) },
+          },
         ]);
       (prisma.paymentOrder.groupBy as jest.Mock).mockResolvedValue([
         { status: PaymentOrderStatus.PAID, _count: 45 },
         { status: PaymentOrderStatus.FAILED, _count: 5 },
+        { status: PaymentOrderStatus.DISPUTED, _count: 1 },
+        { status: PaymentOrderStatus.CHARGED_BACK, _count: 2 },
       ]);
       prisma.paymentOrder.count.mockResolvedValue(50);
       (prisma.userSubscription.groupBy as jest.Mock)
@@ -318,8 +324,13 @@ describe('ReportsService', () => {
       const result = await service.getFinancialReport({});
 
       expect(result.revenue.totalGross).toBe(15000);
+      expect(result.revenue.totalRefunded).toBe(500);
+      expect(result.revenue.totalChargebacks).toBe(250);
+      expect(result.revenue.totalNet).toBe(14250);
       expect(result.revenue.channelSplit.ios).toBe(9000);
       expect(result.revenue.gatewaySplit.revenuecat).toBe(13000);
+      expect(result.orders.disputed).toBe(1);
+      expect(result.orders.chargedBack).toBe(2);
       expect(result.orders.successRatePercent).toBe(90.0);
       expect(result.subscriptions.totalActive).toBe(20);
       expect(result.subscriptions.platformSplit.apple).toBe(15);

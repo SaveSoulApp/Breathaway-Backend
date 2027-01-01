@@ -42,6 +42,18 @@ import {
 } from './dto';
 
 /**
+ * Purchase transaction statuses included in gross revenue so refund/dispute
+ * deductions in `getFinancialReport` never double-subtract refunded or disputed orders,
+ * and summary/total/timeframe reports remain consistent with `getFinancialReport`.
+ */
+const GROSS_PURCHASE_STATUSES: TransactionStatus[] = [
+  TransactionStatus.COMPLETED,
+  TransactionStatus.REFUNDED,
+  TransactionStatus.DISPUTED,
+  TransactionStatus.CHARGED_BACK,
+];
+
+/**
  * Aggregates administrative KPIs, demographic breakdowns, social funnel conversion,
  * financial revenue/subscription metrics, and SQL time-series trends from PostgreSQL.
  */
@@ -59,6 +71,21 @@ export class ReportsService extends BaseService {
    */
   private round2(value: number): number {
     return Number(value.toFixed(2));
+  }
+
+  /**
+   * Counts distinct non-deleted users with a session created since `since`
+   * directly inside PostgreSQL without materializing user IDs in Node heap.
+   */
+  private async countActiveUsersSince(since: Date): Promise<number> {
+    const raw = await this.prisma.$queryRaw<Array<{ count: bigint }>>`
+      SELECT COUNT(DISTINCT s."userId") AS count
+      FROM "UserSession" s
+      INNER JOIN "User" u ON s."userId" = u."id"
+      WHERE s."createdAt" >= ${since}
+        AND u."deletedAt" IS NULL
+    `;
+    return raw.length > 0 ? Number(raw[0].count) : 0;
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -87,7 +114,7 @@ export class ReportsService extends BaseService {
 
     const [
       totalUsers,
-      activeSessionsUsers,
+      active30d,
       completedProfiles,
       totalGrossRevenueAgg,
       periodRevenueAgg,
@@ -105,14 +132,7 @@ export class ReportsService extends BaseService {
     ] = await Promise.all([
       // Users
       this.prisma.user.count({ where: { deletedAt: null } }),
-      this.prisma.userSession.findMany({
-        where: {
-          createdAt: { gte: thirtyDaysAgo },
-          user: { deletedAt: null },
-        },
-        distinct: ['userId'],
-        select: { userId: true },
-      }),
+      this.countActiveUsersSince(thirtyDaysAgo),
       this.prisma.userProfile.count({
         where: { user: { deletedAt: null } },
       }),
@@ -120,14 +140,14 @@ export class ReportsService extends BaseService {
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: { in: GROSS_PURCHASE_STATUSES },
         },
         _sum: { amount: true },
       }),
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: { in: GROSS_PURCHASE_STATUSES },
           occurredAt: timeframeFilter,
         },
         _sum: { amount: true },
@@ -166,7 +186,6 @@ export class ReportsService extends BaseService {
       `,
     ]);
 
-    const active30d = activeSessionsUsers.length;
     const completionRatePercent =
       totalUsers > 0 ? this.round2((completedProfiles / totalUsers) * 100) : 0;
     const matchConversionRatePercent =
@@ -236,7 +255,7 @@ export class ReportsService extends BaseService {
 
     const [
       totalUsers,
-      activeSessionsUsers,
+      active30d,
       completedProfiles,
       demographicsGroup,
       ageBracketsRaw,
@@ -247,14 +266,7 @@ export class ReportsService extends BaseService {
       appVersionsRaw,
     ] = await Promise.all([
       this.prisma.user.count({ where: { deletedAt: null } }),
-      this.prisma.userSession.findMany({
-        where: {
-          createdAt: { gte: thirtyDaysAgo },
-          user: { deletedAt: null },
-        },
-        distinct: ['userId'],
-        select: { userId: true },
-      }),
+      this.countActiveUsersSince(thirtyDaysAgo),
       this.prisma.userProfile.count({
         where: { user: { deletedAt: null } },
       }),
@@ -404,7 +416,7 @@ export class ReportsService extends BaseService {
 
     return {
       total: totalUsers,
-      active30d: activeSessionsUsers.length,
+      active30d,
       completedProfiles,
       demographics: {
         gender: {
@@ -810,12 +822,21 @@ export class ReportsService extends BaseService {
       creditsGivenAgg,
       creditsGivenGroup,
       creditsUtilisedAgg,
+      revenueAdjustmentsGroup,
     ] = await Promise.all([
-      // Revenue
+      // Revenue (gross PURCHASE includes orders later refunded/disputed/charged back
+      // so totalNet = totalGross - totalRefunded - totalChargebacks never double-subtracts)
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: {
+            in: [
+              TransactionStatus.COMPLETED,
+              TransactionStatus.REFUNDED,
+              TransactionStatus.DISPUTED,
+              TransactionStatus.CHARGED_BACK,
+            ],
+          },
         },
         _sum: { amount: true },
       }),
@@ -824,14 +845,21 @@ export class ReportsService extends BaseService {
       >`
         SELECT COALESCE("currency", 'INR') as currency, SUM("amount") as amount, COUNT(*) as count
         FROM "Transaction"
-        WHERE "type" = 'PURCHASE' AND "status" = 'COMPLETED'
+        WHERE "type" = 'PURCHASE' AND "status" IN ('COMPLETED', 'REFUNDED', 'DISPUTED', 'CHARGED_BACK')
         GROUP BY currency
       `,
       this.prisma.transaction.groupBy({
         by: ['channel'],
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: {
+            in: [
+              TransactionStatus.COMPLETED,
+              TransactionStatus.REFUNDED,
+              TransactionStatus.DISPUTED,
+              TransactionStatus.CHARGED_BACK,
+            ],
+          },
         },
         _sum: { amount: true },
       }),
@@ -839,7 +867,14 @@ export class ReportsService extends BaseService {
         by: ['gateway'],
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: {
+            in: [
+              TransactionStatus.COMPLETED,
+              TransactionStatus.REFUNDED,
+              TransactionStatus.DISPUTED,
+              TransactionStatus.CHARGED_BACK,
+            ],
+          },
         },
         _sum: { amount: true },
       }),
@@ -887,6 +922,14 @@ export class ReportsService extends BaseService {
         where: { transactionType: CreditTransactionType.DEBIT },
         _sum: { amount: true },
       }),
+      this.prisma.transaction.groupBy({
+        by: ['type'],
+        where: {
+          type: { in: [TransactionType.REFUND, TransactionType.CHARGEBACK] },
+          status: TransactionStatus.COMPLETED,
+        },
+        _sum: { amount: true },
+      }),
     ]);
 
     // Currency split
@@ -912,7 +955,8 @@ export class ReportsService extends BaseService {
       razorpayRev = 0,
       cashfreeRev = 0,
       easebuzzRev = 0,
-      decentroRev = 0;
+      decentroRev = 0,
+      stripeRev = 0;
     for (const group of gatewaySplitGroup) {
       const amt = this.round2(Number(group._sum.amount || 0));
       switch (group.gateway) {
@@ -931,6 +975,9 @@ export class ReportsService extends BaseService {
         case PaymentGateway.DECENTRO:
           decentroRev = amt;
           break;
+        case PaymentGateway.STRIPE:
+          stripeRev = amt;
+          break;
       }
     }
 
@@ -938,7 +985,10 @@ export class ReportsService extends BaseService {
     let paidOrders = 0,
       failedOrders = 0,
       expiredOrders = 0,
-      refundedOrders = 0;
+      refundedOrders = 0,
+      partiallyRefundedOrders = 0,
+      disputedOrders = 0,
+      chargedBackOrders = 0;
     for (const group of ordersGroup) {
       switch (group.status) {
         case PaymentOrderStatus.PAID:
@@ -952,6 +1002,15 @@ export class ReportsService extends BaseService {
           break;
         case PaymentOrderStatus.REFUNDED:
           refundedOrders = group._count;
+          break;
+        case PaymentOrderStatus.PARTIALLY_REFUNDED:
+          partiallyRefundedOrders = group._count;
+          break;
+        case PaymentOrderStatus.DISPUTED:
+          disputedOrders = group._count;
+          break;
+        case PaymentOrderStatus.CHARGED_BACK:
+          chargedBackOrders = group._count;
           break;
       }
     }
@@ -1005,7 +1064,8 @@ export class ReportsService extends BaseService {
       adminCred = 0,
       likeUsageCred = 0,
       expiredCred = 0,
-      subscriptionCred = 0;
+      subscriptionCred = 0,
+      disputeReversalCred = 0;
 
     for (const group of creditsGivenGroup) {
       const sum = group._sum.amount || 0;
@@ -1031,6 +1091,9 @@ export class ReportsService extends BaseService {
         case CreditSource.SUBSCRIPTION:
           subscriptionCred = sum;
           break;
+        case CreditSource.DISPUTE_REVERSAL:
+          disputeReversalCred = sum;
+          break;
       }
     }
 
@@ -1038,9 +1101,22 @@ export class ReportsService extends BaseService {
     const totalUtilisedCredits = creditsUtilisedAgg._sum.amount || 0;
     const circulatingBalance = totalGivenCredits - totalUtilisedCredits;
 
+    const totalGross = this.round2(Number(totalGrossAgg._sum.amount || 0));
+    let totalRefunded = 0;
+    let totalChargebacks = 0;
+    for (const row of revenueAdjustmentsGroup ?? []) {
+      const amt = this.round2(Number(row._sum.amount || 0));
+      if (row.type === TransactionType.REFUND) totalRefunded = amt;
+      else if (row.type === TransactionType.CHARGEBACK) totalChargebacks = amt;
+    }
+    const totalNet = this.round2(totalGross - totalRefunded - totalChargebacks);
+
     return {
       revenue: {
-        totalGross: this.round2(Number(totalGrossAgg._sum.amount || 0)),
+        totalGross,
+        totalRefunded,
+        totalChargebacks,
+        totalNet,
         currencies,
         channelSplit: {
           ios: iosRev,
@@ -1053,6 +1129,7 @@ export class ReportsService extends BaseService {
           cashfree: cashfreeRev,
           easebuzz: easebuzzRev,
           decentro: decentroRev,
+          stripe: stripeRev,
         },
       },
       orders: {
@@ -1061,6 +1138,9 @@ export class ReportsService extends BaseService {
         failed: failedOrders,
         expired: expiredOrders,
         refunded: refundedOrders,
+        partiallyRefunded: partiallyRefundedOrders,
+        disputed: disputedOrders,
+        chargedBack: chargedBackOrders,
         successRatePercent,
       },
       subscriptions: {
@@ -1086,6 +1166,7 @@ export class ReportsService extends BaseService {
             likeUsage: likeUsageCred,
             expired: expiredCred,
             subscription: subscriptionCred,
+            disputeReversal: disputeReversalCred,
           },
         },
         utilisedTotal: totalUtilisedCredits,
@@ -1369,7 +1450,7 @@ export class ReportsService extends BaseService {
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: { in: GROSS_PURCHASE_STATUSES },
         },
         _sum: { amount: true },
       }),
@@ -1555,7 +1636,8 @@ export class ReportsService extends BaseService {
       adminCred = 0,
       likeUsageCred = 0,
       expiredCred = 0,
-      subscriptionCred = 0;
+      subscriptionCred = 0,
+      disputeReversalCred = 0;
 
     for (const group of creditsGivenGroup) {
       const sum = group._sum.amount || 0;
@@ -1580,6 +1662,9 @@ export class ReportsService extends BaseService {
           break;
         case CreditSource.SUBSCRIPTION:
           subscriptionCred = sum;
+          break;
+        case CreditSource.DISPUTE_REVERSAL:
+          disputeReversalCred = sum;
           break;
       }
     }
@@ -1687,6 +1772,7 @@ export class ReportsService extends BaseService {
             likeUsage: likeUsageCred,
             expired: expiredCred,
             subscription: subscriptionCred,
+            disputeReversal: disputeReversalCred,
           },
         },
         utilisedTotal: totalUtilisedCredits,
@@ -1853,7 +1939,7 @@ export class ReportsService extends BaseService {
       this.prisma.transaction.aggregate({
         where: {
           type: TransactionType.PURCHASE,
-          status: TransactionStatus.COMPLETED,
+          status: { in: GROSS_PURCHASE_STATUSES },
           occurredAt: timeframeFilter,
         },
         _sum: { amount: true },
@@ -2069,7 +2155,8 @@ export class ReportsService extends BaseService {
       adminCred = 0,
       likeUsageCred = 0,
       expiredCred = 0,
-      subscriptionCred = 0;
+      subscriptionCred = 0,
+      disputeReversalCred = 0;
 
     for (const group of creditsGivenGroup) {
       const sum = group._sum.amount || 0;
@@ -2094,6 +2181,9 @@ export class ReportsService extends BaseService {
           break;
         case CreditSource.SUBSCRIPTION:
           subscriptionCred = sum;
+          break;
+        case CreditSource.DISPUTE_REVERSAL:
+          disputeReversalCred = sum;
           break;
       }
     }
@@ -2211,6 +2301,7 @@ export class ReportsService extends BaseService {
             likeUsage: likeUsageCred,
             expired: expiredCred,
             subscription: subscriptionCred,
+            disputeReversal: disputeReversalCred,
           },
         },
         utilisedTotal: totalUtilisedCredits,

@@ -80,6 +80,9 @@ export class BrevoEmailAdapter extends BaseService implements IEmailAdapter {
       name: payload.fromName ?? this.fromName,
     };
 
+    const hasCustomHeaders =
+      payload.headers && Object.keys(payload.headers).length > 0;
+
     try {
       const response = await this.httpClient.post<{ messageId?: string }>(
         'https://api.brevo.com/v3/smtp/email',
@@ -88,6 +91,7 @@ export class BrevoEmailAdapter extends BaseService implements IEmailAdapter {
           to: [{ email: payload.to }],
           subject: payload.subject,
           htmlContent: payload.html,
+          ...(hasCustomHeaders ? { headers: payload.headers } : {}),
         },
         {
           headers: {

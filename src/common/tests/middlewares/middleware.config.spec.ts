@@ -45,6 +45,12 @@ describe('configureMiddleware', () => {
           path: 'api/v1/subscriptions/webhooks/*path',
           method: RequestMethod.ALL,
         },
+        { path: 'preferences/unsubscribe', method: RequestMethod.GET },
+        { path: 'preferences/unsubscribe', method: RequestMethod.POST },
+        { path: 'v1/preferences/unsubscribe', method: RequestMethod.GET },
+        { path: 'v1/preferences/unsubscribe', method: RequestMethod.POST },
+        { path: 'api/v1/preferences/unsubscribe', method: RequestMethod.GET },
+        { path: 'api/v1/preferences/unsubscribe', method: RequestMethod.POST },
       ]),
     );
     expect(forRoutesMock).toHaveBeenCalledWith('*');

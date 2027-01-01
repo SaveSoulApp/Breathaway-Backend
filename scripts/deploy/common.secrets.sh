@@ -48,6 +48,9 @@ export SECRET_RAZORPAY_KEY_ID="razorpay-key-id"
 export SECRET_RAZORPAY_KEY_SECRET="razorpay-key-secret"
 export SECRET_RAZORPAY_WEBHOOK_SECRET="razorpay-webhook-secret"
 export SECRET_REVENUECAT_WEBHOOK_SECRET="revenuecat-webhook-secret"
+export SECRET_STRIPE_PUBLISHABLE_KEY="stripe-publishable-key"
+export SECRET_STRIPE_SECRET_KEY="stripe-secret-key"
+export SECRET_STRIPE_WEBHOOK_SECRET="stripe-webhook-secret"
 
 # --- Notifications ---
 export SECRET_BREVO_API_KEY="brevo-api-key"
@@ -101,6 +104,9 @@ COMMON_SECRETS=(
     "RAZORPAY_KEY_SECRET=${SECRET_RAZORPAY_KEY_SECRET}:latest"
     "RAZORPAY_WEBHOOK_SECRET=${SECRET_RAZORPAY_WEBHOOK_SECRET}:latest"
     "REVENUECAT_WEBHOOK_SECRET=${SECRET_REVENUECAT_WEBHOOK_SECRET}:latest"
+    "STRIPE_PUBLISHABLE_KEY=${SECRET_STRIPE_PUBLISHABLE_KEY}:latest"
+    "STRIPE_SECRET_KEY=${SECRET_STRIPE_SECRET_KEY}:latest"
+    "STRIPE_WEBHOOK_SECRET=${SECRET_STRIPE_WEBHOOK_SECRET}:latest"
 
     # --- Notifications ---
     "BREVO_API_KEY=${SECRET_BREVO_API_KEY}:latest"

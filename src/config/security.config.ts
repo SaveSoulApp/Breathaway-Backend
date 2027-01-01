@@ -31,6 +31,43 @@ export const API_CSP_DIRECTIVES = {
 };
 
 /**
+ * Strict Content Security Policy (CSP) directives for the public HTML unsubscribe
+ * confirmation page. Allows inline `<style>` tags for self-contained styling while
+ * blocking scripts, frames, external assets, base-URI overrides, and form actions.
+ */
+export const UNSUBSCRIBE_HTML_CSP_DIRECTIVES = {
+  defaultSrc: ["'none'"],
+  styleSrc: ["'unsafe-inline'"],
+  scriptSrc: ["'none'"],
+  frameAncestors: ["'none'"],
+  baseUri: ["'none'"],
+  formAction: ["'none'"],
+  objectSrc: ["'none'"],
+  upgradeInsecureRequests: null,
+};
+
+/**
+ * Determines whether a request URL targets the public email unsubscribe endpoint
+ * which may serve a styled HTML confirmation page to browser clients.
+ */
+export function isPublicUnsubscribePath(urlOrPath?: string | null): boolean {
+  if (!urlOrPath) return false;
+
+  const rawPath = urlOrPath.split('?')[0].split('#')[0];
+  const collapsed = rawPath.replace(/\/{2,}/g, '/').toLowerCase();
+  const pathname =
+    collapsed.length > 1 && collapsed.endsWith('/')
+      ? collapsed.slice(0, -1)
+      : collapsed;
+
+  return (
+    pathname === '/api/v1/preferences/unsubscribe' ||
+    pathname === '/v1/preferences/unsubscribe' ||
+    pathname === '/preferences/unsubscribe'
+  );
+}
+
+/**
  * Creates route-scoped security middleware using Helmet.
  *
  * Enforces standard security headers globally (nosniff, HSTS, cross-origin resource policies, etc.),
@@ -50,6 +87,10 @@ export function createSecurityMiddleware(): RequestHandler {
     directives: API_CSP_DIRECTIVES,
   });
 
+  const unsubscribeHtmlCsp = helmet.contentSecurityPolicy({
+    directives: UNSUBSCRIBE_HTML_CSP_DIRECTIVES,
+  });
+
   return (req, res, next) => {
     baseHelmet(req, res, (err?: unknown) => {
       if (err) {
@@ -59,6 +100,10 @@ export function createSecurityMiddleware(): RequestHandler {
       const targetUrl = req.originalUrl || req.url || '';
       if (isDocumentationPath(targetUrl)) {
         return next();
+      }
+
+      if (isPublicUnsubscribePath(targetUrl)) {
+        return unsubscribeHtmlCsp(req, res, next);
       }
 
       return apiCsp(req, res, next);

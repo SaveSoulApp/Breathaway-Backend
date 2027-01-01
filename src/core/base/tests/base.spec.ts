@@ -113,7 +113,7 @@ describe('Core Base Classes', () => {
       expect(loggerServiceMock.forContext).toHaveBeenCalledWith('TestService');
     });
 
-    it('should enrich and emit audit log with CLS values', () => {
+    it('should enrich and emit audit log with CLS values, occurredAt, and USER actorType', () => {
       const payload: AuditEventRequestDto = {
         actionType: AuditActionType.USER_LOGIN,
         userId: 'user-base-1',
@@ -127,6 +127,8 @@ describe('Core Base Classes', () => {
         expect.objectContaining({
           actionType: AuditActionType.USER_LOGIN,
           userId: 'user-base-1',
+          occurredAt: expect.any(String),
+          actorType: 'USER',
           ipAddress: '192.168.1.1',
           metadata: {
             customField: 'value',
@@ -150,6 +152,27 @@ describe('Core Base Classes', () => {
         AUDIT_LOG_EVENT,
         expect.objectContaining({
           ipAddress: '10.0.0.1',
+        }),
+      );
+    });
+
+    it('should infer ADMIN actorType and actorId from CLS admin claims', () => {
+      clsServiceMock.get.mockImplementation((key: string) => {
+        if (key === 'adminEmail') return 'admin@breathaway.app';
+        if (key === 'adminSub') return 'oidc-sub-123';
+        return undefined;
+      });
+
+      service.triggerAudit({
+        actionType: AuditActionType.USER_MODERATION_UPDATED,
+        userId: 'user-target-1',
+      });
+
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        AUDIT_LOG_EVENT,
+        expect.objectContaining({
+          actorType: 'ADMIN',
+          actorId: 'oidc-sub-123',
         }),
       );
     });

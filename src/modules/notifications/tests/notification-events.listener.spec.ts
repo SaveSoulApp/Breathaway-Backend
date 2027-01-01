@@ -1,7 +1,12 @@
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
-import { DevicePlatform, IdentityType } from '@prisma/client';
+import {
+  DevicePlatform,
+  DisputeStatus,
+  DisputeType,
+  IdentityType,
+} from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
 
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
@@ -31,6 +36,11 @@ import {
 import { LikeSentEvent, LikeWithdrawnEvent } from '@modules/likes/events';
 import { LikesExpiredEvent } from '@modules/maintenance/events';
 import { MatchCreatedEvent } from '@modules/match-resolver/events';
+import {
+  PaymentDisputedEvent,
+  PaymentDisputeResolvedEvent,
+  PaymentRefundedEvent,
+} from '@modules/payments/events';
 import { PreferencesService } from '@modules/preferences/preferences.service';
 import { DsarExportCompletedEvent } from '@modules/users/events';
 
@@ -1374,6 +1384,111 @@ describe('NotificationEventsListener', () => {
         category: NotificationCategory.SECURITY,
         priority: NotificationPriority.HIGH,
       });
+    });
+  });
+
+  describe('payment refund and dispute notifications', () => {
+    it('should dispatch PAYMENT_REFUNDED email and push when userId is present', async () => {
+      await listener.handlePaymentRefunded(
+        new PaymentRefundedEvent(
+          'user-1',
+          'order-1',
+          'ref-1',
+          'tx-ref-1',
+          5000,
+          'USD',
+          5,
+          true,
+        ),
+      );
+
+      expect(notificationsService.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userIds: ['user-1'],
+          channels: [NotificationChannel.EMAIL, NotificationChannel.PUSH],
+          type: NotificationType.PAYMENT_REFUNDED,
+        }),
+      );
+    });
+
+    it('should not notify customer or counterpart for INQUIRY disputes', async () => {
+      await listener.handlePaymentDisputed(
+        new PaymentDisputedEvent(
+          'user-1',
+          'order-1',
+          'disp-1',
+          'dp_inq_1',
+          5000,
+          'USD',
+          0,
+          0,
+          0,
+          false,
+          DisputeType.INQUIRY,
+          new Date('2027-01-10T00:00:00Z'),
+          ['counterpart-1'],
+        ),
+      );
+
+      expect(notificationsService.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('should email held user and send neutral push to counterparts for formal CHARGEBACK', async () => {
+      await listener.handlePaymentDisputed(
+        new PaymentDisputedEvent(
+          'user-1',
+          'order-1',
+          'disp-2',
+          'dp_cb_1',
+          5000,
+          'USD',
+          4,
+          1,
+          1,
+          true,
+          DisputeType.CHARGEBACK,
+          new Date('2027-01-10T00:00:00Z'),
+          ['counterpart-1'],
+        ),
+      );
+
+      expect(notificationsService.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userIds: ['user-1'],
+          channels: [NotificationChannel.EMAIL],
+          type: NotificationType.ACCOUNT_DISPUTE_HOLD,
+        }),
+      );
+      expect(notificationsService.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userIds: ['counterpart-1'],
+          channels: [NotificationChannel.PUSH],
+          type: NotificationType.MATCH_ENDED_NEUTRAL,
+        }),
+      );
+    });
+
+    it('should email user when dispute is resolved', async () => {
+      await listener.handlePaymentDisputeResolved(
+        new PaymentDisputeResolvedEvent(
+          'user-1',
+          'order-1',
+          'disp-2',
+          DisputeStatus.WON,
+          4,
+          1,
+          1,
+          true,
+        ),
+      );
+
+      expect(notificationsService.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userIds: ['user-1'],
+          channels: [NotificationChannel.EMAIL],
+          type: NotificationType.PAYMENT_DISPUTE_RESOLVED,
+        }),
+      );
     });
   });
 });

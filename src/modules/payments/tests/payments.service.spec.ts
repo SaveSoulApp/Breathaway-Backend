@@ -4,6 +4,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   CreditSource,
+  DisputeStatus,
   PaymentGateway,
   PaymentOrderStatus,
   Prisma,
@@ -21,24 +22,22 @@ import {
 import { IpGeolocationService } from '@infrastructure/ip-geolocation';
 import { CreditsService } from '@modules/credits/credits.service';
 import { IdentitiesService } from '@modules/identities/identities.service';
-import { TransactionsService } from '@modules/transactions/transactions.service';
-
 import {
   SubscriptionPlanNotFoundException,
   SubscriptionPlanPriceNotFoundException,
 } from '@modules/subscriptions/application/exceptions';
+import { TransactionsService } from '@modules/transactions/transactions.service';
 
 import {
   GatewayNotAvailableException,
   OrderNotFoundException,
 } from '../application/exceptions';
-import {
-  PAYMENT_COMPLETED_EVENT,
-  PaymentCompletedEvent,
-} from '../events/payment-completed.event';
+import { PAYMENT_COMPLETED_EVENT, PaymentCompletedEvent } from '../events';
 import { GatewayOrderStatus } from '../gateways/payment-gateway.interface';
 import { CashfreeGateway } from '../gateways/cashfree/cashfree.gateway';
 import { RazorpayGateway } from '../gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from '../gateways/stripe/stripe.gateway';
+import { PaymentLifecycleService } from '../payment-lifecycle.service';
 import { PaymentsService } from '../payments.service';
 
 describe('PaymentsService', () => {
@@ -52,6 +51,17 @@ describe('PaymentsService', () => {
   >;
   let razorpayGatewayMock: jest.Mocked<RazorpayGateway>;
   let cashfreeGatewayMock: jest.Mocked<CashfreeGateway>;
+  let stripeGatewayMock: jest.Mocked<StripeGateway>;
+  let paymentLifecycleServiceMock: jest.Mocked<
+    Pick<
+      PaymentLifecycleService,
+      | 'recordOrderEvent'
+      | 'processRefund'
+      | 'processDispute'
+      | 'getOrderTimeline'
+      | 'listDisputes'
+    >
+  >;
   let eventEmitterMock: { emit: jest.Mock };
 
   const userId = 'user_01J8VXYZ';
@@ -68,6 +78,14 @@ describe('PaymentsService', () => {
     transactionsServiceMock = {
       record: jest.fn().mockResolvedValue({ id: 'tx_01J8VXYZ' }),
     } as unknown as jest.Mocked<TransactionsService>;
+
+    paymentLifecycleServiceMock = {
+      recordOrderEvent: jest.fn().mockResolvedValue(undefined),
+      processRefund: jest.fn().mockResolvedValue(undefined),
+      processDispute: jest.fn().mockResolvedValue(undefined),
+      getOrderTimeline: jest.fn(),
+      listDisputes: jest.fn(),
+    };
 
     ipGeolocationServiceMock = {
       getCountryCodeByIp: jest.fn().mockResolvedValue('IN'),
@@ -114,6 +132,29 @@ describe('PaymentsService', () => {
       fetchCapturedPaymentId: jest.fn().mockResolvedValue('pay_cf_456'),
     } as unknown as jest.Mocked<CashfreeGateway>;
 
+    stripeGatewayMock = {
+      provider: PaymentGateway.STRIPE,
+      createOrder: jest.fn().mockResolvedValue({
+        gatewayOrderId: 'cs_test_123',
+        gatewayCreatedAt: DateUtil.now(),
+        action: {
+          type: 'sdk',
+          keyId: 'pk_test_123',
+          gatewayOrderId: 'cs_test_123',
+          clientSecret: 'cs_test_123_secret_abc',
+        },
+      }),
+      fetchOrderSummary: jest.fn().mockResolvedValue({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_stripe_456',
+      }),
+      fetchOrderStatus: jest
+        .fn()
+        .mockResolvedValue(GatewayOrderStatus.CAPTURED),
+      verifySignature: jest.fn().mockReturnValue(false),
+      fetchCapturedPaymentId: jest.fn().mockResolvedValue('pi_stripe_456'),
+    } as unknown as jest.Mocked<StripeGateway>;
+
     eventEmitterMock = {
       emit: jest.fn(),
     };
@@ -134,7 +175,7 @@ describe('PaymentsService', () => {
         .mockImplementation((key: string, defaultValue: unknown) => {
           if (key === 'CREDIT_EXPIRY_DAYS') return 90;
           if (key === 'NODE_ENV') return 'development';
-          if (key === 'DEFAULT_COUNTRY_CODE') return 'IN';
+          if (key === 'DEFAULT_COUNTRY_CODE') return 'US';
           return defaultValue;
         }),
     };
@@ -165,6 +206,11 @@ describe('PaymentsService', () => {
         { provide: IdentitiesService, useValue: identitiesServiceMock },
         { provide: RazorpayGateway, useValue: razorpayGatewayMock },
         { provide: CashfreeGateway, useValue: cashfreeGatewayMock },
+        { provide: StripeGateway, useValue: stripeGatewayMock },
+        {
+          provide: PaymentLifecycleService,
+          useValue: paymentLifecycleServiceMock,
+        },
         { provide: EventEmitter2, useValue: eventEmitterMock },
         { provide: LoggerService, useValue: loggerServiceMock },
         {
@@ -531,6 +577,7 @@ describe('PaymentsService', () => {
       (prisma.subscriptionPlanPrice.findMany as jest.Mock).mockResolvedValue(
         [],
       );
+      (prisma.paymentGatewayRoute.findMany as jest.Mock).mockResolvedValue([]);
 
       // Act & Assert
       await expect(service.createOrder(userId, { planId })).rejects.toThrow(
@@ -538,7 +585,7 @@ describe('PaymentsService', () => {
       );
     });
 
-    it('should fall back to default country price and gateway in a single unified query when user country has no price', async () => {
+    it('should fall back to US (USD) price and US gateway when user country has no price', async () => {
       // Arrange
       (prisma.user.findUnique as jest.Mock).mockResolvedValue({
         countryCode: 'FR',
@@ -548,22 +595,24 @@ describe('PaymentsService', () => {
         creditsGranted: 10,
         validityDays: 30,
       });
-      // Unified single findMany returns the default 'IN' price because no 'FR' row exists
+      // Unified single findMany returns the default 'US' price because no 'FR' row exists
       (prisma.subscriptionPlanPrice.findMany as jest.Mock).mockResolvedValue([
         {
-          originalPrice: new Prisma.Decimal(499),
+          originalPrice: new Prisma.Decimal(5.99),
           discountedPrice: null,
           discountStartsAt: null,
           discountEndsAt: null,
-          currencyCode: 'INR',
-          countryCode: 'IN',
+          currencyCode: 'USD',
+          countryCode: 'US',
         },
       ]);
       (prisma.paymentGatewayRoute.findMany as jest.Mock).mockResolvedValue([
         {
           gateway: PaymentGateway.RAZORPAY,
           priority: 1,
-          countryCode: 'IN',
+          countryCode: 'US',
+          minAmount: null,
+          maxAmount: null,
         },
       ]);
       (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
@@ -577,28 +626,29 @@ describe('PaymentsService', () => {
       const result = await service.createOrder(userId, { planId });
 
       // Assert
-      expect(result.amount).toBe(49900);
+      expect(result.amount).toBe(599);
+      expect(result.currency).toBe('USD');
       expect(prisma.subscriptionPlanPrice.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.subscriptionPlanPrice.findMany).toHaveBeenCalledWith({
-        where: { planId, countryCode: { in: ['FR', 'IN'] } },
+        where: { planId, countryCode: { in: ['FR', 'US'] } },
         orderBy: { createdAt: 'desc' },
         select: expect.any(Object),
       });
       expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.paymentOrder.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
-          currency: 'INR',
-          countryCode: 'IN',
-          amount: 49900,
+          currency: 'USD',
+          countryCode: 'US',
+          amount: 599,
         }),
         select: { id: true },
       });
     });
 
-    it('should prioritize country route and fall back to default country route in a single query', async () => {
-      // Arrange
+    it('should fall back to US (USD) price and US gateway when country has a price but no enabled gateway route', async () => {
+      // Arrange: Singapore has an SGD price, but no enabled SG route (only US route exists)
       (prisma.user.findUnique as jest.Mock).mockResolvedValue({
-        countryCode: 'US',
+        countryCode: 'SG',
       });
       (prisma.subscriptionPlan.findFirst as jest.Mock).mockResolvedValue({
         id: planId,
@@ -607,7 +657,15 @@ describe('PaymentsService', () => {
       });
       (prisma.subscriptionPlanPrice.findMany as jest.Mock).mockResolvedValue([
         {
-          originalPrice: new Prisma.Decimal(999),
+          originalPrice: new Prisma.Decimal(8.99),
+          discountedPrice: null,
+          discountStartsAt: null,
+          discountEndsAt: null,
+          currencyCode: 'SGD',
+          countryCode: 'SG',
+        },
+        {
+          originalPrice: new Prisma.Decimal(5.99),
           discountedPrice: null,
           discountStartsAt: null,
           discountEndsAt: null,
@@ -615,12 +673,159 @@ describe('PaymentsService', () => {
           countryCode: 'US',
         },
       ]);
-      // findMany returns only IN route (no US route available)
+      // Only US route is returned (no SG route)
       (prisma.paymentGatewayRoute.findMany as jest.Mock).mockResolvedValue([
         {
           gateway: PaymentGateway.RAZORPAY,
           priority: 1,
-          countryCode: 'IN',
+          countryCode: 'US',
+          minAmount: null,
+          maxAmount: null,
+        },
+      ]);
+      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
+        firstName: 'Alice',
+      });
+      (prisma.paymentOrder.create as jest.Mock).mockResolvedValue({
+        id: orderId,
+      });
+
+      // Act
+      const result = await service.createOrder(userId, { planId });
+
+      // Assert: Never mixes SGD currency with US gateway — falls back cleanly to US/USD
+      expect(result.provider).toBe(PaymentGateway.RAZORPAY);
+      expect(result.currency).toBe('USD');
+      expect(result.amount).toBe(599);
+      expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            countryCode: { in: ['SG', 'US'] },
+            enabled: true,
+          },
+        }),
+      );
+      expect(prisma.paymentOrder.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          currency: 'USD',
+          countryCode: 'US',
+          amount: 599,
+        }),
+        select: { id: true },
+      });
+    });
+
+    it('should fall back to US (USD) when regional price exists but the country gateway route is disabled', async () => {
+      // Arrange: SG has an SGD price, but its SG route is disabled (enabled: true filter excludes it)
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        countryCode: 'SG',
+      });
+      (prisma.subscriptionPlan.findFirst as jest.Mock).mockResolvedValue({
+        id: planId,
+        creditsGranted: 10,
+        validityDays: 30,
+      });
+      (prisma.subscriptionPlanPrice.findMany as jest.Mock).mockResolvedValue([
+        {
+          originalPrice: new Prisma.Decimal(8.99),
+          discountedPrice: null,
+          discountStartsAt: null,
+          discountEndsAt: null,
+          currencyCode: 'SGD',
+          countryCode: 'SG',
+        },
+        {
+          originalPrice: new Prisma.Decimal(5.99),
+          discountedPrice: null,
+          discountStartsAt: null,
+          discountEndsAt: null,
+          currencyCode: 'USD',
+          countryCode: 'US',
+        },
+      ]);
+      // Only enabled US route returned (disabled SG route filtered out by enabled: true)
+      (prisma.paymentGatewayRoute.findMany as jest.Mock).mockResolvedValue([
+        {
+          gateway: PaymentGateway.RAZORPAY,
+          priority: 1,
+          countryCode: 'US',
+          minAmount: null,
+          maxAmount: null,
+        },
+      ]);
+      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
+        firstName: 'Wei',
+      });
+      (prisma.paymentOrder.create as jest.Mock).mockResolvedValue({
+        id: orderId,
+      });
+
+      // Act
+      const result = await service.createOrder(userId, { planId });
+
+      // Assert
+      expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            countryCode: { in: ['SG', 'US'] },
+            enabled: true,
+          },
+        }),
+      );
+      expect(result.currency).toBe('USD');
+      expect(result.amount).toBe(599);
+      expect(prisma.paymentOrder.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          currency: 'USD',
+          countryCode: 'US',
+          amount: 599,
+        }),
+        select: { id: true },
+      });
+    });
+
+    it('should fall back to US (USD) when local route min/max bounds exclude the local price amount', async () => {
+      // Arrange: SG route exists with maxAmount: 500, but SG price is 899 cents
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        countryCode: 'SG',
+      });
+      (prisma.subscriptionPlan.findFirst as jest.Mock).mockResolvedValue({
+        id: planId,
+        creditsGranted: 10,
+        validityDays: 30,
+      });
+      (prisma.subscriptionPlanPrice.findMany as jest.Mock).mockResolvedValue([
+        {
+          originalPrice: new Prisma.Decimal(8.99),
+          discountedPrice: null,
+          discountStartsAt: null,
+          discountEndsAt: null,
+          currencyCode: 'SGD',
+          countryCode: 'SG',
+        },
+        {
+          originalPrice: new Prisma.Decimal(5.99),
+          discountedPrice: null,
+          discountStartsAt: null,
+          discountEndsAt: null,
+          currencyCode: 'USD',
+          countryCode: 'US',
+        },
+      ]);
+      (prisma.paymentGatewayRoute.findMany as jest.Mock).mockResolvedValue([
+        {
+          gateway: PaymentGateway.CASHFREE,
+          priority: 1,
+          countryCode: 'SG',
+          minAmount: 100,
+          maxAmount: 500,
+        },
+        {
+          gateway: PaymentGateway.RAZORPAY,
+          priority: 1,
+          countryCode: 'US',
+          minAmount: null,
+          maxAmount: null,
         },
       ]);
       (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
@@ -634,20 +839,88 @@ describe('PaymentsService', () => {
       const result = await service.createOrder(userId, { planId });
 
       // Assert
+      expect(result.currency).toBe('USD');
+      expect(result.amount).toBe(599);
       expect(result.provider).toBe(PaymentGateway.RAZORPAY);
-      expect(prisma.paymentGatewayRoute.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            countryCode: { in: ['US', 'IN'] },
-          }),
-        }),
+    });
+
+    it('should use local currency and gateway when both country price and enabled route exist', async () => {
+      // Arrange: Singapore has both SGD price and enabled SG route
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        countryCode: null,
+      });
+      ipGeolocationServiceMock.getCountryCodeByIp.mockResolvedValue('SG');
+      (prisma.subscriptionPlan.findFirst as jest.Mock).mockResolvedValue({
+        id: planId,
+        creditsGranted: 10,
+        validityDays: 30,
+      });
+      (prisma.subscriptionPlanPrice.findMany as jest.Mock).mockResolvedValue([
+        {
+          originalPrice: new Prisma.Decimal(8.99),
+          discountedPrice: null,
+          discountStartsAt: null,
+          discountEndsAt: null,
+          currencyCode: 'SGD',
+          countryCode: 'SG',
+        },
+        {
+          originalPrice: new Prisma.Decimal(5.99),
+          discountedPrice: null,
+          discountStartsAt: null,
+          discountEndsAt: null,
+          currencyCode: 'USD',
+          countryCode: 'US',
+        },
+      ]);
+      (prisma.paymentGatewayRoute.findMany as jest.Mock).mockResolvedValue([
+        {
+          gateway: PaymentGateway.RAZORPAY,
+          priority: 1,
+          countryCode: 'SG',
+          minAmount: null,
+          maxAmount: null,
+        },
+        {
+          gateway: PaymentGateway.RAZORPAY,
+          priority: 1,
+          countryCode: 'US',
+          minAmount: null,
+          maxAmount: null,
+        },
+      ]);
+      (prisma.userProfile.findUnique as jest.Mock).mockResolvedValue({
+        firstName: 'Wei',
+      });
+      (prisma.paymentOrder.create as jest.Mock).mockResolvedValue({
+        id: orderId,
+      });
+
+      // Act
+      const result = await service.createOrder(
+        userId,
+        { planId },
+        '203.116.1.1',
       );
+
+      // Assert
+      expect(result.currency).toBe('SGD');
+      expect(result.amount).toBe(899);
+      expect(result.provider).toBe(PaymentGateway.RAZORPAY);
+      expect(prisma.paymentOrder.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          currency: 'SGD',
+          countryCode: 'SG',
+          amount: 899,
+        }),
+        select: { id: true },
+      });
     });
 
     it('should throw GatewayNotAvailableException when no route is available', async () => {
       // Arrange
       (prisma.user.findUnique as jest.Mock).mockResolvedValue({
-        countryCode: 'IN',
+        countryCode: 'US',
       });
       (prisma.subscriptionPlan.findFirst as jest.Mock).mockResolvedValue({
         id: planId,
@@ -656,12 +929,12 @@ describe('PaymentsService', () => {
       });
       (prisma.subscriptionPlanPrice.findMany as jest.Mock).mockResolvedValue([
         {
-          originalPrice: new Prisma.Decimal(499),
+          originalPrice: new Prisma.Decimal(5.99),
           discountedPrice: null,
           discountStartsAt: null,
           discountEndsAt: null,
-          currencyCode: 'INR',
-          countryCode: 'IN',
+          currencyCode: 'USD',
+          countryCode: 'US',
         },
       ]);
       (prisma.paymentGatewayRoute.findMany as jest.Mock).mockResolvedValue([]);
@@ -1149,6 +1422,50 @@ describe('PaymentsService', () => {
       );
     });
 
+    it('should verify Stripe order on-demand via fetchOrderStatus and fulfill', async () => {
+      // Arrange
+      (prisma.paymentOrder.findFirst as jest.Mock).mockResolvedValue({
+        id: orderId,
+        userId,
+        planId,
+        amount: 999,
+        currency: 'USD',
+        countryCode: 'US',
+        gateway: PaymentGateway.STRIPE,
+        gatewayOrderId: 'cs_test_123',
+        status: PaymentOrderStatus.PENDING,
+        plan: { id: planId, creditsGranted: 10, validityDays: 30 },
+        transaction: null,
+      });
+
+      stripeGatewayMock.fetchOrderSummary.mockResolvedValueOnce({
+        status: GatewayOrderStatus.CAPTURED,
+        capturedPaymentId: 'pi_stripe_456',
+      });
+      (prisma.paymentOrder.update as jest.Mock).mockResolvedValue({});
+
+      // Act
+      const result = await service.verifyPayment(userId, orderId, {});
+
+      // Assert
+      expect(result).toEqual({
+        status: PaymentOrderStatus.PAID,
+        creditsGranted: 10,
+      });
+      expect(stripeGatewayMock.fetchOrderSummary).toHaveBeenCalledWith(
+        'cs_test_123',
+      );
+      expect(stripeGatewayMock.fetchOrderStatus).not.toHaveBeenCalled();
+      expect(stripeGatewayMock.fetchCapturedPaymentId).not.toHaveBeenCalled();
+      expect(transactionsServiceMock.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          gateway: PaymentGateway.STRIPE,
+          gatewayTransactionId: 'pi_stripe_456',
+        }),
+        prisma,
+      );
+    });
+
     it('should throw UnauthorizedException when Cashfree order is not captured', async () => {
       // Arrange
       (prisma.paymentOrder.findFirst as jest.Mock).mockResolvedValue({
@@ -1245,6 +1562,42 @@ describe('PaymentsService', () => {
       }
 
       expect(receipts.size).toBe(count);
+    });
+  });
+
+  describe('lifecycle delegation', () => {
+    it('should delegate processRefund, processDispute, getOrderTimeline, and listDisputes to PaymentLifecycleService', async () => {
+      await service.processRefund({
+        gateway: PaymentGateway.STRIPE,
+        gatewayRefundId: 're_1',
+        amount: 500,
+      });
+      expect(paymentLifecycleServiceMock.processRefund).toHaveBeenCalledWith({
+        gateway: PaymentGateway.STRIPE,
+        gatewayRefundId: 're_1',
+        amount: 500,
+      });
+
+      await service.processDispute({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_1',
+        action: 'OPEN',
+      });
+      expect(paymentLifecycleServiceMock.processDispute).toHaveBeenCalledWith({
+        gateway: PaymentGateway.STRIPE,
+        gatewayDisputeId: 'dp_1',
+        action: 'OPEN',
+      });
+
+      await service.getOrderTimeline(orderId);
+      expect(paymentLifecycleServiceMock.getOrderTimeline).toHaveBeenCalledWith(
+        orderId,
+      );
+
+      await service.listDisputes({ status: DisputeStatus.OPEN });
+      expect(paymentLifecycleServiceMock.listDisputes).toHaveBeenCalledWith({
+        status: DisputeStatus.OPEN,
+      });
     });
   });
 });

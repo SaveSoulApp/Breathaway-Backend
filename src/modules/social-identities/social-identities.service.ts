@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { serializeError } from '@common/utils/error.utils';
+import { maskIdentifierValue } from '@common/utils/identity.utils';
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { HttpClientService } from '@infrastructure/http';
@@ -115,7 +116,7 @@ export class SocialidentitiesService extends BaseService {
           userId: userId,
           metadata: {
             platform: 'instagram',
-            maskedPlatformId: instagramId,
+            maskedPlatformId: maskIdentifierValue(instagramId),
           },
         });
       }

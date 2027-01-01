@@ -1,11 +1,13 @@
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ClsService } from 'nestjs-cls';
 
 import { createMockExecutionContext } from '@common/tests/mocks/execution-context.mock';
 import { LoggerService } from '@core/logger';
 import { RedisService } from '@infrastructure/redis';
+import { AdminTotpService } from '@modules/admin/security/admin-totp.service';
 
 import { AdminOidcAuthGuard } from '../admin-oidc-auth.guard';
 
@@ -46,6 +48,17 @@ describe('AdminOidcAuthGuard', () => {
         { provide: LoggerService, useValue: mockLoggerService },
         { provide: ConfigService, useValue: configService },
         { provide: ClsService, useValue: clsService },
+        {
+          provide: Reflector,
+          useValue: { getAllAndOverride: jest.fn().mockReturnValue(undefined) },
+        },
+        {
+          provide: AdminTotpService,
+          useValue: {
+            enforceStepUp: jest.fn().mockResolvedValue(undefined),
+            ensureActiveIfProvisioned: jest.fn().mockResolvedValue(undefined),
+          },
+        },
       ],
     }).compile();
 
@@ -502,6 +515,21 @@ describe('AdminOidcAuthGuard', () => {
             { provide: LoggerService, useValue: mockLoggerService },
             { provide: ConfigService, useValue: configService },
             { provide: ClsService, useValue: clsService },
+            {
+              provide: Reflector,
+              useValue: {
+                getAllAndOverride: jest.fn().mockReturnValue(undefined),
+              },
+            },
+            {
+              provide: AdminTotpService,
+              useValue: {
+                enforceStepUp: jest.fn().mockResolvedValue(undefined),
+                ensureActiveIfProvisioned: jest
+                  .fn()
+                  .mockResolvedValue(undefined),
+              },
+            },
             { provide: RedisService, useValue: mockRedisService },
           ],
         }).compile();
@@ -667,6 +695,183 @@ describe('AdminOidcAuthGuard', () => {
 
         expect(mockRedisService.del).toHaveBeenCalledWith(
           'admin:iam:authorized_emails:test-gcp-project',
+        );
+      });
+
+      it('should strip query strings from logged route metadata', async () => {
+        jest
+          .spyOn(redisGuard['oAuth2Client'] as any, 'verifyIdToken')
+          .mockResolvedValue({
+            getPayload: () => ({
+              aud: 'https://api.breathaway.com',
+              iss: 'https://accounts.google.com',
+              email: defaultUserEmail,
+              email_verified: true,
+              sub: defaultUserSub,
+            }),
+          } as any);
+        mockRedisService.get.mockResolvedValue(
+          JSON.stringify([defaultUserEmail]),
+        );
+
+        const req: any = {
+          headers: { authorization: 'Bearer valid.google.token' },
+          originalUrl: '/api/v1/admin/users?phoneNumber=9876543210',
+          method: 'GET',
+        };
+        const context = createMockExecutionContext(req);
+
+        await redisGuard.canActivate(context);
+
+        const contextLogger = mockLoggerService.forContext.mock.results[0]
+          ?.value as { info: jest.Mock };
+        expect(contextLogger.info).toHaveBeenCalledWith(
+          'Admin successfully authenticated and authorized',
+          expect.objectContaining({
+            route: '/api/v1/admin/users',
+          }),
+        );
+      });
+    });
+
+    describe('Step-up TOTP & AdminUser enforcement', () => {
+      it('invokes AdminTotpService.enforceStepUp when @RequireAdminTotp metadata is present', async () => {
+        const mockReflector = {
+          getAllAndOverride: jest.fn().mockReturnValue({ mode: 'action' }),
+        } as unknown as jest.Mocked<Reflector>;
+
+        const mockTotpService = {
+          enforceStepUp: jest.fn().mockResolvedValue(undefined),
+          ensureActiveIfProvisioned: jest.fn().mockResolvedValue(undefined),
+        } as unknown as jest.Mocked<AdminTotpService>;
+
+        const totpGuard = new AdminOidcAuthGuard(
+          mockLoggerService as unknown as LoggerService,
+          configService,
+          clsService,
+          mockReflector,
+          mockTotpService,
+          undefined,
+        );
+
+        jest
+          .spyOn(totpGuard['oAuth2Client'] as any, 'verifyIdToken')
+          .mockResolvedValue({
+            getPayload: () => ({
+              aud: 'https://api.breathaway.com',
+              iss: 'https://accounts.google.com',
+              email: defaultUserEmail,
+              email_verified: true,
+              sub: defaultUserSub,
+            }),
+          } as any);
+
+        jest.spyOn(totpGuard['googleAuth'], 'getClient').mockResolvedValue({
+          request: jest.fn().mockResolvedValue({
+            data: {
+              bindings: [
+                { role: 'roles/owner', members: [`user:${defaultUserEmail}`] },
+              ],
+            },
+          }),
+        } as any);
+
+        const req: any = {
+          headers: {
+            authorization: 'Bearer valid.google.token',
+            'x-admin-totp': '123456',
+          },
+          originalUrl: '/api/v1/admin/subscriptions/plans',
+          method: 'POST',
+        };
+        const context = createMockExecutionContext(req);
+
+        await expect(totpGuard.canActivate(context)).resolves.toBe(true);
+        expect(mockTotpService.enforceStepUp).toHaveBeenCalledWith(
+          req,
+          expect.objectContaining({
+            email: defaultUserEmail,
+            sub: defaultUserSub,
+          }),
+          { mode: 'action' },
+        );
+        expect(
+          mockTotpService.ensureActiveIfProvisioned,
+        ).not.toHaveBeenCalled();
+      });
+
+      it('calls ensureActiveIfProvisioned on Tier 1 routes without @RequireAdminTotp', async () => {
+        const mockReflector = {
+          getAllAndOverride: jest.fn().mockReturnValue(undefined),
+        } as unknown as jest.Mocked<Reflector>;
+
+        const mockTotpService = {
+          enforceStepUp: jest.fn(),
+          ensureActiveIfProvisioned: jest.fn().mockResolvedValue(undefined),
+        } as unknown as jest.Mocked<AdminTotpService>;
+
+        const totpGuard = new AdminOidcAuthGuard(
+          mockLoggerService as unknown as LoggerService,
+          configService,
+          clsService,
+          mockReflector,
+          mockTotpService,
+          undefined,
+        );
+
+        jest
+          .spyOn(totpGuard['oAuth2Client'] as any, 'verifyIdToken')
+          .mockResolvedValue({
+            getPayload: () => ({
+              aud: 'https://api.breathaway.com',
+              iss: 'https://accounts.google.com',
+              email: defaultUserEmail,
+              email_verified: true,
+              sub: defaultUserSub,
+            }),
+          } as any);
+
+        jest.spyOn(totpGuard['googleAuth'], 'getClient').mockResolvedValue({
+          request: jest.fn().mockResolvedValue({
+            data: {
+              bindings: [
+                { role: 'roles/owner', members: [`user:${defaultUserEmail}`] },
+              ],
+            },
+          }),
+        } as any);
+
+        const req: any = {
+          headers: { authorization: 'Bearer valid.google.token' },
+          originalUrl: '/api/v1/reports/trends',
+          method: 'GET',
+        };
+        const context = createMockExecutionContext(req);
+
+        await expect(totpGuard.canActivate(context)).resolves.toBe(true);
+        expect(mockTotpService.ensureActiveIfProvisioned).toHaveBeenCalled();
+        expect(mockTotpService.enforceStepUp).not.toHaveBeenCalled();
+      });
+
+      it('rejects tokens missing the Google sub claim', async () => {
+        jest
+          .spyOn(guard['oAuth2Client'] as any, 'verifyIdToken')
+          .mockResolvedValue({
+            getPayload: () => ({
+              aud: 'https://api.breathaway.com',
+              iss: 'https://accounts.google.com',
+              email: defaultUserEmail,
+              email_verified: true,
+              sub: '',
+            }),
+          } as any);
+
+        const context = createMockExecutionContext({
+          headers: { authorization: 'Bearer token.without.sub' },
+        });
+
+        await expect(guard.canActivate(context)).rejects.toThrow(
+          UnauthorizedException,
         );
       });
     });

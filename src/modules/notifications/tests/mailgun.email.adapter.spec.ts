@@ -226,5 +226,34 @@ describe('MailgunEmailAdapter', () => {
         expect.objectContaining({ timeout: 2500 }),
       );
     });
+
+    it('appends h:-prefixed FormData fields when custom headers are provided', async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        status: 200,
+        data: { id: '<mailgun-unsub>' },
+      });
+
+      await adapter.send({
+        to: 'user@example.com',
+        subject: 'Update',
+        html: '<p>Update</p>',
+        headers: {
+          'List-Unsubscribe':
+            '<https://api.breathaway.app/api/v1/preferences/unsubscribe?token=abc>',
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
+      });
+
+      const postedForm = mockHttpClient.post.mock.calls[0][1] as {
+        getBuffer: () => Buffer;
+      };
+      const formBody = postedForm.getBuffer().toString('utf8');
+      expect(formBody).toContain('name="h:List-Unsubscribe"');
+      expect(formBody).toContain(
+        '<https://api.breathaway.app/api/v1/preferences/unsubscribe?token=abc>',
+      );
+      expect(formBody).toContain('name="h:List-Unsubscribe-Post"');
+      expect(formBody).toContain('List-Unsubscribe=One-Click');
+    });
   });
 });

@@ -104,6 +104,7 @@ source "${ENV_CONFIG_FILE}"
 : "${WHATSAPP_PROVIDER:?Variable WHATSAPP_PROVIDER is not set}"
 : "${LITEAPP_WHATSAPP_URL:?Variable LITEAPP_WHATSAPP_URL is not set}"
 : "${APP_URL:?Variable APP_URL is not set}"
+: "${API_URL:?Variable API_URL is not set}"
 
 if [[ ! "${LITEAPP_WHATSAPP_URL}" =~ ^https?:// ]]; then
     print_error "LITEAPP_WHATSAPP_URL must be a valid HTTP/HTTPS URL: ${LITEAPP_WHATSAPP_URL}"
@@ -111,6 +112,10 @@ fi
 
 if [[ ! "${APP_URL}" =~ ^https?:// ]]; then
     print_error "APP_URL must be a valid HTTP/HTTPS URL: ${APP_URL}"
+fi
+
+if [[ ! "${API_URL}" =~ ^https?:// ]]; then
+    print_error "API_URL must be a valid HTTP/HTTPS URL: ${API_URL}"
 fi
 
 if [[ -z "${GCP_ADMIN_OIDC_AUDIENCE:-}" || "${GCP_ADMIN_OIDC_AUDIENCE:-}" == *"REPLACE_WITH_"* ]]; then
@@ -225,6 +230,7 @@ build_env_vars_string() {
         "DEPLOYMENT_ENV=${DEPLOYMENT_ENV}"
         "APP_NAME=${APP_NAME}"
         "APP_URL=${APP_URL}"
+        "API_URL=${API_URL}"
         "REQUIRED_PLATFORMS=${REQUIRED_PLATFORMS}"
         "MIN_APP_VERSION=${MIN_APP_VERSION}"
         "CORS_ORIGINS=${CORS_ORIGINS}"
@@ -345,13 +351,18 @@ deploy_cloud_run_service() {
         --max-instances="${max_instances}"
         --concurrency="${concurrency}"
         --timeout="${request_timeout}"
-        --startup-probe="httpGet.path=/ready,httpGet.port=8080,initialDelaySeconds=5,timeoutSeconds=5,periodSeconds=10,failureThreshold=3"
-        --liveness-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=15,timeoutSeconds=5,periodSeconds=30,failureThreshold=3"
+        --startup-probe="httpGet.path=/ready,httpGet.port=8080,initialDelaySeconds=2,timeoutSeconds=2,periodSeconds=3,failureThreshold=10"
         --cpu-boost
         --service-account="${service_account}"
         --ingress="${ingress}"
         --quiet
     )
+
+    if [[ "${ENABLE_LIVENESS_PROBE:-false}" == "true" ]]; then
+        gcloud_run_args+=(--liveness-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=15,timeoutSeconds=5,periodSeconds=30,failureThreshold=3")
+    else
+        gcloud_run_args+=(--liveness-probe="")
+    fi
 
     if [[ "${allow_unauthenticated}" == "true" ]]; then
         gcloud_run_args+=(--allow-unauthenticated)

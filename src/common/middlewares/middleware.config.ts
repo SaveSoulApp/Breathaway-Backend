@@ -63,6 +63,17 @@ export function configureMiddleware(consumer: MiddlewareConsumer): void {
     { path: 'api/v1/ready', method: RequestMethod.GET },
   ];
 
+  // Public email unsubscribe links clicked from browsers or invoked via RFC 8058 mail clients
+  // do not carry internal client tracing headers (`x-request-id` or `x-timezone`).
+  const publicPreferencesExclusions = [
+    { path: 'preferences/unsubscribe', method: RequestMethod.GET },
+    { path: 'preferences/unsubscribe', method: RequestMethod.POST },
+    { path: 'v1/preferences/unsubscribe', method: RequestMethod.GET },
+    { path: 'v1/preferences/unsubscribe', method: RequestMethod.POST },
+    { path: 'api/v1/preferences/unsubscribe', method: RequestMethod.GET },
+    { path: 'api/v1/preferences/unsubscribe', method: RequestMethod.POST },
+  ];
+
   consumer
     .apply(RequestIdMiddleware, TimezoneMiddleware)
     .exclude(
@@ -72,6 +83,7 @@ export function configureMiddleware(consumer: MiddlewareConsumer): void {
       ...internalJobExclusions,
       ...webhookExclusions,
       ...healthExclusions,
+      ...publicPreferencesExclusions,
     )
     .forRoutes('*');
 }

@@ -52,6 +52,12 @@ describe('NotificationsService', () => {
     };
 
     const mockPrisma = {
+      authCredential: {
+        findMany: jest.fn(),
+      },
+      identity: {
+        findMany: jest.fn(),
+      },
       device: {
         findMany: jest.fn(),
       },
@@ -79,6 +85,9 @@ describe('NotificationsService', () => {
     };
 
     const mockIdentityCryptoService = {
+      computeHash: jest
+        .fn()
+        .mockImplementation((val: string) => Buffer.from(`hash:${val}`)),
       decryptText: jest.fn().mockImplementation((val?: string | null) => {
         if (!val) return Promise.resolve(null);
         if (val.startsWith('enc:v1:')) {
@@ -147,6 +156,105 @@ describe('NotificationsService', () => {
         PubSubEvent.NOTIFICATION_SEND_REQUESTED,
         dto,
       );
+    });
+
+    it('should resolve phoneNumbers with countryCode to userIds via AuthCredential and Identity', async () => {
+      const dto: SendNotificationRequestDto = {
+        phoneNumbers: ['9876543210', '+14155552671'],
+        countryCode: '+91',
+        channels: [NotificationChannel.WHATSAPP],
+        type: NotificationType.WELCOME,
+        category: NotificationCategory.SYSTEM,
+      };
+
+      (prismaService.authCredential.findMany as jest.Mock).mockResolvedValue([
+        {
+          userId: 'user-in',
+          valueHash: Buffer.from('hash:919876543210'),
+        },
+      ]);
+      (prismaService.identity.findMany as jest.Mock).mockResolvedValue([
+        {
+          userId: 'user-us',
+          publicValueHash: Buffer.from('hash:14155552671'),
+        },
+      ]);
+      pubSubPublisherService.publish.mockResolvedValue('msg-id');
+
+      const count = await service.dispatch(dto);
+
+      expect(count).toBe(2);
+      expect(pubSubPublisherService.publish).toHaveBeenCalledWith(
+        'mock-topic',
+        PubSubEvent.NOTIFICATION_SEND_REQUESTED,
+        expect.objectContaining({
+          userIds: ['user-in', 'user-us'],
+          channels: [NotificationChannel.WHATSAPP],
+        }),
+      );
+    });
+
+    it('should throw BadRequestException when phoneNumber lacks country code and countryCode is omitted', async () => {
+      const dto: SendNotificationRequestDto = {
+        phoneNumbers: ['9876543210'],
+        channels: [NotificationChannel.PUSH],
+        type: NotificationType.SYSTEM_ALERT,
+        category: NotificationCategory.SYSTEM,
+      };
+
+      await expect(service.dispatch(dto)).rejects.toThrow(
+        /must include a country code/i,
+      );
+      expect(pubSubPublisherService.publish).not.toHaveBeenCalled();
+    });
+
+    it('should throw NotFoundException when no user is registered for a phone number', async () => {
+      const dto: SendNotificationRequestDto = {
+        phoneNumbers: ['+919876543210'],
+        channels: [NotificationChannel.EMAIL],
+        type: NotificationType.WELCOME,
+        category: NotificationCategory.SYSTEM,
+      };
+
+      (prismaService.authCredential.findMany as jest.Mock).mockResolvedValue(
+        [],
+      );
+      (prismaService.identity.findMany as jest.Mock).mockResolvedValue([]);
+
+      await expect(service.dispatch(dto)).rejects.toThrow(
+        /No registered user found for phone number/i,
+      );
+      expect(pubSubPublisherService.publish).not.toHaveBeenCalled();
+    });
+
+    it('should batch phone hash lookups in chunks of 500 when more than 500 phoneNumbers are provided', async () => {
+      const phoneNumbers = Array.from({ length: 505 }, (_, i) => {
+        const suffix = String(1000 + i).padStart(4, '0');
+        return `+91987654${suffix}`;
+      });
+      const dto: SendNotificationRequestDto = {
+        phoneNumbers,
+        channels: [NotificationChannel.PUSH],
+        type: NotificationType.SYSTEM_ALERT,
+        category: NotificationCategory.SYSTEM,
+      };
+
+      (prismaService.authCredential.findMany as jest.Mock).mockImplementation(
+        ({ where }: { where: { valueHash: { in: Uint8Array[] } } }) =>
+          Promise.resolve(
+            where.valueHash.in.map((hash, idx) => ({
+              userId: `user-${Buffer.from(hash).toString()}-${idx}`,
+              valueHash: hash,
+            })),
+          ),
+      );
+      pubSubPublisherService.publish.mockResolvedValue('msg-id');
+
+      const count = await service.dispatch(dto);
+
+      expect(count).toBe(505);
+      expect(prismaService.authCredential.findMany).toHaveBeenCalledTimes(2);
+      expect(prismaService.identity.findMany).not.toHaveBeenCalled();
     });
   });
 

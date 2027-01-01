@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
-import { IdentityType } from '@prisma/client';
+import { IdentityType, DisputeStatus, DisputeType } from '@prisma/client';
 import {
   CountryCode,
   getCountryCallingCode,
@@ -14,7 +14,7 @@ import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { CryptoUtils } from '@core/crypto/crypto.utils';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
-import { LoggerService } from '@core/logger';
+import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { USER_WELCOME_EVENT, UserWelcomeEvent } from '@modules/auth/events';
 import {
@@ -62,6 +62,15 @@ import {
   LEGAL_POLICY_UPDATED_EVENT,
   LegalPolicyUpdatedEvent,
 } from '@modules/legal/events';
+import {
+  PAYMENT_DISPUTE_RESOLVED_EVENT,
+  PAYMENT_DISPUTED_EVENT,
+  PAYMENT_REFUNDED_EVENT,
+  PaymentDisputedEvent,
+  PaymentDisputeResolvedEvent,
+  PaymentRefundedEvent,
+} from '@modules/payments/events';
+import { internalAmountToMajorDecimal } from '@modules/payments/utils/currency-units.utils';
 import { PreferencesService } from '@modules/preferences/preferences.service';
 import {
   DSAR_EXPORT_COMPLETED_EVENT,
@@ -1230,6 +1239,166 @@ export class NotificationEventsListener extends BaseService {
         step: 'handle_legal_policy_updated_event',
         err: serializeError(err),
       });
+    }
+  }
+
+  @OnEvent(PAYMENT_REFUNDED_EVENT, { async: true })
+  async handlePaymentRefunded(event: PaymentRefundedEvent): Promise<void> {
+    if (!event.userId) {
+      return;
+    }
+    try {
+      const name = await this.resolveUserFirstName(event.userId);
+      const majorAmount = internalAmountToMajorDecimal(
+        event.amount,
+        event.currency,
+      );
+      const creditNote =
+        event.creditsRevoked > 0
+          ? ` ${event.creditsRevoked} unspent credit(s) were adjusted from your balance.`
+          : '';
+
+      await this.notificationsService.dispatch({
+        userIds: [event.userId],
+        channels: [NotificationChannel.EMAIL, NotificationChannel.PUSH],
+        title: event.isFullRefund
+          ? 'Payment Refund Processed'
+          : 'Partial Refund Processed',
+        body: `Your refund of ${event.currency} ${majorAmount} has been processed.${creditNote}`,
+        type: NotificationType.PAYMENT_REFUNDED,
+        category: NotificationCategory.BILLING,
+        priority: NotificationPriority.HIGH,
+        link: '/credits',
+        payload: {
+          name,
+          amount: majorAmount,
+          currency: event.currency,
+          creditsRevoked: event.creditsRevoked,
+          orderId: event.orderId,
+          link: '/credits',
+        },
+      });
+    } catch (err: unknown) {
+      this.logger.error('Failed to dispatch PAYMENT_REFUNDED notification', {
+        userId: event.userId,
+        orderId: event.orderId,
+        refundId: event.refundId,
+        step: 'handle_payment_refunded_event',
+        err: serializeError(err),
+      });
+    }
+  }
+
+  @OnEvent(PAYMENT_DISPUTED_EVENT, { async: true })
+  async handlePaymentDisputed(event: PaymentDisputedEvent): Promise<void> {
+    try {
+      // Structured high-visibility log consumed by Cloud Monitoring alerting policies.
+      this.logger.event(LOG_EVENT.PAYMENT_DISPUTE_OPS_ALERT, {
+        orderId: event.orderId,
+        disputeId: event.disputeId,
+        gatewayDisputeId: event.gatewayDisputeId,
+        disputeType: event.disputeType,
+        amount: event.amount,
+        currency: event.currency,
+        respondBy: event.respondBy?.toISOString() ?? null,
+        accountHeld: event.accountHeld,
+        creditsRevoked: event.creditsRevoked,
+        matchesVoidedCount: event.matchesVoidedCount,
+        step: 'payment_dispute_ops_alert',
+      });
+
+      // Pre-dispute inquiries do not withdraw funds or suspend accounts; ops alert only.
+      if (event.disputeType === DisputeType.INQUIRY) {
+        return;
+      }
+
+      // Send email (not push, since active sessions/tokens were revoked) when held.
+      if (event.userId && event.accountHeld) {
+        const name = await this.resolveUserFirstName(event.userId);
+        await this.notificationsService.dispatch({
+          userIds: [event.userId],
+          channels: [NotificationChannel.EMAIL],
+          title: 'Account Temporarily Suspended Pending Payment Dispute',
+          body: `A payment dispute was opened on your recent ${event.currency} purchase. Your account is temporarily on hold while our team reviews it with your bank. Please contact support if this was unexpected.`,
+          type: NotificationType.ACCOUNT_DISPUTE_HOLD,
+          category: NotificationCategory.SECURITY,
+          priority: NotificationPriority.HIGH,
+          payload: {
+            name,
+            orderId: event.orderId,
+            disputeId: event.disputeId,
+            gatewayDisputeId: event.gatewayDisputeId,
+          },
+        });
+      }
+
+      // Neutral notification to innocent matched counterparts without exposing billing details.
+      if (event.affectedCounterpartUserIds.length > 0) {
+        await this.notificationsService.dispatch({
+          userIds: event.affectedCounterpartUserIds,
+          channels: [NotificationChannel.PUSH],
+          title: 'A Match Is No Longer Available',
+          body: 'One of your matches is currently unavailable. No action is needed from you.',
+          type: NotificationType.MATCH_ENDED_NEUTRAL,
+          category: NotificationCategory.SOCIAL,
+          priority: NotificationPriority.NORMAL,
+          link: '/matches',
+        });
+      }
+    } catch (err: unknown) {
+      this.logger.error('Failed to handle PAYMENT_DISPUTED notification', {
+        userId: event.userId,
+        orderId: event.orderId,
+        disputeId: event.disputeId,
+        step: 'handle_payment_disputed_event',
+        err: serializeError(err),
+      });
+    }
+  }
+
+  @OnEvent(PAYMENT_DISPUTE_RESOLVED_EVENT, { async: true })
+  async handlePaymentDisputeResolved(
+    event: PaymentDisputeResolvedEvent,
+  ): Promise<void> {
+    if (!event.userId) {
+      return;
+    }
+    try {
+      const name = await this.resolveUserFirstName(event.userId);
+      const isWon = event.status === DisputeStatus.WON;
+
+      const body = isWon
+        ? `The payment dispute on your order has been resolved in our favor.${event.creditsRestored > 0 ? ` ${event.creditsRestored} credit(s) have been restored.` : ''}${event.accountRestored ? ' Your account is active again—please sign in to continue.' : ''}`
+        : 'The payment dispute on your order has been closed in the cardholder/bank favor. Contact support if you have questions.';
+
+      await this.notificationsService.dispatch({
+        userIds: [event.userId],
+        channels: [NotificationChannel.EMAIL],
+        title: isWon ? 'Payment Dispute Resolved' : 'Payment Dispute Closed',
+        body,
+        type: NotificationType.PAYMENT_DISPUTE_RESOLVED,
+        category: NotificationCategory.BILLING,
+        priority: NotificationPriority.HIGH,
+        payload: {
+          name,
+          orderId: event.orderId,
+          disputeId: event.disputeId,
+          status: event.status,
+          creditsRestored: event.creditsRestored,
+          accountRestored: event.accountRestored,
+        },
+      });
+    } catch (err: unknown) {
+      this.logger.error(
+        'Failed to dispatch PAYMENT_DISPUTE_RESOLVED notification',
+        {
+          userId: event.userId,
+          orderId: event.orderId,
+          disputeId: event.disputeId,
+          step: 'handle_payment_dispute_resolved_event',
+          err: serializeError(err),
+        },
+      );
     }
   }
 }

@@ -119,4 +119,80 @@ describe('ReportsModule (e2e)', () => {
       expect(res.body.users.acquired).toBeGreaterThanOrEqual(1); // User created in beforeAll
     });
   });
+
+  describe('Executive & Analytical Report Endpoints', () => {
+    it('GET /api/v1/reports/summary - rejects unauthenticated (401) and returns KPI summary (200)', async () => {
+      // Act & Assert — unauthenticated
+      const unauthRes = await request(app.getHttpServer()).get(
+        '/api/v1/reports/summary',
+      );
+      expect(unauthRes.status).toBe(401);
+
+      // Act & Assert — authenticated
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/reports/summary')
+        .set('Authorization', authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('users');
+      expect(res.body).toHaveProperty('financial');
+      expect(res.body).toHaveProperty('engagement');
+      expect(res.body).toHaveProperty('viral');
+      expect(res.body).toHaveProperty('chat');
+      expect(res.body.users.total).toBeGreaterThanOrEqual(1);
+    });
+
+    it('GET /api/v1/reports/users - returns demographics, geography, and device distribution (200)', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/reports/users')
+        .set('Authorization', authHeader);
+
+      expect(res.status).toBe(200);
+      expect(typeof res.body.total).toBe('number');
+      expect(typeof res.body.active30d).toBe('number');
+      expect(typeof res.body.completedProfiles).toBe('number');
+      expect(res.body).toHaveProperty('demographics');
+      expect(res.body).toHaveProperty('devices');
+    });
+
+    it('GET /api/v1/reports/engagement - returns viral loop, likes, and chat metrics (200)', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/reports/engagement')
+        .set('Authorization', authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('identities');
+      expect(res.body).toHaveProperty('likes');
+      expect(res.body).toHaveProperty('matches');
+      expect(res.body).toHaveProperty('chats');
+      expect(res.body).toHaveProperty('safety');
+    });
+
+    it('GET /api/v1/reports/financial - returns revenue and subscription metrics (200)', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/reports/financial')
+        .set('Authorization', authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('revenue');
+      expect(res.body).toHaveProperty('orders');
+      expect(res.body).toHaveProperty('subscriptions');
+    });
+
+    it('GET /api/v1/reports/trends - returns time-series points (200) and rejects invalid metric (400)', async () => {
+      const badRes = await request(app.getHttpServer())
+        .get('/api/v1/reports/trends?metric=invalid_metric')
+        .set('Authorization', authHeader);
+      expect(badRes.status).toBe(400);
+
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/reports/trends?interval=day&metric=users')
+        .set('Authorization', authHeader);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('interval', 'day');
+      expect(res.body).toHaveProperty('metric', 'users');
+      expect(Array.isArray(res.body.data)).toBe(true);
+    });
+  });
 });

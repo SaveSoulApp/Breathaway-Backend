@@ -8,7 +8,9 @@ import redoc from 'redoc-express';
 
 import { isProductionEnvironment } from '@common/utils/env.utils';
 import { AdminModule } from '@modules/admin/admin.module';
+import { AdminSecurityModule } from '@modules/admin/security/admin-security.module';
 import { StatusModule } from '@modules/admin/status/status.module';
+import { UserTimelineModule } from '@modules/admin/user-timeline/user-timeline.module';
 import { AuthModule } from '@modules/auth/auth.module';
 import { BlocksModule } from '@modules/blocks/blocks.module';
 import { ChatsModule } from '@modules/chats/chats.module';
@@ -19,6 +21,7 @@ import { EmailIdentitiesModule } from '@modules/identities/email/email-identitie
 import { IdentitiesModule } from '@modules/identities/identities.module';
 import { IdentityWorkflowsModule } from '@modules/identity-workflows/identity-workflows.module';
 import { InstagramModule } from '@modules/instagram/instagram.module';
+import { LegalModule } from '@modules/legal/legal.module';
 import { LikesModule } from '@modules/likes/likes.module';
 import { MaintenanceModule } from '@modules/maintenance/maintenance.module';
 import { MatchesModule } from '@modules/matches/matches.module';
@@ -31,6 +34,7 @@ import { ReportsModule } from '@modules/reports/reports.module';
 import { SocialIdentitiesModule } from '@modules/social-identities/social-identities.module';
 import { SubscriptionsModule } from '@modules/subscriptions/subscriptions.module';
 import { TransactionsModule } from '@modules/transactions/transactions.module';
+import { UserReportsModule } from '@modules/user-reports/user-reports.module';
 import { UsersModule } from '@modules/users/users.module';
 import { WebhooksModule } from '@modules/webhooks/webhooks.module';
 
@@ -101,6 +105,7 @@ function publicApiDocumentation(app: INestApplication): void {
     PreferencesModule,
     ProfilesModule,
     SubscriptionsModule,
+    UserReportsModule,
     UsersModule,
     WebhooksModule,
   ];
@@ -274,14 +279,17 @@ function publicApiDocumentation(app: INestApplication): void {
 function adminApiDocumentation(app: INestApplication): void {
   const adminModules = [
     AdminModule,
+    AdminSecurityModule,
     IdentityWorkflowsModule,
     InstagramModule,
+    LegalModule,
     MaintenanceModule,
     NotificationsModule,
     ReportsModule,
     SocialIdentitiesModule,
     StatusModule,
     TransactionsModule,
+    UserTimelineModule,
   ];
   const adminConfig = new DocumentBuilder()
     .setTitle('BreathAway Admin APIs')
@@ -331,6 +339,8 @@ function adminApiDocumentation(app: INestApplication): void {
       path.startsWith('/api/v1/notifications') &&
       !path.endsWith('/notifications/send')
     ) {
+      delete adminDoc.paths[path];
+    } else if (path.startsWith('/api/v1/legal') && !path.includes('/admin/')) {
       delete adminDoc.paths[path];
     } else if (path.includes('/admin/database/truncate')) {
       delete adminDoc.paths[path];

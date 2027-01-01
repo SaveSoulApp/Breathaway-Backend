@@ -466,6 +466,35 @@ describe('JwtAuthCacheService', () => {
         expect.objectContaining({ userId }),
       );
     });
+
+    it('derives revocation blacklist TTL dynamically from JWT_EXPIRES_IN when overridden', async () => {
+      const customService = await createModule({ JWT_EXPIRES_IN: '120m' });
+      mockRedisService.srem.mockResolvedValue(1);
+      mockRedisService.set.mockResolvedValue('OK');
+
+      await customService.revokeUser(userId, jti);
+      await customService.revokeFamily('family-1');
+      await customService.revokeAllBefore(userId);
+
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        `${AUTH_REVOKED_TOKEN_PREFIX}${jti}`,
+        '1',
+        'EX',
+        7200,
+      );
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'auth:revoked:family:family-1',
+        '1',
+        'EX',
+        7200,
+      );
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'auth:revoked:before:' + userId,
+        expect.any(String),
+        'EX',
+        7200,
+      );
+    });
   });
 
   describe('handleUserDeleted (USER_DELETED_EVENT listener)', () => {

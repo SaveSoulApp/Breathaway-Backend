@@ -1,23 +1,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { execSync } from 'child_process';
+import { parseEnv } from 'util';
 
 /**
- * Minimal .env file parser — only handles KEY=VALUE and KEY="VALUE" lines.
- * Avoids a runtime `dotenv` dependency that may not be installed.
+ * Loads an env file using Node's built-in `util.parseEnv` without overwriting
+ * variables already present in `process.env` (e.g. injected by CI).
  */
 function loadEnvFile(filePath: string): void {
   if (!fs.existsSync(filePath)) return;
   const content = fs.readFileSync(filePath, 'utf-8');
-  for (const line of content.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eqIdx = trimmed.indexOf('=');
-    if (eqIdx < 0) continue;
-    const key = trimmed.slice(0, eqIdx).trim();
-    const raw = trimmed.slice(eqIdx + 1).trim();
-    const value = raw.replace(/^["']|["']$/g, '');
-    if (key && !(key in process.env)) {
+  const parsed = parseEnv(content);
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key && value !== undefined && !(key in process.env)) {
       process.env[key] = value;
     }
   }
@@ -27,9 +22,21 @@ export default async function globalSetup(): Promise<void> {
   // Enforce UTC timezone to match main.ts
   process.env.TZ = 'UTC';
 
-  // Load .env.test so DATABASE_URL is available for the Prisma CLI subprocess.
+  // Load .env.test (falling back to .env when .env.test is absent) so DATABASE_URL
+  // and crypto keys are available for the Prisma CLI subprocess and test workers.
   // We do NOT overwrite vars that are already set (e.g. by CI).
-  loadEnvFile(path.resolve(process.cwd(), '.env.test'));
+  const envTestPath = path.resolve(process.cwd(), '.env.test');
+  if (fs.existsSync(envTestPath)) {
+    loadEnvFile(envTestPath);
+  } else {
+    const hadDatabaseUrl = Boolean(process.env.DATABASE_URL);
+    loadEnvFile(path.resolve(process.cwd(), '.env'));
+    if (!hadDatabaseUrl && process.env.DATABASE_URL) {
+      console.warn(
+        '⚠️ [globalSetup] .env.test not found; fell back to .env for E2E tests. Ensure this is not a shared development or production database.',
+      );
+    }
+  }
 
   // Normalize API_KEYS and CLIENT_IDS into platform-keyed JSON format if configured as JSON arrays
   if (process.env.API_KEYS) {
@@ -68,6 +75,9 @@ export default async function globalSetup(): Promise<void> {
   process.env.GCP_OIDC_AUDIENCE =
     process.env.GCP_OIDC_AUDIENCE ||
     'https://backend-service-54c574542a-el.a.run.app';
+  process.env.GCP_ADMIN_OIDC_AUDIENCE =
+    process.env.GCP_ADMIN_OIDC_AUDIENCE ||
+    'https://admin-portal-test.breathaway.app';
   process.env.JWT_AUDIENCE =
     process.env.JWT_AUDIENCE || 'breathaway-mobile-app';
   process.env.APP_NAME = process.env.APP_NAME || 'BreathAway';
@@ -103,6 +113,7 @@ export default async function globalSetup(): Promise<void> {
       stdio: 'inherit',
       env: {
         ...process.env,
+        OPERATION_MODE: 'migration',
         DATABASE_URL: process.env.DATABASE_URL,
       },
     });

@@ -97,4 +97,40 @@ export const formatDateShort = (date: string | Date): string => {
   return dayjs(date).format('MMM D, YYYY');
 };
 
+/**
+ * Parses a compact duration string (e.g. '60m', '14d', '30s') into seconds.
+ *
+ * @param duration - Duration string with optional unit suffix (`s`, `m`, `h`, `d`, `w`, `y`).
+ * @param defaultSeconds - Fallback duration in seconds when empty or unparseable.
+ * @returns Equivalent duration in seconds.
+ */
+export const parseDurationToSeconds = (
+  duration: string | undefined,
+  defaultSeconds: number,
+): number => {
+  if (!duration) return defaultSeconds;
+  const match = /^(\d+)([smhdwy]?)$/.exec(duration.trim());
+  if (!match) return defaultSeconds;
+
+  const value = parseInt(match[1], 10);
+  const unit = match[2];
+
+  switch (unit) {
+    case 's':
+      return value;
+    case 'm':
+      return value * 60;
+    case 'h':
+      return value * 3600;
+    case 'd':
+      return value * 86400;
+    case 'w':
+      return value * 604800;
+    case 'y':
+      return value * 31536000;
+    default:
+      return value;
+  }
+};
+
 export { dayjs };

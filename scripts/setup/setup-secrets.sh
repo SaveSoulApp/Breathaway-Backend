@@ -105,6 +105,9 @@ SECRETS_SPEC=(
     "${SECRET_RAZORPAY_KEY_SECRET}|payments|${PAYMENTS_ENV_LABEL}|manual"
     "${SECRET_RAZORPAY_WEBHOOK_SECRET}|payments|${PAYMENTS_ENV_LABEL}|manual"
     "${SECRET_REVENUECAT_WEBHOOK_SECRET}|payments|${ENV_LABEL}|manual"
+    "${SECRET_STRIPE_PUBLISHABLE_KEY}|payments|${PAYMENTS_ENV_LABEL}|manual"
+    "${SECRET_STRIPE_SECRET_KEY}|payments|${PAYMENTS_ENV_LABEL}|manual"
+    "${SECRET_STRIPE_WEBHOOK_SECRET}|payments|${PAYMENTS_ENV_LABEL}|manual"
 
     # --- Notifications ---
     "${SECRET_BREVO_API_KEY}|notifications|${ENV_LABEL}|manual"

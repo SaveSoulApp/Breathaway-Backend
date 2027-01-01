@@ -102,6 +102,17 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
+      label: 'Payments',
+      collapsed: false,
+      items: [
+        'payments/setup-overview',
+        'payments/stripe-setup',
+        'payments/razorpay-setup',
+        'payments/cashfree-setup',
+      ],
+    },
+    {
+      type: 'category',
       label: 'API Reference',
       collapsed: true,
       items: [
@@ -129,6 +140,22 @@ const sidebars: SidebarsConfig = {
       label: 'Reference',
       collapsed: true,
       items: ['faq', 'glossary'],
+    },
+  ],
+
+  // Admin Tab Sidebar - Operational playbooks, financial controls, and admin guides
+  adminSidebar: [
+    {
+      type: 'category',
+      label: 'Operations & Governance',
+      collapsed: false,
+      items: ['admin/overview', 'admin/payments'],
+    },
+    {
+      type: 'category',
+      label: 'Platform Administration',
+      collapsed: false,
+      items: ['modules/subscription-plans-admin', 'modules/admin'],
     },
   ],
 

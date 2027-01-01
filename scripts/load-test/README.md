@@ -8,7 +8,7 @@ Provisioning and atomic cleanup scripts supporting the **Grafana k6** load-testi
 
 | File                         | Purpose                                                                                            |
 | :--------------------------- | :------------------------------------------------------------------------------------------------- |
-| [`setup.ts`](./setup.ts)     | Seeds encrypted benchmark user accounts, verified phone identities, credits, and 15m JWT manifests |
+| [`setup.ts`](./setup.ts)     | Seeds encrypted benchmark user accounts, verified phone identities, credits, and 60m JWT manifests |
 | [`cleanup.ts`](./cleanup.ts) | Atomically deletes all seeded benchmark users and child records in FK-safe order                   |
 
 ---

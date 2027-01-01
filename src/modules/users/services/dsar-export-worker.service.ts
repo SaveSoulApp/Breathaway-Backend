@@ -4,8 +4,7 @@ import { PassThrough } from 'stream';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DsarExportStatus } from '@prisma/client';
-import archiver, { Archiver, ArchiverOptions } from 'archiver';
-import archiverZipEncrypted from 'archiver-zip-encrypted';
+import type { Archiver, ArchiverOptions } from 'archiver';
 
 import { serializeError } from '@common/utils/error.utils';
 import { BaseService } from '@core/base';
@@ -15,9 +14,8 @@ import { LoggerService } from '@core/logger';
 import { BigQueryAuditService } from '@infrastructure/bigquery/bigquery-audit.service';
 import { PrismaService } from '@infrastructure/database/prisma.service';
 import { GcpStorageService } from '@infrastructure/storage/gcp-storage.service';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 import { ChatsService } from '@modules/chats/chats.service';
-import { PubSubEvent } from '@modules/pubsub/enums';
-import { PubSubListener } from '@modules/pubsub/pubsub.decorator';
 
 import {
   DSAR_EXPORT_COMPLETED_EVENT,
@@ -59,19 +57,42 @@ export class DsarExportWorkerService extends BaseService {
     this.retentionDays = Number(
       this.configService.get<number>('DSAR_EXPORT_RETENTION_DAYS') ?? 7,
     );
-
-    if (!archiver.isRegisteredFormat('zip-encrypted')) {
-      archiver.registerFormat('zip-encrypted', archiverZipEncrypted);
-    }
   }
 
   /**
-   * Pub/Sub event listener for DSAR export requests.
+   * Lazily loads `archiver` and registers `zip-encrypted` only when assembling a DSAR archive.
+   */
+  private getArchiver(): typeof import('archiver') {
+    const archiverModule =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('archiver') as typeof import('archiver') & {
+        default?: typeof import('archiver');
+      };
+    const resolvedArchiver = archiverModule.default ?? archiverModule;
+
+    if (!resolvedArchiver.isRegisteredFormat('zip-encrypted')) {
+      const zipEncryptedModule =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('archiver-zip-encrypted') as unknown as {
+          default?: unknown;
+        };
+      resolvedArchiver.registerFormat(
+        'zip-encrypted',
+        (zipEncryptedModule.default ?? zipEncryptedModule) as Parameters<
+          typeof resolvedArchiver.registerFormat
+        >[1],
+      );
+    }
+
+    return resolvedArchiver;
+  }
+
+  /**
+   * Processes DSAR export requests routed from `DsarExportDispatcherService`.
    *
    * @param data - Job payload containing exportId, userId, and optional encryption passphrase.
    * @param messageId - Pub/Sub message ID for tracing.
    */
-  @PubSubListener(PubSubEvent.DSAR_EXPORT_REQUESTED)
   async handleDsarExportRequested(
     data: {
       exportId: string;
@@ -359,11 +380,9 @@ export class DsarExportWorkerService extends BaseService {
       passThrough.pipe(gcsWriteStream);
 
       // Create streaming ZIP archive (password-protected if passphrase provided)
+      const archiver = this.getArchiver();
       let archive: Archiver;
       if (passphrase) {
-        if (!archiver.isRegisteredFormat('zip-encrypted')) {
-          archiver.registerFormat('zip-encrypted', archiverZipEncrypted);
-        }
         archive = archiver.create('zip-encrypted', {
           zlib: { level: 9 },
           encryptionMethod: DsarExportWorkerService.ENCRYPTION_METHOD,
@@ -605,6 +624,17 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
         },
       });
 
+      this.emitAuditLog({
+        actionType: AuditActionType.DSAR_EXPORT_COMPLETED,
+        userId,
+        resourceId: exportId,
+        actorType: AuditActorType.SYSTEM,
+        metadata: {
+          fileSizeBytes,
+          expiresAt: expiresAt.toISOString(),
+        },
+      });
+
       // 6. Emit Decoupled Domain Event
       this.eventEmitter.emit(
         DSAR_EXPORT_COMPLETED_EVENT,
@@ -630,6 +660,13 @@ please contact the BreathAway Privacy Team at privacy@breathaway.app.
               : 'Unknown export processing error',
           completedAt: new Date(),
         },
+      });
+
+      this.emitAuditLog({
+        actionType: AuditActionType.DSAR_EXPORT_FAILED,
+        userId,
+        resourceId: exportId,
+        actorType: AuditActorType.SYSTEM,
       });
     }
   }

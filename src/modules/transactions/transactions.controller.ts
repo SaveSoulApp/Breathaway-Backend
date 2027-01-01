@@ -13,6 +13,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
+import { RequireAdminTotp } from '@common/decorators/require-admin-totp.decorator';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
@@ -57,6 +58,7 @@ export class TransactionsController extends BaseController {
    * @returns A paginated list of transactions.
    */
   @Get()
+  @RequireAdminTotp('session')
   @ApiOperation({ summary: 'List gateway transactions' })
   @ApiResponse({
     status: HttpStatus.OK,
@@ -76,6 +78,7 @@ export class TransactionsController extends BaseController {
    * @returns The matching transaction.
    */
   @Get(':id')
+  @RequireAdminTotp('session')
   @ApiOperation({ summary: 'Get a single transaction' })
   @ApiResponse({ status: HttpStatus.OK, type: TransactionResponseDto })
   @SerializeExpose(TransactionResponseDto)

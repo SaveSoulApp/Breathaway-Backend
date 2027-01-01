@@ -28,7 +28,6 @@ import {
 import { GcpSecretManagerModule } from './core/gcp-secret-manager/gcp-secret-manager.module';
 import { IdentityCryptoModule } from './core/identity-crypto/identity-crypto.module';
 import { LoggerModule } from './core/logger';
-import { BigQueryModule } from './infrastructure/bigquery/bigquery.module';
 import { PrismaModule } from './infrastructure/database/prisma.module';
 import { HttpClientModule } from './infrastructure/http';
 import {
@@ -37,6 +36,7 @@ import {
 } from './infrastructure/redis';
 import { GcpStorageModule } from './infrastructure/storage/gcp-storage.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { AdminSecurityModule } from './modules/admin/security/admin-security.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BlocksModule } from './modules/blocks/blocks.module';
@@ -64,6 +64,7 @@ import { SessionsModule } from './modules/sessions/sessions.module';
 import { SocialIdentitiesModule } from './modules/social-identities/social-identities.module';
 import { SubscriptionsModule } from './modules/subscriptions/subscriptions.module';
 import { TransactionsModule } from './modules/transactions/transactions.module';
+import { UserReportsModule } from './modules/user-reports/user-reports.module';
 import { UsersModule } from './modules/users/users.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
 
@@ -77,9 +78,9 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
  * guards/pipes (`AppValidationPipe`, `ThrottlerGuard`, `ClientIdentityGuard`).
  *
  * @remarks
- * Feature modules are currently loaded eagerly at startup and rely on Cloud Run `--cpu-boost`
- * during container initialization (see `docs/docs/architecture/cloud-run-optimization.md`).
- * Consider NestJS `LazyModuleLoader` for low-frequency paths if cold-start boot approaches the 4–8s threshold.
+ * Core startup relies on Cloud Run `--cpu-boost` and code-split `esbuild` bundling
+ * (`scripts/bundler/bundle.mjs`). Low-frequency workers (`DsarExportWorkerModule`,
+ * `ReportsWorkerModule`, `MaintenanceWorkerModule`) and Swagger docs are loaded lazily on demand.
  */
 @Module({
   imports: [
@@ -165,7 +166,6 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     GcpSecretManagerModule,
     IdentityCryptoModule,
     GcpStorageModule,
-    BigQueryModule,
     EventEmitterModule.forRoot(),
 
     //Business Modules
@@ -188,6 +188,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     PubSubModule,
     IdentityWorkflowsModule,
     NotificationsModule,
+    AdminSecurityModule,
     AdminModule,
     PreferencesModule,
     MaintenanceModule,
@@ -198,6 +199,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     SubscriptionsModule,
     TransactionsModule,
     PaymentsModule,
+    UserReportsModule,
     UsersModule,
   ],
   controllers: [AppController],

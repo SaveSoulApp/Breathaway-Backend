@@ -13,7 +13,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
-import { ApiStandardErrors } from '@common/decorators';
+import { ApiStandardErrors, RequireAdminTotp } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { BaseController } from '@core/base';
 import { LoggerService } from '@core/logger';
@@ -51,6 +51,7 @@ export class NotificationsAdminController extends BaseController {
    * Queues the request via Google Cloud Pub/Sub for asynchronous processing and delivery.
    */
   @Post('send')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Dispatch multi-channel notifications (Admin)',
@@ -69,12 +70,14 @@ export class NotificationsAdminController extends BaseController {
   async send(
     @Body() dto: SendNotificationRequestDto,
   ): Promise<SendNotificationResponseDto> {
-    await this.notificationsService.dispatch(dto);
+    const resolvedCount = await this.notificationsService.dispatch(dto);
+    const userCount =
+      resolvedCount ?? dto.userIds?.length ?? dto.phoneNumbers?.length ?? 0;
 
     return {
       success: true,
-      message: `Notification dispatch requested for ${dto.userIds.length} users`,
-      userCount: dto.userIds.length,
+      message: `Notification dispatch requested for ${userCount} users`,
+      userCount,
     };
   }
 }

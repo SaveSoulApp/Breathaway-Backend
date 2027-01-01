@@ -34,6 +34,10 @@ describe('envValidationSchema', () => {
       expect(value.DEPLOYMENT_ENV).toBe('gcp');
       expect(value.APP_NAME).toBe('BreathAway');
       expect(value.APP_URL).toBe('https://breathaway.app/app');
+      expect(value.API_URL).toBe(
+        'https://backend-service-iluznymhka-el.a.run.app',
+      );
+      expect(value.UNSUBSCRIBE_TOKEN_TTL_DAYS).toBe(90);
       expect(value.WEBPUSH_ICON_URL).toBeUndefined();
       expect(value.WEBPUSH_BADGE_URL).toBeUndefined();
       expect(value.EMAIL_LOGO_URL).toBeUndefined();
@@ -55,7 +59,7 @@ describe('envValidationSchema', () => {
       expect(value.AUDIT_PUBSUB_TOPIC).toBe('audit-logs-topic');
 
       // Auth & Security defaults
-      expect(value.JWT_EXPIRES_IN).toBe('15m');
+      expect(value.JWT_EXPIRES_IN).toBe('60m');
       expect(value.JWT_REFRESH_EXPIRES_IN).toBe('14d');
       expect(value.JWT_AUDIENCE).toBe('breathaway-mobile-app');
       expect(value.JWT_ISSUER).toBe('https://breathaway.app');
@@ -74,7 +78,7 @@ describe('envValidationSchema', () => {
       expect(value.LIKE_EXPIRY_DAYS).toBe(90);
 
       // Subscriptions & Regional Pricing Defaults
-      expect(value.DEFAULT_COUNTRY_CODE).toBe('IN');
+      expect(value.DEFAULT_COUNTRY_CODE).toBe('US');
       expect(value.IPINFO_TIMEOUT_MS).toBe(1500);
 
       // Email defaults
@@ -103,6 +107,8 @@ describe('envValidationSchema', () => {
       expect(value.CREDIT_EXPIRY_BATCH_SIZE).toBe(500);
       expect(value.USER_SESSION_RETENTION_DAYS).toBe(30);
       expect(value.USER_SESSION_CLEANUP_BATCH_SIZE).toBe(500);
+      expect(value.NOTIFICATION_RETENTION_DAYS).toBe(90);
+      expect(value.NOTIFICATION_CLEANUP_BATCH_SIZE).toBe(5000);
 
       // Integration & Runtime defaults
       expect(value.APP_VERSION).toBe('1.0.0');
@@ -125,6 +131,8 @@ describe('envValidationSchema', () => {
         OTP_RATE_LIMIT_TTL: '180',
         CREDIT_EXPIRY_DAYS: '180',
         LIKE_EXPIRY_DAYS: '60',
+        NOTIFICATION_RETENTION_DAYS: '45',
+        NOTIFICATION_CLEANUP_BATCH_SIZE: '1000',
       };
 
       const { error, value } = envValidationSchema.validate(
@@ -145,6 +153,8 @@ describe('envValidationSchema', () => {
       expect(value.OTP_RATE_LIMIT_TTL).toBe(180);
       expect(value.CREDIT_EXPIRY_DAYS).toBe(180);
       expect(value.LIKE_EXPIRY_DAYS).toBe(60);
+      expect(value.NOTIFICATION_RETENTION_DAYS).toBe(45);
+      expect(value.NOTIFICATION_CLEANUP_BATCH_SIZE).toBe(1000);
     });
 
     it('should preserve unknown environment variables when allowUnknown is true', () => {
@@ -346,6 +356,38 @@ describe('envValidationSchema', () => {
       expect(error?.message).toContain('"OTP_TTL" must be a positive number');
     });
 
+    it('should accept valid JWT duration strings and reject invalid JWT_EXPIRES_IN or JWT_REFRESH_EXPIRES_IN formats', () => {
+      for (const duration of ['60m', '1h', '3600s', '3600', '14d', '1w']) {
+        const { error, value } = envValidationSchema.validate(
+          {
+            ...baseValidEnv,
+            JWT_EXPIRES_IN: duration,
+            JWT_REFRESH_EXPIRES_IN: duration,
+          },
+          envValidationOptions,
+        );
+        expect(error).toBeUndefined();
+        expect(value.JWT_EXPIRES_IN).toBe(duration);
+        expect(value.JWT_REFRESH_EXPIRES_IN).toBe(duration);
+      }
+
+      for (const invalid of ['15min', '0m', '-5m', 'abc']) {
+        const { error } = envValidationSchema.validate(
+          { ...baseValidEnv, JWT_EXPIRES_IN: invalid },
+          envValidationOptions,
+        );
+        expect(error).toBeDefined();
+        expect(error?.message).toContain('"JWT_EXPIRES_IN"');
+      }
+
+      const { error: refreshError } = envValidationSchema.validate(
+        { ...baseValidEnv, JWT_REFRESH_EXPIRES_IN: '0d' },
+        envValidationOptions,
+      );
+      expect(refreshError).toBeDefined();
+      expect(refreshError?.message).toContain('"JWT_REFRESH_EXPIRES_IN"');
+    });
+
     it('should fail when CREDIT_EXPIRY_DAYS is not positive', () => {
       const { error } = envValidationSchema.validate(
         { ...baseValidEnv, CREDIT_EXPIRY_DAYS: '0' },
@@ -467,6 +509,23 @@ describe('envValidationSchema', () => {
       expect(value.CASHFREE_SECRET_KEY).toBe('cf_sec_test_67890');
     });
 
+    it('should validate and accept Stripe payment gateway credentials when provided', () => {
+      const { error, value } = envValidationSchema.validate(
+        {
+          ...baseValidEnv,
+          STRIPE_PUBLISHABLE_KEY: 'pk_test_12345',
+          STRIPE_SECRET_KEY: 'sk_test_67890',
+          STRIPE_WEBHOOK_SECRET: 'whsec_test_abcde',
+        },
+        envValidationOptions,
+      );
+
+      expect(error).toBeUndefined();
+      expect(value.STRIPE_PUBLISHABLE_KEY).toBe('pk_test_12345');
+      expect(value.STRIPE_SECRET_KEY).toBe('sk_test_67890');
+      expect(value.STRIPE_WEBHOOK_SECRET).toBe('whsec_test_abcde');
+    });
+
     it('should validate and accept Supabase credentials when provided', () => {
       const { error, value } = envValidationSchema.validate(
         {
@@ -518,6 +577,9 @@ describe('envValidationSchema', () => {
       expect(messages).toContain('"RAZORPAY_WEBHOOK_SECRET" is required');
       expect(messages).toContain('"CASHFREE_APP_ID" is required');
       expect(messages).toContain('"CASHFREE_SECRET_KEY" is required');
+      expect(messages).toContain('"STRIPE_PUBLISHABLE_KEY" is required');
+      expect(messages).toContain('"STRIPE_SECRET_KEY" is required');
+      expect(messages).toContain('"STRIPE_WEBHOOK_SECRET" is required');
       expect(messages).toContain('"REVENUECAT_WEBHOOK_SECRET" is required');
     });
 
@@ -534,6 +596,9 @@ describe('envValidationSchema', () => {
           RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',
           CASHFREE_APP_ID: 'cf_app_live_123',
           CASHFREE_SECRET_KEY: 'cf_sec_live_456',
+          STRIPE_PUBLISHABLE_KEY: 'pk_live_123',
+          STRIPE_SECRET_KEY: 'sk_live_456',
+          STRIPE_WEBHOOK_SECRET: 'whsec_live_789',
           REVENUECAT_WEBHOOK_SECRET: 'rc_whsec_live_789',
         },
         envValidationOptions,
@@ -545,6 +610,7 @@ describe('envValidationSchema', () => {
       expect(value.JWT_SECRET).toBe('prod-jwt-secret-key-1234567890ab');
       expect(value.RAZORPAY_KEY_ID).toBe('rzp_live_test_123');
       expect(value.CASHFREE_APP_ID).toBe('cf_app_live_123');
+      expect(value.STRIPE_PUBLISHABLE_KEY).toBe('pk_live_123');
       expect(value.REVENUECAT_WEBHOOK_SECRET).toBe('rc_whsec_live_789');
     });
 
@@ -560,6 +626,9 @@ describe('envValidationSchema', () => {
           RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',
           CASHFREE_APP_ID: 'cf_app_live_123',
           CASHFREE_SECRET_KEY: 'cf_sec_live_456',
+          STRIPE_PUBLISHABLE_KEY: 'pk_live_123',
+          STRIPE_SECRET_KEY: 'sk_live_456',
+          STRIPE_WEBHOOK_SECRET: 'whsec_live_789',
           REVENUECAT_WEBHOOK_SECRET: 'rc_whsec_live_789',
         },
         envValidationOptions,
@@ -608,6 +677,9 @@ describe('envValidationSchema', () => {
         RAZORPAY_WEBHOOK_SECRET: 'rzp_whsec_789',
         CASHFREE_APP_ID: 'cf_app_live_123',
         CASHFREE_SECRET_KEY: 'cf_sec_live_456',
+        STRIPE_PUBLISHABLE_KEY: 'pk_live_123',
+        STRIPE_SECRET_KEY: 'sk_live_456',
+        STRIPE_WEBHOOK_SECRET: 'whsec_live_789',
         REVENUECAT_WEBHOOK_SECRET: 'rc_whsec_live_789',
       };
 

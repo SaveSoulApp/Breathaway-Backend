@@ -62,10 +62,14 @@ export class SubscriptionsController extends BaseController {
    * Lists all active subscription plans, localized by geography.
    *
    * Available publicly. Region is resolved authoritatively from:
-   * 1. Explicit `countryCode` query override (when provided).
-   * 2. Authenticated user profile country code (when logged in and set).
+   * 1. Authenticated user profile country code (when logged in and set).
+   * 2. Explicit `countryCode` query override (when provided).
    * 3. Public client IP address via IPinfo Lite.
-   * 4. System default fallback (`DEFAULT_COUNTRY_CODE`, defaults to `'IN'`).
+   * 4. System default fallback (`DEFAULT_COUNTRY_CODE`, defaults to `'US'`).
+   *
+   * Local pricing for a non-default country is returned only when both an enabled
+   * `PaymentGatewayRoute` and a `SubscriptionPlanPrice` exist for that country;
+   * otherwise `'US'` (`USD`) pricing is returned.
    *
    * @param query - Optional query parameters containing ISO 3166-1 alpha-2 country code.
    * @param userId - Optional authenticated user ID resolved from Bearer token.
@@ -80,7 +84,8 @@ export class SubscriptionsController extends BaseController {
     description:
       'Available publicly. Region is resolved authoritatively from: ' +
       '1) authenticated user profile (via optional Bearer token), ' +
-      '2) client IP via IPinfo Lite, or 3) server default ("IN").',
+      '2) client IP via IPinfo Lite, or 3) server default ("US"). ' +
+      'Returns local pricing only when an enabled payment gateway route exists for that country; otherwise falls back to US (USD).',
   })
   @ApiResponse({
     status: HttpStatus.OK,

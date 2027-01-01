@@ -292,9 +292,10 @@ describe('TransactionsService', () => {
       expect(result).toEqual(mockTransaction);
       expect(prisma.transaction.findUnique).toHaveBeenCalledWith({
         where: {
-          gateway_gatewayTransactionId: {
+          gateway_gatewayTransactionId_type: {
             gateway: PaymentGateway.REVENUECAT,
             gatewayTransactionId: 'test_1788885960147_51a83d84',
+            type: TransactionType.PURCHASE,
           },
         },
       });
@@ -454,6 +455,39 @@ describe('TransactionsService', () => {
       await expect(service.findOne('missing')).rejects.toThrow(
         TransactionNotFoundException,
       );
+    });
+  });
+
+  describe('sanitizePayloadForStorage', () => {
+    it('strips Stripe dispute evidence and gateway PII fields recursively', () => {
+      const sanitized = service.sanitizePayloadForStorage({
+        id: 'dp_123',
+        type: 'charge.dispute.created',
+        amount: 5000,
+        currency: 'usd',
+        evidence: {
+          customer_name: 'Jane Doe',
+          customer_email_address: 'jane@example.com',
+          customer_purchase_ip: '203.0.113.5',
+        },
+        nested: {
+          vpa: 'jane@upi',
+          ip_address: '203.0.113.5',
+          holder_name: 'Jane Doe',
+          card_number: '4111',
+          reason: 'fraudulent',
+        },
+      });
+
+      expect(sanitized).toEqual({
+        id: 'dp_123',
+        type: 'charge.dispute.created',
+        amount: 5000,
+        currency: 'usd',
+        nested: {
+          reason: 'fraudulent',
+        },
+      });
     });
   });
 

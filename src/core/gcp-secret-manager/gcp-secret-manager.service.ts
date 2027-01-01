@@ -1,9 +1,9 @@
-import { SecretManagerServiceClient } from '@google-cloud/secret-manager';
 import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { safeCloseClient } from '@common/utils/cleanup.utils';
 import { serializeError } from '@common/utils/error.utils';
+import { createLazyClientAccessor } from '@common/utils/lazy-module.utils';
 import { BaseService } from '@core/base';
 import { LoggerService } from '@core/logger';
 
@@ -27,7 +27,12 @@ export class GcpSecretManagerService
   extends BaseService
   implements OnModuleDestroy
 {
-  private readonly client = new SecretManagerServiceClient();
+  private readonly clientAccessor = createLazyClientAccessor(() => {
+    const secretManagerPkg =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('@google-cloud/secret-manager') as typeof import('@google-cloud/secret-manager');
+    return new secretManagerPkg.SecretManagerServiceClient();
+  });
   private readonly secretCache = new Map<string, CachedSecretEntry>();
   private readonly inFlightSecrets = new Map<string, Promise<string>>();
   private readonly cacheTtlMs: number;
@@ -51,7 +56,10 @@ export class GcpSecretManagerService
 
   async onModuleDestroy() {
     this.clearCache();
-    await safeCloseClient(this.client, this.logger, 'Secret Manager');
+    const client = this.clientAccessor.current();
+    if (client) {
+      await safeCloseClient(client, this.logger, 'Secret Manager');
+    }
   }
 
   /**
@@ -87,7 +95,8 @@ export class GcpSecretManagerService
       return this.cachedProjectId;
     }
 
-    this.cachedProjectId = await this.client.getProjectId();
+    const client = this.clientAccessor.get();
+    this.cachedProjectId = await client.getProjectId();
     return this.cachedProjectId;
   }
 
@@ -106,8 +115,9 @@ export class GcpSecretManagerService
     try {
       const projectId = await this.getProjectId();
       const parent = `projects/${projectId}/secrets/${secretName}`;
+      const client = this.clientAccessor.get();
 
-      await this.client.addSecretVersion({
+      await client.addSecretVersion({
         parent,
         payload: {
           data: Buffer.from(value, 'utf8'),
@@ -183,8 +193,9 @@ export class GcpSecretManagerService
     try {
       const projectId = await this.getProjectId();
       const name = `projects/${projectId}/secrets/${secretName}/versions/latest`;
+      const client = this.clientAccessor.get();
 
-      const [version] = await this.client.accessSecretVersion({ name });
+      const [version] = await client.accessSecretVersion({ name });
       const payload = version.payload?.data?.toString('utf8');
 
       if (!payload) {

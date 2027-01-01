@@ -277,7 +277,17 @@ describe('CloudKmsKeyManager', () => {
   });
 
   describe('onModuleDestroy', () => {
-    it('should close KMS client connection', async () => {
+    it('should not close KMS client if never initialized', async () => {
+      await manager.onModuleDestroy();
+      expect(mockClose).not.toHaveBeenCalled();
+    });
+
+    it('should close KMS client connection once initialized', async () => {
+      mockEncrypt.mockResolvedValue([
+        { ciphertext: Buffer.from('encrypted-data') },
+      ]);
+      await manager.wrapDataKey(Buffer.from('plain-data'));
+
       await manager.onModuleDestroy();
       expect(mockClose).toHaveBeenCalled();
     });

@@ -33,6 +33,7 @@ export const TRUNCATED_DATABASE_TABLES = [
   'User',
   'UserLegalConsent',
   'UserProfile',
+  'UserReport',
   'UserSession',
   'UserSubscription',
   'WhatsAppDeliveryTracker',
@@ -148,7 +149,7 @@ export class AdminService extends BaseService {
   /**
    * Truncates database contents for internal and staging testing from scratch.
    *
-   * Executes atomic CASCADE truncation across all 22 user, session, interaction,
+   * Executes atomic CASCADE truncation across all 23 user, session, interaction,
    * ledger, consent, and order tables, while completely preserving subscription plans,
    * pricing history, legal document versions, and payment gateway configurations.
    *
@@ -187,6 +188,7 @@ export class AdminService extends BaseService {
           "User",
           "UserLegalConsent",
           "UserProfile",
+          "UserReport",
           "UserSession",
           "UserSubscription",
           "WhatsAppDeliveryTracker"

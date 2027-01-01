@@ -10,7 +10,10 @@ import { PubSubModule } from '@modules/pubsub/pubsub.module';
 
 import { createAuthTestApp } from '../helpers/app-test.helper';
 import { cleanupTestUsers } from '../helpers/db-cleanup.helper';
-import { authedRequest, signTestAccessToken } from '../helpers/request.helper';
+import {
+  authedRequest,
+  createTestSessionAndToken,
+} from '../helpers/request.helper';
 
 describe('LikesController (e2e)', () => {
   let app: INestApplication;
@@ -48,7 +51,12 @@ describe('LikesController (e2e)', () => {
       seededUserId = user1.id;
       allCreatedUserIds.push(user1.id);
 
-      validJwt = signTestAccessToken(jwtService, configService, user1.id);
+      validJwt = await createTestSessionAndToken(
+        prisma,
+        jwtService,
+        configService,
+        user1.id,
+      );
 
       // Grant credits so the user can send likes
       await prisma.creditLedger.create({
@@ -293,7 +301,8 @@ describe('LikesController (e2e)', () => {
       const zeroCreditUser = await prisma.user.create({ data: {} });
       allCreatedUserIds.push(zeroCreditUser.id);
 
-      const zeroCreditJwt = signTestAccessToken(
+      const zeroCreditJwt = await createTestSessionAndToken(
+        prisma,
         jwtService,
         configService,
         zeroCreditUser.id,

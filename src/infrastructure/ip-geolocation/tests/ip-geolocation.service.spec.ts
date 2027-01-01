@@ -249,6 +249,75 @@ describe('IpGeolocationService', () => {
 
       // Assert
       expect(result).toBeNull();
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'ip:geo:country:8.8.8.8',
+        '__neg__',
+        'EX',
+        300,
+      );
+    });
+
+    it('should return cached country code from Redis without calling IPinfo', async () => {
+      // Arrange
+      mockRedisService.get.mockResolvedValueOnce('sg');
+
+      // Act
+      const result = await service.getCountryCodeByIp('1.1.1.1');
+
+      // Assert
+      expect(result).toBe('SG');
+      expect(mockRedisService.get).toHaveBeenCalledWith(
+        'ip:geo:country:1.1.1.1',
+      );
+      expect(mockHttpClient.get).not.toHaveBeenCalled();
+    });
+
+    it('should return null immediately when Redis negative cache sentinel is present', async () => {
+      // Arrange
+      mockRedisService.get.mockResolvedValueOnce('__neg__');
+
+      // Act
+      const result = await service.getCountryCodeByIp('8.8.4.4');
+
+      // Assert
+      expect(result).toBeNull();
+      expect(mockHttpClient.get).not.toHaveBeenCalled();
+    });
+
+    it('should cache resolved country code in Redis for 30 days', async () => {
+      // Arrange
+      mockRedisService.get.mockResolvedValueOnce(null);
+      mockHttpClient.get.mockResolvedValueOnce({
+        data: { ip: '103.21.244.2', country_code: 'IN' },
+      });
+
+      // Act
+      const result = await service.getCountryCodeByIp('103.21.244.2');
+
+      // Assert
+      expect(result).toBe('IN');
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'ip:geo:country:103.21.244.2',
+        'IN',
+        'EX',
+        30 * 24 * 60 * 60,
+      );
+    });
+
+    it('should fall back to cached full-location Redis entry when dedicated country key misses', async () => {
+      // Arrange
+      mockRedisService.get
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(
+          JSON.stringify({ countryCode: 'sg', city: 'Singapore' }),
+        );
+
+      // Act
+      const result = await service.getCountryCodeByIp('1.1.1.1');
+
+      // Assert
+      expect(result).toBe('SG');
+      expect(mockHttpClient.get).not.toHaveBeenCalled();
     });
   });
 

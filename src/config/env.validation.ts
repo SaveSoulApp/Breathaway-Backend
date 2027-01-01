@@ -51,6 +51,9 @@ export const envValidationSchema = Joi.object({
     .default('gcp'),
   APP_NAME: Joi.string().default('BreathAway'),
   APP_URL: Joi.string().uri().default('https://breathaway.app/app'),
+  API_URL: Joi.string()
+    .uri()
+    .default('https://backend-service-iluznymhka-el.a.run.app'),
   APP_VERSION: Joi.string().default('1.0.0'),
   MIN_APP_VERSION: Joi.string().default('1.0.0'),
   REQUIRED_PLATFORMS: Joi.string().default('["ios","android","web","postman"]'),
@@ -110,8 +113,22 @@ export const envValidationSchema = Joi.object({
     Joi.string().min(32).required(),
     Joi.string().optional(),
   ),
-  JWT_EXPIRES_IN: Joi.string().default('15m'),
-  JWT_REFRESH_EXPIRES_IN: Joi.string().default('14d'),
+  JWT_EXPIRES_IN: Joi.string()
+    .trim()
+    .pattern(/^[1-9]\d*[smhdwy]?$/)
+    .default('60m')
+    .messages({
+      'string.pattern.base':
+        '"JWT_EXPIRES_IN" must be a positive duration string (e.g. "60m", "1h", "14d", or "3600")',
+    }),
+  JWT_REFRESH_EXPIRES_IN: Joi.string()
+    .trim()
+    .pattern(/^[1-9]\d*[smhdwy]?$/)
+    .default('14d')
+    .messages({
+      'string.pattern.base':
+        '"JWT_REFRESH_EXPIRES_IN" must be a positive duration string (e.g. "14d", "24h", or "3600")',
+    }),
   JWT_AUDIENCE: Joi.string().default('breathaway-mobile-app'),
   JWT_ISSUER: Joi.string().default('https://breathaway.app'),
   JWT_CACHE_ENABLED: Joi.boolean().default(true),
@@ -165,11 +182,23 @@ export const envValidationSchema = Joi.object({
     Joi.string().required(),
     Joi.string().optional(),
   ),
+  STRIPE_PUBLISHABLE_KEY: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
+  STRIPE_SECRET_KEY: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
+  STRIPE_WEBHOOK_SECRET: whenProduction(
+    Joi.string().required(),
+    Joi.string().optional(),
+  ),
   REVENUECAT_WEBHOOK_SECRET: whenProduction(
     Joi.string().required(),
     Joi.string().optional(),
   ),
-  DEFAULT_COUNTRY_CODE: Joi.string().length(2).uppercase().default('IN'),
+  DEFAULT_COUNTRY_CODE: Joi.string().length(2).uppercase().default('US'),
   APPLE_BUNDLE_ID: Joi.string().default('com.breathaway.app'),
   APPLE_ROOT_CA_PEM: Joi.string().optional(),
   GOOGLE_PACKAGE_NAME: Joi.string().optional(),
@@ -215,6 +244,12 @@ export const envValidationSchema = Joi.object({
     .min(500)
     .max(30000)
     .optional(),
+  UNSUBSCRIBE_TOKEN_SECRET: Joi.string().min(32).empty('').optional(),
+  UNSUBSCRIBE_TOKEN_TTL_DAYS: Joi.number()
+    .integer()
+    .min(30)
+    .max(3650)
+    .default(90),
 
   // ============================================================================
   // 9. Observability, Logging & Cloud Pub/Sub
@@ -285,6 +320,11 @@ export const envValidationSchema = Joi.object({
     .integer()
     .positive()
     .default(500),
+  NOTIFICATION_RETENTION_DAYS: Joi.number().integer().positive().default(90),
+  NOTIFICATION_CLEANUP_BATCH_SIZE: Joi.number()
+    .integer()
+    .positive()
+    .default(5000),
   DSAR_EXPORT_BUCKET_NAME: Joi.string().optional(),
   DSAR_EXPORT_RETENTION_DAYS: Joi.number().integer().min(1).max(30).default(7),
   DSAR_SIGNED_URL_TTL_MINUTES: Joi.number()

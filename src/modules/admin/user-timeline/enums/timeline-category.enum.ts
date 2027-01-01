@@ -1,0 +1,13 @@
+/**
+ * High-level domain grouping for customer journey timeline entries.
+ */
+export enum TimelineCategory {
+  AUTH_AND_ACCOUNT = 'AUTH_AND_ACCOUNT',
+  PROFILE_AND_IDENTITY = 'PROFILE_AND_IDENTITY',
+  MONETIZATION = 'MONETIZATION',
+  LIKES_AND_MATCHES = 'LIKES_AND_MATCHES',
+  CHAT = 'CHAT',
+  BLOCKS = 'BLOCKS',
+  MODERATION_AND_SAFETY = 'MODERATION_AND_SAFETY',
+  COMMUNICATIONS = 'COMMUNICATIONS',
+}

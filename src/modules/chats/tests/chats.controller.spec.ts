@@ -30,6 +30,7 @@ describe('ChatsController', () => {
       sendMessage: jest.fn(),
       markMessageRead: jest.fn(),
       getRooms: jest.fn(),
+      getUnreadCount: jest.fn(),
       getMessages: jest.fn(),
       getRoomKey: jest.fn(),
       deleteMessages: jest.fn(),
@@ -125,6 +126,14 @@ describe('ChatsController', () => {
               firstName: 'Jane',
               lastName: 'Doe',
             },
+            unreadCount: 1,
+            lastMessage: {
+              id: 'msg-1',
+              senderId: 'user-2',
+              content: 'Hey!',
+              createdAt: '2026-01-01T00:00:00.000Z',
+              readAt: null,
+            },
           },
         ],
       };
@@ -134,6 +143,18 @@ describe('ChatsController', () => {
       const result = await controller.getRooms('user-1', mockQuery);
 
       expect(chatsService.getRooms).toHaveBeenCalledWith('user-1', mockQuery);
+      expect(result).toEqual(mockResponse);
+    });
+  });
+
+  describe('getUnreadCount', () => {
+    it('should delegate to chatsService and return unread counts', async () => {
+      const mockResponse = { unreadCount: 4, unreadRoomsCount: 2 };
+      chatsService.getUnreadCount.mockResolvedValue(mockResponse);
+
+      const result = await controller.getUnreadCount('user-1');
+
+      expect(chatsService.getUnreadCount).toHaveBeenCalledWith('user-1');
       expect(result).toEqual(mockResponse);
     });
   });

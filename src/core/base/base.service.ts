@@ -4,7 +4,7 @@ import { ClsService } from 'nestjs-cls';
 
 import { ContextualLogger, LoggerService } from '@core/logger';
 import { AUDIT_LOG_EVENT } from '@modules/audit/constants/audit.constants';
-import { AuditEventRequestDto } from '@modules/audit/dto';
+import { AuditActorType, AuditEventRequestDto } from '@modules/audit/dto';
 
 /**
  * Foundational service class that provides common infrastructure capabilities to all domain services.
@@ -29,32 +29,57 @@ export abstract class BaseService {
   /**
    * Emits a standardized audit log event for compliance and tracking purposes.
    *
-   * Automatically enriches the provided payload with the current request's IP address,
-   * x-user-agent, and request ID — all extracted from the CLS context. The `requestId`
-   * in `metadata` allows any downstream Pub/Sub consumer to correlate an audit event
-   * back to its originating Cloud Logging trace with a single query.
+   * Automatically enriches the provided payload with `occurredAt`, `actorType`, `actorId`
+   * (when initiated by an admin), and the current request's IP address, user-agent,
+   * and request ID — all extracted from the CLS context. The `requestId` in `metadata`
+   * allows any downstream Pub/Sub consumer to correlate an audit event back to its
+   * originating Cloud Logging trace with a single query.
    *
    * @param payload - The base audit event details (action, resource, user, etc.) to be recorded.
    */
   protected emitAuditLog(payload: AuditEventRequestDto): void {
-    const ipAddress = this.cls.get<string | undefined>('ipAddress');
-    const userAgent = this.cls.get<string | undefined>('userAgent');
-    const requestId = this.cls.get<string | undefined>('requestId');
-    const adminEmail = this.cls.get<string | undefined>('adminEmail');
-    const adminSub = this.cls.get<string | undefined>('adminSub');
-    const adminEmailHash = this.cls.get<string | undefined>('adminEmailHash');
+    const ipAddress = this.cls?.get<string | undefined>('ipAddress');
+    const userAgent = this.cls?.get<string | undefined>('userAgent');
+    const requestId = this.cls?.get<string | undefined>('requestId');
+    const adminEmail = this.cls?.get<string | undefined>('adminEmail');
+    const adminSub = this.cls?.get<string | undefined>('adminSub');
+    const adminEmailHash = this.cls?.get<string | undefined>('adminEmailHash');
+
+    const resolvedActorType =
+      payload.actorType ??
+      (adminEmail || adminSub ? AuditActorType.ADMIN : AuditActorType.USER);
+    const resolvedActorId =
+      payload.actorId ??
+      (resolvedActorType === AuditActorType.ADMIN
+        ? (adminSub ?? adminEmailHash)
+        : undefined);
+
+    const hasMetadataContext =
+      Boolean(payload.metadata) ||
+      Boolean(userAgent) ||
+      Boolean(requestId) ||
+      Boolean(adminEmail) ||
+      Boolean(adminSub) ||
+      Boolean(adminEmailHash);
 
     const enrichedPayload: AuditEventRequestDto = {
       ...payload,
-      ipAddress: payload.ipAddress || ipAddress,
-      metadata: {
-        ...payload.metadata,
-        ...(userAgent && { userAgent }),
-        ...(requestId && { requestId }),
-        ...(adminEmail && { adminEmail }),
-        ...(adminSub && { adminSub }),
-        ...(adminEmailHash && { adminEmailHash }),
-      },
+      occurredAt: payload.occurredAt ?? new Date().toISOString(),
+      actorType: resolvedActorType,
+      ...(resolvedActorId && { actorId: resolvedActorId }),
+      ...(payload.ipAddress || ipAddress
+        ? { ipAddress: payload.ipAddress || ipAddress }
+        : {}),
+      ...(hasMetadataContext && {
+        metadata: {
+          ...payload.metadata,
+          ...(userAgent && { userAgent }),
+          ...(requestId && { requestId }),
+          ...(adminEmail && { adminEmail }),
+          ...(adminSub && { adminSub }),
+          ...(adminEmailHash && { adminEmailHash }),
+        },
+      }),
     };
 
     this.eventEmitter.emit(AUDIT_LOG_EVENT, enrichedPayload);

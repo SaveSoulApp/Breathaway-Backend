@@ -38,6 +38,11 @@ export class RazorpayPaymentDto {
   @IsString()
   order_id: string;
 
+  @ApiPropertyOptional({ description: 'Payment method (e.g. upi, card).' })
+  @IsString()
+  @IsOptional()
+  method?: string;
+
   @ApiPropertyOptional()
   @IsString()
   @IsOptional()
@@ -96,6 +101,124 @@ export class RazorpayOrderEntityWrapperDto {
 }
 
 /**
+ * Razorpay refund entity nested in `refund.processed` webhook payload.
+ */
+@AllowNonWhitelisted()
+export class RazorpayRefundDto {
+  @ApiProperty()
+  @IsString()
+  id: string;
+
+  @ApiProperty()
+  @IsString()
+  payment_id: string;
+
+  @ApiProperty()
+  @IsNumber()
+  amount: number;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  currency?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  status?: string;
+
+  @ApiPropertyOptional({
+    description: 'Acquirer settlement references (e.g. arn, utr).',
+  })
+  @IsObject()
+  @IsOptional()
+  acquirer_data?: Record<string, unknown>;
+
+  @ApiPropertyOptional()
+  @IsNumber()
+  @IsOptional()
+  created_at?: number;
+}
+
+/**
+ * Razorpay dispute entity nested in `payment.dispute.*` webhook payloads.
+ */
+@AllowNonWhitelisted()
+export class RazorpayDisputeDto {
+  @ApiProperty()
+  @IsString()
+  id: string;
+
+  @ApiProperty()
+  @IsString()
+  payment_id: string;
+
+  @ApiPropertyOptional()
+  @IsNumber()
+  @IsOptional()
+  amount?: number;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  currency?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  status?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  reason_code?: string;
+
+  @ApiPropertyOptional({
+    description: 'Unix epoch evidence response deadline.',
+  })
+  @IsNumber()
+  @IsOptional()
+  respond_by?: number;
+
+  @ApiPropertyOptional({ description: 'Amount deducted in smallest unit.' })
+  @IsNumber()
+  @IsOptional()
+  amount_deducted?: number;
+
+  @ApiPropertyOptional({
+    description: 'Dispute phase (e.g. chargeback, pre_arbitration).',
+  })
+  @IsString()
+  @IsOptional()
+  phase?: string;
+
+  @ApiPropertyOptional()
+  @IsNumber()
+  @IsOptional()
+  created_at?: number;
+}
+
+/**
+ * Wrapper for the refund entity in Razorpay webhook payload.
+ */
+export class RazorpayRefundEntityWrapperDto {
+  @ApiProperty({ type: () => RazorpayRefundDto })
+  @ValidateNested()
+  @Type(() => RazorpayRefundDto)
+  entity: RazorpayRefundDto;
+}
+
+/**
+ * Wrapper for the dispute entity in Razorpay webhook payload.
+ */
+export class RazorpayDisputeEntityWrapperDto {
+  @ApiProperty({ type: () => RazorpayDisputeDto })
+  @ValidateNested()
+  @Type(() => RazorpayDisputeDto)
+  entity: RazorpayDisputeDto;
+}
+
+/**
  * The `payload` object in a Razorpay webhook event.
  */
 export class RazorpayWebhookPayloadDto {
@@ -110,6 +233,18 @@ export class RazorpayWebhookPayloadDto {
   @ValidateNested()
   @Type(() => RazorpayOrderEntityWrapperDto)
   order?: RazorpayOrderEntityWrapperDto;
+
+  @ApiPropertyOptional({ type: () => RazorpayRefundEntityWrapperDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => RazorpayRefundEntityWrapperDto)
+  refund?: RazorpayRefundEntityWrapperDto;
+
+  @ApiPropertyOptional({ type: () => RazorpayDisputeEntityWrapperDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => RazorpayDisputeEntityWrapperDto)
+  dispute?: RazorpayDisputeEntityWrapperDto;
 }
 
 /**

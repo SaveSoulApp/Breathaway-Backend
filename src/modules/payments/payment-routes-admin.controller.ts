@@ -20,7 +20,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
-import { ApiStandardErrors } from '@common/decorators';
+import { ApiStandardErrors, RequireAdminTotp } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
@@ -65,6 +65,7 @@ export class PaymentRoutesAdminController extends BaseController {
    * Creates a new payment gateway route for a country.
    */
   @Post()
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Create payment gateway route',
@@ -120,6 +121,7 @@ export class PaymentRoutesAdminController extends BaseController {
    * Batch reorders priority steps for a specific country.
    */
   @Put('reorder')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Reorder priority steps for a country',
@@ -178,6 +180,7 @@ export class PaymentRoutesAdminController extends BaseController {
    * Updates an existing payment gateway route.
    */
   @Patch(':id')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Update payment gateway route',
@@ -216,6 +219,7 @@ export class PaymentRoutesAdminController extends BaseController {
    * Toggles the enabled state of a payment gateway route (circuit breaker).
    */
   @Patch(':id/toggle')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Toggle route enabled status (circuit breaker)',
@@ -251,6 +255,7 @@ export class PaymentRoutesAdminController extends BaseController {
    * Deletes a payment gateway route.
    */
   @Delete(':id')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: 'Delete payment gateway route',

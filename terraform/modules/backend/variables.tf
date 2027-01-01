@@ -54,6 +54,12 @@ variable "enable_monitoring" {
   default     = true
 }
 
+variable "enable_health_uptime_check" {
+  description = "Whether to enable the periodic Cloud Monitoring HTTPS uptime check probing GET /health and its failure alert policy (requires enable_monitoring = true)"
+  type        = bool
+  default     = false
+}
+
 variable "alert_notification_emails" {
   description = "Email addresses notified when Cloud Monitoring alert policies fire"
   type        = list(string)

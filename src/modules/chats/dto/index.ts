@@ -10,6 +10,7 @@ export * from './response/chat-messages.response.dto';
 export * from './response/chat-room.response.dto';
 export * from './response/chat-room-key.response.dto';
 export * from './response/chat-rooms.response.dto';
+export * from './response/chat-unread-count.response.dto';
 export * from './response/delete-messages.response.dto';
 export * from './response/mark-messages-read.response.dto';
 export * from './response/message.response.dto';

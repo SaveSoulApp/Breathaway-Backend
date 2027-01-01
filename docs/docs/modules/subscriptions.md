@@ -185,40 +185,42 @@ flowchart TD
     CheckQuery -- Yes --> UseQuery["2. Use explicit query parameter"]
     CheckQuery -- No --> CheckIP{"Is public client IP available?"}
 
-    CheckIP -- Yes --> CallIPinfo["Query IPinfo Lite API (api.ipinfo.io/lite/{ip})"]
+    CheckIP -- Yes --> CallIPinfo["Query IPinfo Lite API (api.ipinfo.io/lite/{ip}) + Redis Cache"]
     CallIPinfo --> IsSuccess{"Lookup successful & valid 2-letter country?"}
     IsSuccess -- Yes --> UseIP["3. Use IP-detected countryCode"]
     IsSuccess -- No --> UseDefault
-    CheckIP -- No --> UseDefault["4. Fallback to DEFAULT_COUNTRY_CODE ('IN')"]
+    CheckIP -- No --> UseDefault["4. Fallback to DEFAULT_COUNTRY_CODE ('US')"]
 
-    UseProfile --> FilterPlans["Query SubscriptionPlan & Prices"]
-    UseQuery --> FilterPlans
-    UseIP --> FilterPlans
+    UseProfile --> CheckRoute{"Enabled PaymentGatewayRoute\nexists for country?"}
+    UseQuery --> CheckRoute
+    UseIP --> CheckRoute
+    CheckRoute -- Yes --> FilterPlans["Query SubscriptionPlan & Prices [country, US]"]
+    CheckRoute -- No --> UseUS["Fallback to DEFAULT_COUNTRY_CODE ('US')"]
     UseDefault --> FilterPlans
+    UseUS --> FilterPlans
 ```
 
 1. **User Profile (`User.countryCode`)**: If the request contains an authenticated JWT Bearer token and the user's account has a `countryCode` in the database, it is taken as the **first source of truth**, bypassing external lookups.
 2. **Explicit Query Parameter (`countryCode`)**: If the user has no set profile country or is unauthenticated, an explicit query parameter `?countryCode=XX` is respected (useful for currency switchers or testing).
-3. **Public Client IP (`@ClientIp()` via IPinfo Lite)**: For unauthenticated or profile-empty users, the public client IP is extracted from reverse proxy headers and resolved via `IpGeolocationService`.
-4. **Server Default Fallback**: If the IP lookup fails, times out, or the IP is private/loopback, it gracefully falls back to `DEFAULT_COUNTRY_CODE` (configured in env, defaulting to `'IN'`).
+3. **Public Client IP (`@ClientIp()` via IPinfo Lite)**: For unauthenticated or profile-empty users, the public client IP is extracted from reverse proxy headers and resolved via `IpGeolocationService` (with Redis caching).
+4. **Server Default Fallback**: If the IP lookup fails, times out, or the IP is private/loopback, it gracefully falls back to `DEFAULT_COUNTRY_CODE` (configured in env, defaulting to `'US'`).
 
-### Graceful Price Fallback
+### Route-Gated Regional Pricing & Graceful Fallback
 
-To ensure plans never render with missing prices when a plan lacks custom regional pricing for a newly detected country:
+Local pricing for a non-default country is only surfaced when that country is actively enabled for checkout:
 
-- The database queries prices for both `[resolvedCountryCode, defaultCountryCode]`.
-- If the plan has prices for `resolvedCountryCode`, those prices are returned.
-- If the plan lacks prices for `resolvedCountryCode`, it automatically falls back to the `defaultCountryCode` price row for that plan.
-- The returned response explicitly contains `countryCode` and `currencyCode` in `prices[]` so client applications know the exact currency being charged.
+- **Enabled Gateway Route Check**: For any non-default resolved country (e.g., `IN`, `SG`), `SubscriptionPlansService.listActivePlans()` checks whether at least one enabled `PaymentGatewayRoute` (`enabled: true`) exists for that country. If no enabled route exists, the effective country immediately falls back to `DEFAULT_COUNTRY_CODE` (`'US'`).
+- **Per-Plan Price Fallback**: The database queries prices for `[effectiveCountryCode, defaultCountryCode]`. If a plan has prices for `effectiveCountryCode`, those prices are returned; if a plan lacks a regional price row, it falls back to the `'US'` (`USD`) price row.
+- **Explicit Currency Metadata**: The returned response always includes `countryCode` and `currencyCode` in `prices[]` so client applications know the exact currency being presented.
 
 ### Component Architecture
 
 - **`@ClientIp()` Parameter Decorator** (`src/common/decorators/client-ip.decorator.ts`):
   Extracts the public client IP from the `X-Forwarded-For` header set by Google Front End (GFE) / Cloud Load Balancer in GCP Cloud Run, with fallbacks to `req.ip` and `req.socket.remoteAddress`.
 - **`IpGeolocationService`** (`src/infrastructure/ip-geolocation/ip-geolocation.service.ts`):
-  Lightweight, standalone service calling `https://api.ipinfo.io/lite/{ip}` with `IPINFO_TOKEN` passed via `Authorization: Bearer` header. Validates IPs via `net.isIP()` and filters private, CGNAT (`100.64.0.0/10`), link-local, and loopback IP ranges without hitting the external API.
+  Lightweight service calling `https://api.ipinfo.io/lite/{ip}` (`getCountryCodeByIp`) with `IPINFO_TOKEN` passed via `Authorization: Bearer` header. Caches resolved country codes in Redis (`ip:geo:country:{ip}`) for **30 days** (with a **5-minute** negative cache sentinel `__neg__` on failure/empty responses) to avoid external rate limits and latency spikes. Validates IPs via `net.isIP()` and filters private, CGNAT (`100.64.0.0/10`), link-local, and loopback IP ranges without hitting the external API.
 - **`SubscriptionPlansService.listActivePlans()`** (`src/modules/subscriptions/services/subscription-plans.service.ts`):
-  Coordinates the 4-tier resolution hierarchy and localized price filtering with default country fallback.
+  Coordinates the 4-tier resolution hierarchy, enabled-route gating, and localized price filtering with `'US'` (`USD`) fallback.
 
 ### Environment Configuration
 
@@ -226,7 +228,7 @@ To ensure plans never render with missing prices when a plan lacks custom region
 | :--------------------- | :--------------- | :---------- | :---------------------------------------------------------------------------------------- |
 | `IPINFO_TOKEN`         | string           | `undefined` | IPinfo Lite API token. If omitted, lookups log a warning and fallback to default country. |
 | `IPINFO_TIMEOUT_MS`    | number           | `1500`      | Abort timeout in milliseconds for IPinfo HTTP calls.                                      |
-| `DEFAULT_COUNTRY_CODE` | string (2 chars) | `'IN'`      | System-wide fallback country code when geolocation fails.                                 |
+| `DEFAULT_COUNTRY_CODE` | string (2 chars) | `'US'`      | System-wide fallback country code (`US` / `USD`) when geolocation or routing is absent.   |
 
 ### Local Testing & Mocking with Postman
 

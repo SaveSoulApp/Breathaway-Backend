@@ -4,7 +4,7 @@ sidebar_position: 6
 
 # 📡 Decoupled Domain Events Architecture
 
-The BreathAway backend utilizes an **event-driven, decoupled domain architecture** powered by `@nestjs/event-emitter`. Under this design, feature domain services (`Auth`, `Likes`, `MatchResolver`, `Credits`, `Devices`, `Identities`, `Legal`, `Maintenance`, `Users`) emit strongly typed domain events rather than directly invoking downstream side-effect processors such as `NotificationsService`.
+The BreathAway backend utilizes an **event-driven, decoupled domain architecture** powered by `@nestjs/event-emitter`. Under this design, feature domain services (`Auth`, `Likes`, `MatchResolver`, `Credits`, `Payments`, `Devices`, `Identities`, `Legal`, `Maintenance`, `Users`) emit strongly typed domain events rather than directly invoking downstream side-effect processors such as `NotificationsService`.
 
 ---
 
@@ -55,6 +55,7 @@ flowchart TD
         LIKES["LikesService"]
         MATCH["MatchResolverService"]
         CREDITS["CreditsService"]
+        PAY["PaymentsService & PaymentLifecycleService"]
         MAINT["MaintenanceService"]
         IDENT["IdentitiesService"]
         EMAIL["EmailVerificationService"]
@@ -89,6 +90,7 @@ flowchart TD
     LIKES -->|LIKE_SENT / WITHDRAWN| BUS
     MATCH -->|MATCH_CREATED_EVENT| BUS
     CREDITS -->|CREDITS_PURCHASED / USED / EXPIRING| BUS
+    PAY -->|PAYMENT_COMPLETED / REFUNDED / DISPUTED / RESOLVED| BUS
     MAINT -->|LIKES_EXPIRED_EVENT| BUS
     IDENT -->|IDENTITY_ADDED / REMOVED| BUS
     EMAIL -->|EMAIL_VERIFICATION_REQUESTED_EVENT| BUS
@@ -128,6 +130,10 @@ All domain events are strongly typed classes accompanied by exported string cons
 | **Credits**               | `CREDITS_PURCHASED_EVENT` (`'credits.purchased'`)                                | `CreditsPurchasedEvent`           | A user purchases or receives a credit bundle                                                                                                         |
 | **Credits**               | `CREDITS_USED_EVENT` (`'credits.used'`)                                          | `CreditsUsedEvent`                | Credits are debited from the user's ledger                                                                                                           |
 | **Credits**               | `CREDIT_BUNDLE_EXPIRING_EVENT` (`'credits.bundle-expiring'`)                     | `CreditBundleExpiringEvent`       | Cron identifies credit bundles nearing expiry (7d / 2d)                                                                                              |
+| **Payments**              | `PAYMENT_COMPLETED_EVENT` (`'payment.completed'`)                                | `PaymentCompletedEvent`           | Web payment order is confirmed and credits are granted (Email & Push receipt)                                                                        |
+| **Payments**              | `PAYMENT_REFUNDED_EVENT` (`'payment.refunded'`)                                  | `PaymentRefundedEvent`            | Post-commit after an inbound refund is recorded and eligible credits clawed back (Email & Push receipt)                                              |
+| **Payments**              | `PAYMENT_DISPUTED_EVENT` (`'payment.disputed'`)                                  | `PaymentDisputedEvent`            | Post-commit on inquiry or chargeback open/escalation (ops alert log; hold Email & neutral counterpart Push only on formal chargebacks)               |
+| **Payments**              | `PAYMENT_DISPUTE_RESOLVED_EVENT` (`'payment.dispute.resolved'`)                  | `PaymentDisputeResolvedEvent`     | Post-commit when a dispute resolves to `WON` or `LOST` (Email resolution notice)                                                                     |
 | **Maintenance**           | `LIKES_EXPIRED_EVENT` (`'likes.expired'`)                                        | `LikesExpiredEvent`               | Nightly cron voids pending likes older than 90 days                                                                                                  |
 | **Users**                 | `DSAR_EXPORT_COMPLETED_EVENT` (`'dsar.export.completed'`)                        | `DsarExportCompletedEvent`        | Personal data archive is assembled, encrypted, and uploaded to GCS (Email & Push sent)                                                               |
 | **Legal**                 | `LEGAL_POLICY_UPDATED_EVENT` (`'legal.policy.updated'`)                          | `LegalPolicyUpdatedEvent`         | Admin publishes a legal document revision with `requiresReacceptance: true`                                                                          |

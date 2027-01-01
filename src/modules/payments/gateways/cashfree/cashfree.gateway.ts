@@ -6,6 +6,10 @@ import { Cashfree, CFEnvironment } from 'cashfree-pg';
 import { DateUtil } from '@common/utils/date.utils';
 import { isProductionEnvironment } from '@common/utils/env.utils';
 import { GatewayOrderCreationException } from '@modules/payments/application/exceptions';
+import {
+  internalAmountToMajorDecimal,
+  isCurrencySupportedByGateway,
+} from '@modules/payments/utils/currency-units.utils';
 
 import {
   GatewayCreateOrderParams,
@@ -71,7 +75,19 @@ export class CashfreeGateway implements PaymentGatewayAdapter {
   async createOrder(
     params: GatewayCreateOrderParams,
   ): Promise<GatewayOrderResult> {
-    const decimalAmount = Number((params.amount / 100).toFixed(2));
+    if (
+      !isCurrencySupportedByGateway(PaymentGateway.CASHFREE, params.currency)
+    ) {
+      throw new GatewayOrderCreationException(
+        'CASHFREE',
+        `Unsupported currency "${params.currency}" for Cashfree orders`,
+      );
+    }
+
+    const decimalAmount = internalAmountToMajorDecimal(
+      params.amount,
+      params.currency,
+    );
     const customerId = (params.userId ?? params.receipt).slice(0, 50);
 
     const orderRequest = {

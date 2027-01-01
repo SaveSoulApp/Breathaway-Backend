@@ -7,8 +7,10 @@ import { ConfigService } from '@nestjs/config';
 import { SwaggerModule } from '@nestjs/swagger';
 import redoc from 'redoc-express';
 
+import { AdminModule } from '@modules/admin/admin.module';
 import { EmailIdentitiesModule } from '@modules/identities/email/email-identities.module';
 import { SocialIdentitiesModule } from '@modules/social-identities/social-identities.module';
+import { UserReportsModule } from '@modules/user-reports/user-reports.module';
 import { UsersModule } from '@modules/users/users.module';
 
 import * as basicAuthModule from '../swagger-basic-auth.config';
@@ -107,12 +109,16 @@ describe('setupSwagger', () => {
         '/api/v1/payments/orders': { post: {} },
         '/api/v1/admin/payments/routes': { get: {} },
         '/api/v1/users/me/export': { post: {}, get: {} },
+        '/api/v1/user-reports': { post: {}, get: {} },
+        '/api/v1/admin/user-reports': { get: {} },
         '/api/v1/social-identities/verify/instagram': { post: {} },
         '/api/v1/internal/jobs/expire-bundles': { post: {} },
       },
       tags: [
         { name: 'Payments' },
         { name: 'Admin - Payments' },
+        { name: 'Admin - User Reports' },
+        { name: 'User Reports' },
         { name: 'Users' },
       ],
     };
@@ -121,12 +127,14 @@ describe('setupSwagger', () => {
       paths: {
         '/api/v1/payments/orders': { post: {} },
         '/api/v1/admin/payments/routes': { get: {} },
+        '/api/v1/admin/user-reports': { get: {} },
         '/api/v1/social-identities/verify/instagram': { post: {} },
       },
       tags: [
         { name: 'Payments' },
         { name: 'Admin - Payments' },
         { name: 'Admin - Social Identities' },
+        { name: 'Admin - User Reports' },
       ],
     };
 
@@ -144,18 +152,24 @@ describe('setupSwagger', () => {
       .calls[0];
     const adminCall = (SwaggerModule.createDocument as jest.Mock).mock.calls[1];
     expect(publicCall[2].include).toContain(UsersModule);
+    expect(publicCall[2].include).toContain(UserReportsModule);
     expect(publicCall[2].include).toContain(EmailIdentitiesModule);
     expect(publicCall[2].include).not.toContain(SocialIdentitiesModule);
+    expect(publicCall[2].include).not.toContain(AdminModule);
+    expect(adminCall[2].include).toContain(AdminModule);
     expect(adminCall[2].include).toContain(SocialIdentitiesModule);
     expect(adminCall[2].include).not.toContain(UsersModule);
+    expect(adminCall[2].include).not.toContain(UserReportsModule);
     expect(adminCall[2].include).not.toContain(EmailIdentitiesModule);
 
     // Assert public doc is sanitized
     expect(publicMockDoc.paths['/api/v1/payments/orders']).toBeDefined();
     expect(publicMockDoc.paths['/api/v1/users/me/export']).toBeDefined();
+    expect(publicMockDoc.paths['/api/v1/user-reports']).toBeDefined();
     expect(
       publicMockDoc.paths['/api/v1/admin/payments/routes'],
     ).toBeUndefined();
+    expect(publicMockDoc.paths['/api/v1/admin/user-reports']).toBeUndefined();
     expect(
       publicMockDoc.paths['/api/v1/social-identities/verify/instagram'],
     ).toBeUndefined();
@@ -164,18 +178,21 @@ describe('setupSwagger', () => {
     ).toBeUndefined();
     expect(publicMockDoc.tags).toEqual([
       { name: 'Payments' },
+      { name: 'User Reports' },
       { name: 'Users' },
     ]);
 
     // Assert admin doc is sanitized
     expect(adminMockDoc.paths['/api/v1/payments/orders']).toBeUndefined();
     expect(adminMockDoc.paths['/api/v1/admin/payments/routes']).toBeDefined();
+    expect(adminMockDoc.paths['/api/v1/admin/user-reports']).toBeDefined();
     expect(
       adminMockDoc.paths['/api/v1/social-identities/verify/instagram'],
     ).toBeDefined();
     expect(adminMockDoc.tags).toEqual([
       { name: 'Admin - Payments' },
       { name: 'Admin - Social Identities' },
+      { name: 'Admin - User Reports' },
     ]);
   });
 

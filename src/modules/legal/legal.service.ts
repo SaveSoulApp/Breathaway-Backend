@@ -15,7 +15,7 @@ import {
 import { BaseService } from '@core/base';
 import { LOG_EVENT, LoggerService } from '@core/logger';
 import { PrismaService } from '@infrastructure/database/prisma.service';
-import { AuditActionType } from '@modules/audit/dto';
+import { AuditActionType, AuditActorType } from '@modules/audit/dto';
 
 import { MANDATORY_SIGNUP_DOCUMENTS } from './constants';
 import {
@@ -456,6 +456,7 @@ export class LegalService extends BaseService {
       actionType: AuditActionType.LEGAL_DOCUMENT_PUBLISHED,
       userId: this.cls.get<string | undefined>('adminEmail') ?? 'SYSTEM',
       resourceId: created.id,
+      actorType: AuditActorType.ADMIN,
       metadata: {
         documentType: created.type,
         version: created.version,

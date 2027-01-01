@@ -208,4 +208,91 @@ describe('WebhooksController (e2e)', () => {
       expect(res.text).toBe('EVENT_RECEIVED');
     });
   });
+
+  describe('POST /api/v1/webhooks/payments/razorpay', () => {
+    it('rejects request missing X-Razorpay-Signature (401)', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/webhooks/payments/razorpay')
+        .send({ event: 'payment.captured', payload: {} });
+
+      expect(res.status).toBe(401);
+    });
+
+    it('rejects request with invalid X-Razorpay-Signature (401)', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/webhooks/payments/razorpay')
+        .set('x-razorpay-signature', 'invalid-hex-sig')
+        .send({ event: 'payment.captured', payload: {} });
+
+      expect(res.status).toBe(401);
+    });
+
+    it('accepts valid HMAC-SHA256 signed unrecognized event with 200', async () => {
+      const secret = configService.getOrThrow<string>(
+        'RAZORPAY_WEBHOOK_SECRET',
+      );
+      const payload = {
+        event: 'order.paid',
+        entity: 'event',
+        event_id: `evt_rzp_${Date.now()}`,
+        payload: {},
+      };
+      const signature = createHmac('sha256', secret)
+        .update(Buffer.from(JSON.stringify(payload), 'utf8'))
+        .digest('hex');
+
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/webhooks/payments/razorpay')
+        .set('x-razorpay-signature', signature)
+        .send(payload);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ status: 'ok' });
+    });
+  });
+
+  describe('POST /api/v1/webhooks/payments/cashfree', () => {
+    it('rejects request missing Cashfree signature headers (401)', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/webhooks/payments/cashfree')
+        .send({ type: 'PAYMENT_SUCCESS_WEBHOOK', data: {} });
+
+      expect(res.status).toBe(401);
+    });
+
+    it('rejects request with expired timestamp (401)', async () => {
+      const secret = configService.getOrThrow<string>('CASHFREE_SECRET_KEY');
+      const expiredTs = String(Math.floor(Date.now() / 1000) - 600);
+      const payload = { type: 'PAYMENT_SUCCESS_WEBHOOK', data: {} };
+      const sig = createHmac('sha256', secret)
+        .update(`${expiredTs}${JSON.stringify(payload)}`)
+        .digest('base64');
+
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/webhooks/payments/cashfree')
+        .set('x-webhook-timestamp', expiredTs)
+        .set('x-webhook-signature', sig)
+        .send(payload);
+
+      expect(res.status).toBe(401);
+    });
+
+    it('accepts valid HMAC-SHA256 signed unrecognized event with 200', async () => {
+      const secret = configService.getOrThrow<string>('CASHFREE_SECRET_KEY');
+      const nowTs = String(Math.floor(Date.now() / 1000));
+      const payload = { type: 'REFUND_STATUS_WEBHOOK', data: {} };
+      const sig = createHmac('sha256', secret)
+        .update(`${nowTs}${JSON.stringify(payload)}`)
+        .digest('base64');
+
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/webhooks/payments/cashfree')
+        .set('x-webhook-timestamp', nowTs)
+        .set('x-webhook-signature', sig)
+        .send(payload);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ status: 'ok' });
+    });
+  });
 });

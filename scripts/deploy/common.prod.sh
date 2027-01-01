@@ -15,6 +15,7 @@ export DSAR_EXPORT_BUCKET_NAME='breathaway-dsar-exports'
 export CORS_ORIGINS='["https://breathaway.app","https://www.breathaway.app"]'
 export JWT_ISSUER='https://breathaway.app'
 export APP_URL='https://breathaway.app/app'
+export API_URL='https://backend-service-iluznymhka-el.a.run.app'
 
 # Google Cloud OIDC Audience (Internal Services)
 export GCP_OIDC_AUDIENCE='https://backend-service-iluznymhka-el.a.run.app,https://maintenance-service-iluznymhka-el.a.run.app'
@@ -27,6 +28,9 @@ export SWAGGER_ENABLED='false'
 
 # Distributed Redis Rate Limiting
 export IS_THROTTLING_ENABLED_VIA_REDIS='true'
+
+# Cloud Run periodic /health liveness probe (set to 'true' to re-enable)
+export ENABLE_LIVENESS_PROBE='false'
 
 # Cloud Run Scaling Limits (Public Backend Service)
 export BACKEND_MAX_INSTANCES='20'

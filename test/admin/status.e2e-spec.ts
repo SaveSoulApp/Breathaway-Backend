@@ -3,6 +3,7 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 
 import { GcpSecretManagerService } from '@core/gcp-secret-manager/gcp-secret-manager.service';
+import { PrismaService } from '@infrastructure/database/prisma.service';
 import { EmailVerificationProvider } from '@modules/admin/status/enums';
 import { StatusModule } from '@modules/admin/status/status.module';
 import { EmailType } from '@modules/notifications/enums/email-type.enum';
@@ -11,25 +12,34 @@ import { NotificationType } from '@modules/notifications/enums/notification-type
 import {
   buildAdminAuthHeader,
   createAuthTestApp,
+  enrollTestAdminTotp,
+  generateFreshAdminTotpCode,
+  TEST_ADMIN_EMAIL,
 } from '../helpers/app-test.helper';
+import { cleanupTestAdminUsers } from '../helpers/db-cleanup.helper';
 
 describe('Admin Status Controller (e2e)', () => {
   let app: INestApplication;
+  let prisma: PrismaService;
   let mockHttpClient: Awaited<
     ReturnType<typeof createAuthTestApp>
   >['mockHttpClient'];
   let gcpSecretManager: { getSecret: jest.Mock };
   let adminAuthHeader: string;
+  let adminTotpSecret: string;
 
   beforeAll(async () => {
     const context = await createAuthTestApp([StatusModule]);
     app = context.app;
+    prisma = context.prisma;
     mockHttpClient = context.mockHttpClient;
     gcpSecretManager = app.get(GcpSecretManagerService);
     adminAuthHeader = buildAdminAuthHeader();
+    adminTotpSecret = await enrollTestAdminTotp(app);
   });
 
   afterAll(async () => {
+    await cleanupTestAdminUsers(prisma, [TEST_ADMIN_EMAIL]);
     await app.close();
   });
 
@@ -123,6 +133,10 @@ describe('Admin Status Controller (e2e)', () => {
     const badPhoneRes = await request(server)
       .post('/api/v1/admin/status/whatsapp/verify')
       .set('authorization', adminAuthHeader)
+      .set(
+        'x-admin-totp',
+        await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+      )
       .send({
         phoneNumber: 'not-a-phone',
         templateId: NotificationType.WELCOME,
@@ -132,6 +146,10 @@ describe('Admin Status Controller (e2e)', () => {
     const verifyRes = await request(server)
       .post('/api/v1/admin/status/whatsapp/verify')
       .set('authorization', adminAuthHeader)
+      .set(
+        'x-admin-totp',
+        await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+      )
       .send({
         phoneNumber: '+919876543210',
         templateId: NotificationType.WELCOME,
@@ -159,6 +177,10 @@ describe('Admin Status Controller (e2e)', () => {
     const badEmailRes = await request(server)
       .post('/api/v1/admin/status/email/verify')
       .set('authorization', adminAuthHeader)
+      .set(
+        'x-admin-totp',
+        await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+      )
       .send({
         email: 'invalid-email',
         templateId: EmailType.WELCOME,
@@ -168,6 +190,10 @@ describe('Admin Status Controller (e2e)', () => {
     const verifyRes = await request(server)
       .post('/api/v1/admin/status/email/verify')
       .set('authorization', adminAuthHeader)
+      .set(
+        'x-admin-totp',
+        await generateFreshAdminTotpCode(prisma, adminTotpSecret),
+      )
       .send({
         email: 'ops-e2e@breathaway.app',
         templateId: EmailType.WELCOME,

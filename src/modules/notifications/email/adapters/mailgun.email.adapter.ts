@@ -115,6 +115,11 @@ export class MailgunEmailAdapter extends BaseService implements IEmailAdapter {
     form.append('to', payload.to);
     form.append('subject', payload.subject);
     form.append('html', payload.html);
+    if (payload.headers) {
+      for (const [headerName, headerValue] of Object.entries(payload.headers)) {
+        form.append(`h:${headerName}`, headerValue);
+      }
+    }
 
     try {
       const response = await this.httpClient.post<{ id?: string }>(

@@ -30,6 +30,7 @@ fi
 # Application & Logging Defaults
 export APP_NAME="${APP_NAME:-BreathAway}"
 export APP_URL="${APP_URL:-https://breathaway.app/app}"
+export API_URL="${API_URL:-https://backend-service-iluznymhka-el.a.run.app}"
 export DEPLOYMENT_ENV="${DEPLOYMENT_ENV:-gcp}"
 export TRUST_PROXY_HOPS="${TRUST_PROXY_HOPS:-1}"
 export LOG_LEVEL="${LOG_LEVEL:-info}"
@@ -42,7 +43,7 @@ export MIN_APP_VERSION="${MIN_APP_VERSION:-1.0.0}"
 export FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-${PROJECT_ID:-breathaway-development}}"
 
 # JWT & Authentication Defaults
-export JWT_EXPIRES_IN="${JWT_EXPIRES_IN:-15m}"
+export JWT_EXPIRES_IN="${JWT_EXPIRES_IN:-60m}"
 export JWT_REFRESH_EXPIRES_IN="${JWT_REFRESH_EXPIRES_IN:-14d}"
 export JWT_AUDIENCE="${JWT_AUDIENCE:-breathaway-mobile-app}"
 export OTP_TTL="${OTP_TTL:-900}"
@@ -76,6 +77,7 @@ export CREDIT_EXPIRY_DAYS="${CREDIT_EXPIRY_DAYS:-90}"
 export LIKE_EXPIRY_DAYS="${LIKE_EXPIRY_DAYS:-90}"
 
 # Cloud Run Resources (Public Backend Service)
+export ENABLE_LIVENESS_PROBE="${ENABLE_LIVENESS_PROBE:-false}"
 export BACKEND_CPU="${BACKEND_CPU:-${CPU:-2}}"
 export BACKEND_MEMORY="${BACKEND_MEMORY:-${MEMORY:-2Gi}}"
 export BACKEND_MIN_INSTANCES="${BACKEND_MIN_INSTANCES:-${MIN_INSTANCES:-0}}"
@@ -104,5 +106,5 @@ export DB_POOL_IDLE_TIMEOUT_MS="${DB_POOL_IDLE_TIMEOUT_MS:-10000}"
 export DB_POOL_STATEMENT_TIMEOUT_MS="${DB_POOL_STATEMENT_TIMEOUT_MS:-15000}"
 
 # Geographic & Enrichment Defaults
-export DEFAULT_COUNTRY_CODE="${DEFAULT_COUNTRY_CODE:-IN}"
+export DEFAULT_COUNTRY_CODE="${DEFAULT_COUNTRY_CODE:-US}"
 export IPINFO_TIMEOUT_MS="${IPINFO_TIMEOUT_MS:-1500}"

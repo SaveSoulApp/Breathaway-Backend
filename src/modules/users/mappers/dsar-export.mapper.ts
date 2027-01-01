@@ -88,6 +88,7 @@ const PAYMENT_GATEWAY_LABELS: Record<PaymentGateway, string> = {
   [PaymentGateway.CASHFREE]: 'Cashfree',
   [PaymentGateway.EASEBUZZ]: 'Easebuzz',
   [PaymentGateway.DECENTRO]: 'Decentro',
+  [PaymentGateway.STRIPE]: 'Stripe',
 };
 
 const PAYMENT_ORDER_STATUS_LABELS: Record<PaymentOrderStatus, string> = {
@@ -95,12 +96,16 @@ const PAYMENT_ORDER_STATUS_LABELS: Record<PaymentOrderStatus, string> = {
   [PaymentOrderStatus.PAID]: 'Paid',
   [PaymentOrderStatus.FAILED]: 'Failed',
   [PaymentOrderStatus.EXPIRED]: 'Expired',
+  [PaymentOrderStatus.PARTIALLY_REFUNDED]: 'Partially refunded',
   [PaymentOrderStatus.REFUNDED]: 'Refunded',
+  [PaymentOrderStatus.DISPUTED]: 'Disputed',
+  [PaymentOrderStatus.CHARGED_BACK]: 'Charged back',
 };
 
 const TRANSACTION_TYPE_LABELS: Record<TransactionType, string> = {
   [TransactionType.PURCHASE]: 'Purchase',
   [TransactionType.REFUND]: 'Refund',
+  [TransactionType.CHARGEBACK]: 'Chargeback',
 };
 
 const TRANSACTION_STATUS_LABELS: Record<TransactionStatus, string> = {
@@ -108,6 +113,8 @@ const TRANSACTION_STATUS_LABELS: Record<TransactionStatus, string> = {
   [TransactionStatus.COMPLETED]: 'Completed',
   [TransactionStatus.FAILED]: 'Failed',
   [TransactionStatus.REFUNDED]: 'Refunded',
+  [TransactionStatus.DISPUTED]: 'Disputed',
+  [TransactionStatus.CHARGED_BACK]: 'Charged back',
 };
 
 const TRANSACTION_CHANNEL_LABELS: Record<TransactionChannel, string> = {
@@ -129,6 +136,9 @@ const CREDIT_SOURCE_LABELS: Record<CreditSource, string> = {
   [CreditSource.ADMIN]: 'Support adjustment',
   [CreditSource.EXPIRED]: 'Expired',
   [CreditSource.SUBSCRIPTION]: 'Subscription',
+  [CreditSource.REFUND]: 'Refund clawback',
+  [CreditSource.CHARGEBACK]: 'Chargeback clawback',
+  [CreditSource.DISPUTE_REVERSAL]: 'Dispute reversal',
 };
 
 const CONSENT_CHANNEL_LABELS: Record<ConsentChannel, string> = {
@@ -195,6 +205,11 @@ const NOTIFICATION_TYPE_LABELS: Record<NotificationType, string> = {
   [NotificationType.DEVICE_ADDED]: 'Device added',
   [NotificationType.LIKE_WITHDRAWN]: 'Like withdrawn',
   [NotificationType.PAYMENT_COMPLETED]: 'Payment completed',
+  [NotificationType.PAYMENT_REFUNDED]: 'Payment refunded',
+  [NotificationType.PAYMENT_DISPUTED]: 'Payment disputed',
+  [NotificationType.PAYMENT_DISPUTE_RESOLVED]: 'Payment dispute resolved',
+  [NotificationType.ACCOUNT_DISPUTE_HOLD]: 'Account hold notice',
+  [NotificationType.MATCH_ENDED_NEUTRAL]: 'Match update',
   [NotificationType.DSAR_EXPORT_READY]: 'Personal data export ready',
   [NotificationType.LEGAL_POLICY_UPDATE]: 'Legal policy update',
 };

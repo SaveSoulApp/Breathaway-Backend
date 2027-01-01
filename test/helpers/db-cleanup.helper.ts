@@ -49,6 +49,9 @@ export async function cleanupTestUsers(
   await prisma.device.deleteMany({
     where: { userId: { in: userIds } },
   });
+  await prisma.userSession.deleteMany({
+    where: { userId: { in: userIds } },
+  });
   await prisma.notificationPreference.deleteMany({
     where: { userId: { in: userIds } },
   });
@@ -124,4 +127,28 @@ export async function cleanupTestPaymentRoutes(
   await prisma.paymentGatewayRoute.deleteMany({
     where: { id: { in: routeIds } },
   });
+}
+
+/**
+ * Cleans up test-created admin users and their TOTP backup codes.
+ */
+export async function cleanupTestAdminUsers(
+  prisma: PrismaService,
+  emails: string[],
+): Promise<void> {
+  if (emails.length === 0) return;
+  const normalized = emails.map((e) => e.trim().toLowerCase());
+  const admins = await prisma.adminUser.findMany({
+    where: { email: { in: normalized } },
+    select: { id: true },
+  });
+  const ids = admins.map((a) => a.id);
+  if (ids.length > 0) {
+    await prisma.adminTotpBackupCode.deleteMany({
+      where: { adminUserId: { in: ids } },
+    });
+    await prisma.adminUser.deleteMany({
+      where: { id: { in: ids } },
+    });
+  }
 }

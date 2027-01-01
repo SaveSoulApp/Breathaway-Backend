@@ -227,25 +227,30 @@ Rather than creating PostgreSQL native enums (`CREATE TYPE notification_type AS 
 - **The Problem with Native Enums**: Adding or reordering values in PostgreSQL native enums requires executing DDL database migrations (`ALTER TYPE ... ADD VALUE`). In high-traffic production environments, DDL operations risk table locks, cannot run cleanly inside standard transaction blocks, and introduce deployment ordering friction between backend application code and Cloud SQL databases.
 - **The Solution**: String columns paired with strict TypeScript enums, `class-validator` decorators, and OpenAPI Swagger schemas. New notification types and categories can be introduced immediately in application code with zero downtime and zero database migrations.
 
-### 1. `NotificationType` Catalog (15 Types)
+### 1. `NotificationType` Catalog (20 Types)
 
-| Type                    | Default Category | Description                                                                   | Primary Channels |
-| :---------------------- | :--------------- | :---------------------------------------------------------------------------- | :--------------- |
-| `WELCOME`               | `MARKETING`      | Onboarding welcome notification after account creation or email verification. | Email, Push      |
-| `LIKE_SENT`             | `SOCIAL`         | Confirmation to sender that their double-blind like was safely dispatched.    | Email, Push      |
-| `NEW_MATCH`             | `SOCIAL`         | Mutual match confirmation dispatched concurrently to both users.              | Email, Push      |
-| `NEW_MESSAGE`           | `SOCIAL`         | Alert notifying user of a new direct chat message.                            | Push             |
-| `LIKE_WITHDRAWN`        | `SOCIAL`         | Confirmation that sender cancelled a pending like.                            | Email            |
-| `LIKES_EXPIRED`         | `REMINDER`       | Batch alert when pending likes surpass the 90-day retention threshold.        | Email, Push      |
-| `CREDITS_PURCHASED`     | `BILLING`        | Receipt and ledger update confirmation for purchased credit bundles.          | Email, Push      |
-| `CREDITS_USED`          | `BILLING`        | Debit confirmation when credits are consumed for likes or connections.        | Email, Push      |
-| `BUNDLE_EXPIRY_WARNING` | `REMINDER`       | Proactive notice that time-limited credits will expire soon (2 or 7 days).    | Email, Push      |
-| `CREDIT_UPDATE`         | `BILLING`        | Administrative or system credit adjustments.                                  | Email, Push      |
-| `PAYMENT_COMPLETED`     | `BILLING`        | Invoice receipt after subscription renewal or one-time store checkout.        | Email            |
-| `IDENTITY_ADDED`        | `SECURITY`       | Security alert when a new contact method (phone, email, social) is linked.    | Email, Push      |
-| `IDENTITY_REMOVED`      | `SECURITY`       | Security alert when an existing contact method is unlinked or deleted.        | Email, Push      |
-| `DEVICE_ADDED`          | `SECURITY`       | Security alert when a new device registers an active push token.              | Email, Push      |
-| `SYSTEM_ALERT`          | `SYSTEM`         | Administrative broadcast or platform maintenance alert.                       | Email, Push      |
+| Type                       | Default Category | Description                                                                                                  | Primary Channels |
+| :------------------------- | :--------------- | :----------------------------------------------------------------------------------------------------------- | :--------------- |
+| `WELCOME`                  | `MARKETING`      | Onboarding welcome notification after account creation or email verification.                                | Email, Push      |
+| `LIKE_SENT`                | `SOCIAL`         | Confirmation to sender that their double-blind like was safely dispatched.                                   | Email, Push      |
+| `NEW_MATCH`                | `SOCIAL`         | Mutual match confirmation dispatched concurrently to both users.                                             | Email, Push      |
+| `NEW_MESSAGE`              | `SOCIAL`         | Alert notifying user of a new direct chat message.                                                           | Push             |
+| `LIKE_WITHDRAWN`           | `SOCIAL`         | Confirmation that sender cancelled a pending like.                                                           | Email            |
+| `LIKES_EXPIRED`            | `REMINDER`       | Batch alert when pending likes surpass the 90-day retention threshold.                                       | Email, Push      |
+| `CREDITS_PURCHASED`        | `BILLING`        | Receipt and ledger update confirmation for purchased credit bundles.                                         | Email, Push      |
+| `CREDITS_USED`             | `BILLING`        | Debit confirmation when credits are consumed for likes or connections.                                       | Email, Push      |
+| `BUNDLE_EXPIRY_WARNING`    | `REMINDER`       | Proactive notice that time-limited credits will expire soon (2 or 7 days).                                   | Email, Push      |
+| `CREDIT_UPDATE`            | `BILLING`        | Administrative or system credit adjustments.                                                                 | Email, Push      |
+| `PAYMENT_COMPLETED`        | `BILLING`        | Invoice receipt after subscription renewal or one-time store checkout.                                       | Email            |
+| `PAYMENT_REFUNDED`         | `BILLING`        | Receipt confirming full/partial web payment refund and adjusted credits.                                     | Email, Push      |
+| `PAYMENT_DISPUTED`         | `BILLING`        | Internal dispute lifecycle notification type (ops alert emitted via Cloud Logging).                          | — (Ops Log)      |
+| `ACCOUNT_DISPUTE_HOLD`     | `SECURITY`       | Explains temporary `SUSPENDED` hold opened on a formal chargeback (no push; tokens revoked).                 | Email            |
+| `PAYMENT_DISPUTE_RESOLVED` | `BILLING`        | Resolution notice when a dispute closes `WON` (prompting fresh sign-in) or `LOST`.                           | Email            |
+| `MATCH_ENDED_NEUTRAL`      | `SOCIAL`         | Neutral notice to an innocent matched counterpart when a match ends due to a dispute (zero billing details). | Push             |
+| `IDENTITY_ADDED`           | `SECURITY`       | Security alert when a new contact method (phone, email, social) is linked.                                   | Email, Push      |
+| `IDENTITY_REMOVED`         | `SECURITY`       | Security alert when an existing contact method is unlinked or deleted.                                       | Email, Push      |
+| `DEVICE_ADDED`             | `SECURITY`       | Security alert when a new device registers an active push token.                                             | Email, Push      |
+| `SYSTEM_ALERT`             | `SYSTEM`         | Administrative broadcast or platform maintenance alert.                                                      | Email, Push      |
 
 ### 2. `NotificationCategory` Catalog (7 Categories)
 
@@ -400,7 +405,7 @@ Soft-dismisses the notification (`isDismissed: true`), excluding it from future 
 ### 2. Administrative Dispatch Controller (`NotificationsAdminController`)
 
 - **Base Route**: `/api/v1/notifications`
-- **Security**: Class-level `@UseGuards(AdminOidcAuthGuard)`, `@SkipClientIdentity()`, and `@ApiBearerAuth('gcp-oidc')`.
+- **Security**: Class-level `@UseGuards(AdminOidcAuthGuard)`, `@SkipClientIdentity()`, and `@ApiBearerAuth('gcp-oidc')`, plus method-level `@RequireAdminTotp('action')` (`x-admin-totp` header) on `POST /api/v1/notifications/send`.
 - **Target Audience**: Internal administrative tooling, automated workflows, and backend system operators.
 
 #### Endpoint: `POST /api/v1/notifications/send`

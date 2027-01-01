@@ -7,8 +7,10 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  AuthCredentialType,
   CreditSource,
   PaymentGateway,
+  PaymentOrderEventType,
   PaymentOrderStatus,
   Prisma,
   SubscriptionPlanStatus,
@@ -20,6 +22,10 @@ import {
 import { DateUtil } from '@common/utils/date.utils';
 import { isProductionEnvironment } from '@common/utils/env.utils';
 import { serializeError } from '@common/utils/error.utils';
+import {
+  computePromotionalPricing,
+  isRouteEligibleForAmount,
+} from '@common/utils/pricing.utils';
 import { BaseService } from '@core/base';
 import { CRYPTO_AAD } from '@core/crypto/crypto.constants';
 import { IdentityCryptoService } from '@core/identity-crypto/identity-crypto.service';
@@ -30,12 +36,11 @@ import { IpGeolocationService } from '@infrastructure/ip-geolocation';
 import { AuditActionType } from '@modules/audit/dto';
 import { CreditsService } from '@modules/credits/credits.service';
 import { IdentitiesService } from '@modules/identities/identities.service';
-import { TransactionsService } from '@modules/transactions/transactions.service';
-
 import {
   SubscriptionPlanNotFoundException,
   SubscriptionPlanPriceNotFoundException,
 } from '@modules/subscriptions/application/exceptions';
+import { TransactionsService } from '@modules/transactions/transactions.service';
 
 import {
   GatewayNotAvailableException,
@@ -44,36 +49,39 @@ import {
 import {
   CreateOrderRequestDto,
   CreateOrderResponseDto,
+  ListPaymentDisputesQueryDto,
   OrderStatusResponseDto,
+  PaginatedPaymentDisputesResponseDto,
+  PaymentOrderTimelineResponseDto,
+  VerifyOrderRequestDto,
   VerifyOrderResponseDto,
 } from './dto';
-import {
-  PAYMENT_COMPLETED_EVENT,
-  PaymentCompletedEvent,
-} from './events/payment-completed.event';
+import { PAYMENT_COMPLETED_EVENT, PaymentCompletedEvent } from './events';
 import { CashfreeGateway } from './gateways/cashfree/cashfree.gateway';
-import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
 import {
   GatewayOrderStatus,
   PaymentGatewayAdapter,
 } from './gateways/payment-gateway.interface';
-import { VerifyOrderRequestDto } from './dto/request/verify-order.request.dto';
+import { RazorpayGateway } from './gateways/razorpay/razorpay.gateway';
+import { StripeGateway } from './gateways/stripe/stripe.gateway';
+import {
+  PaymentLifecycleService,
+  ProcessDisputeParams,
+  ProcessRefundParams,
+  RecordOrderEventParams,
+} from './payment-lifecycle.service';
+import {
+  internalAmountToMajorDecimal,
+  isCurrencySupportedByGateway,
+} from './utils/currency-units.utils';
 
 /** Grace period and cooldown (in seconds) between gateway self-heal polls. */
 const SELF_HEAL_COOLDOWN_SECONDS = 15;
 
 /**
- * Orchestrates the web payment lifecycle: order creation, status polling,
- * client-side verification, and fulfillment.
- *
- * ## Key Design Rules
- * - Amount is **always** derived from `SubscriptionPlanPrice` — never from the request.
- * - Credits are granted inside a single `prisma.$transaction` alongside the
- *   `PaymentOrder` status update and `Transaction` insert — no partial commits.
- * - `verifyPayment` is idempotent: calling it on an already-PAID order returns
- *   the existing `creditsGranted` without re-granting.
- * - `PAYMENT_COMPLETED_EVENT` is emitted after the transaction commits so that
- *   notification delivery does not block the response.
+ * Orchestrates the web payment checkout, status polling, client-side
+ * verification, and order fulfillment, delegating post-capture refund/dispute
+ * lifecycle workflows to `PaymentLifecycleService`.
  */
 @Injectable()
 export class PaymentsService extends BaseService {
@@ -93,11 +101,14 @@ export class PaymentsService extends BaseService {
     private readonly identityCryptoService: IdentityCryptoService,
     private readonly razorpayGateway: RazorpayGateway,
     private readonly cashfreeGateway: CashfreeGateway,
+    private readonly stripeGateway: StripeGateway,
+    private readonly paymentLifecycleService: PaymentLifecycleService,
   ) {
     super(logger);
     this.gatewayMap = new Map<string, PaymentGatewayAdapter>([
       [razorpayGateway.provider, razorpayGateway],
       [cashfreeGateway.provider, cashfreeGateway],
+      [stripeGateway.provider, stripeGateway],
     ]);
     this.isProduction = isProductionEnvironment(this.configService);
   }
@@ -113,7 +124,11 @@ export class PaymentsService extends BaseService {
    * Country resolution:
    *   1. User's `countryCode` on the `User` row (set at registration from phone).
    *   2. IP-geolocation lookup on `clientIp` as a fallback.
-   *   3. `DEFAULT_COUNTRY_CODE` env var (default: "IN") as the last resort.
+   *   3. `DEFAULT_COUNTRY_CODE` env var (default: "US") as the last resort.
+   *
+   * Regional pricing is used only when both a `SubscriptionPlanPrice` and an eligible
+   * enabled `PaymentGatewayRoute` exist for the resolved country; otherwise checkout
+   * falls back cleanly to `DEFAULT_COUNTRY_CODE` (`US` / `USD`).
    *
    * @param userId    - Authenticated user's ULID.
    * @param dto       - Only contains `planId`; amount is derived server-side.
@@ -130,37 +145,17 @@ export class PaymentsService extends BaseService {
     // 1. Resolve country code for pricing and routing.
     const countryCode = await this.resolveCountryCode(userId, clientIp);
 
-    // 2. Load plan and its price for this country.
-    await this.loadActivePlan(dto.planId);
-    const planPrice = await this.loadPlanPrice(dto.planId, countryCode);
-
-    const now = new Date();
-    const isDiscountActive = Boolean(
-      planPrice.discountedPrice !== null &&
-      planPrice.discountStartsAt !== null &&
-      planPrice.discountEndsAt !== null &&
-      now >= planPrice.discountStartsAt &&
-      now <= planPrice.discountEndsAt,
-    );
-
-    const basePrice = planPrice.originalPrice;
-    const effectivePrice = isDiscountActive
-      ? Number(planPrice.discountedPrice)
-      : Number(basePrice);
-
-    // Convert Decimal price to integer paise (multiply by 100 and round).
-    const amountInSmallestUnit = Math.round(effectivePrice * 100);
-    const originalAmountInSmallestUnit = Math.round(Number(basePrice) * 100);
-    const discountAmountInSmallestUnit = Math.max(
-      0,
-      originalAmountInSmallestUnit - amountInSmallestUnit,
-    );
-
-    // 3. Select gateway via routing table.
-    const gateway = await this.selectGateway(
-      planPrice.countryCode ?? countryCode,
+    // 2. Load active plan and resolve paired price + enabled gateway route.
+    const plan = await this.loadActivePlan(dto.planId);
+    const {
+      planPrice,
+      gateway,
       amountInSmallestUnit,
-    );
+      originalAmountInSmallestUnit,
+      discountAmountInSmallestUnit,
+      effectiveCountryCode,
+    } = await this.resolvePriceAndGateway(dto.planId, countryCode);
+
     const adapter = this.gatewayMap.get(gateway.gateway);
 
     if (!adapter) {
@@ -169,17 +164,17 @@ export class PaymentsService extends BaseService {
         gateway: gateway.gateway,
         step: 'resolve_adapter',
       });
-      throw new GatewayNotAvailableException(countryCode);
+      throw new GatewayNotAvailableException(effectiveCountryCode);
     }
 
-    // 4. Resolve user contact info for prefill (best-effort — never blocks the order).
+    // 3. Resolve user contact info for prefill (best-effort — never blocks the order).
     const userContact = await this.resolveUserContact(userId, dto.contact);
 
-    // 5. Generate a unique receipt reference for the gateway order;
+    // 4. Generate a unique receipt reference for the gateway order;
     //    we insert the PaymentOrder row after the gateway responds with gatewayOrderId.
     const receipt = this.generateReceipt();
 
-    // 6. Call the gateway.
+    // 5. Call the gateway.
     this.logger.debug('Creating gateway order', {
       ...ctx,
       gateway: gateway.gateway,
@@ -194,28 +189,61 @@ export class PaymentsService extends BaseService {
       userId,
       userContact: userContact?.phone,
       userName: userContact?.name,
+      planName: plan.name,
+      planDescription: plan.description ?? undefined,
     });
 
-    // 7. Persist the PaymentOrder.
-    const order = await this.prisma.paymentOrder.create({
-      data: {
+    // 6. Persist the PaymentOrder and atomic ORDER_CREATED timeline event.
+    const phoneCred = await this.prisma.authCredential?.findFirst?.({
+      where: {
         userId,
-        planId: dto.planId,
-        amount: amountInSmallestUnit,
-        originalAmount: originalAmountInSmallestUnit,
-        discountAmount: discountAmountInSmallestUnit,
-        currency: planPrice.currencyCode,
-        countryCode: planPrice.countryCode ?? countryCode,
-        gateway: gateway.gateway,
-        status: PaymentOrderStatus.PENDING,
-        gatewayOrderId: gatewayResult.gatewayOrderId,
-        gatewayCreatedAt: gatewayResult.gatewayCreatedAt,
+        type: AuthCredentialType.PHONE,
+        deletedAt: null,
       },
-      select: { id: true },
+      select: { valueHash: true },
+    });
+    const userPhoneHash = phoneCred?.valueHash ?? null;
+
+    const order = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.paymentOrder.create({
+        data: {
+          userId,
+          userPhoneHash,
+          planId: dto.planId,
+          amount: amountInSmallestUnit,
+          originalAmount: originalAmountInSmallestUnit,
+          discountAmount: discountAmountInSmallestUnit,
+          currency: planPrice.currencyCode,
+          countryCode: effectiveCountryCode,
+          gateway: gateway.gateway,
+          status: PaymentOrderStatus.PENDING,
+          gatewayOrderId: gatewayResult.gatewayOrderId,
+          gatewayCreatedAt: gatewayResult.gatewayCreatedAt,
+        },
+        select: { id: true },
+      });
+
+      await this.paymentLifecycleService.recordOrderEvent(tx, {
+        paymentOrderId: created.id,
+        eventType: PaymentOrderEventType.ORDER_CREATED,
+        previousStatus: null,
+        newStatus: PaymentOrderStatus.PENDING,
+        gatewayEventId: gatewayResult.gatewayOrderId,
+        amount: amountInSmallestUnit,
+        occurredAt: gatewayResult.gatewayCreatedAt ?? DateUtil.now(),
+        metadata: {
+          gateway: gateway.gateway,
+          planId: dto.planId,
+          currency: planPrice.currencyCode,
+          countryCode: effectiveCountryCode,
+        },
+      });
+
+      return created;
     });
 
     this.emitAuditLog({
-      actionType: AuditActionType.PURCHASE_TRIGGERED,
+      actionType: AuditActionType.PAYMENT_ORDER_CREATED,
       userId,
       resourceId: order.id,
       metadata: {
@@ -225,7 +253,7 @@ export class PaymentsService extends BaseService {
         originalAmount: originalAmountInSmallestUnit,
         discountAmount: discountAmountInSmallestUnit,
         currency: planPrice.currencyCode,
-        countryCode,
+        countryCode: effectiveCountryCode,
       },
     });
 
@@ -305,7 +333,7 @@ export class PaymentsService extends BaseService {
    */
   private async selfHealPendingOrder(order: {
     id: string;
-    userId: string;
+    userId: string | null;
     planId: string;
     amount: number;
     currency: string;
@@ -352,13 +380,17 @@ export class PaymentsService extends BaseService {
     }
 
     try {
-      const gatewayStatus = await adapter.fetchOrderStatus(
-        order.gatewayOrderId,
-      );
+      const summary = adapter.fetchOrderSummary
+        ? await adapter.fetchOrderSummary(order.gatewayOrderId)
+        : {
+            status: await adapter.fetchOrderStatus(order.gatewayOrderId),
+            capturedPaymentId: null,
+          };
 
-      if (gatewayStatus === GatewayOrderStatus.CAPTURED) {
+      if (summary.status === GatewayOrderStatus.CAPTURED) {
         const capturedPaymentId =
-          (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ||
+          summary.capturedPaymentId ??
+          (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ??
           order.gatewayOrderId;
 
         const creditsGranted = await this.fulfil({
@@ -381,18 +413,45 @@ export class PaymentsService extends BaseService {
       }
 
       if (
-        gatewayStatus === GatewayOrderStatus.FAILED ||
-        gatewayStatus === GatewayOrderStatus.CANCELLED
+        summary.status === GatewayOrderStatus.FAILED ||
+        summary.status === GatewayOrderStatus.CANCELLED
       ) {
-        await this.prisma.paymentOrder.updateMany({
-          where: { id: order.id, status: PaymentOrderStatus.PENDING },
-          data: { status: PaymentOrderStatus.FAILED },
+        await this.prisma.$transaction(async (tx) => {
+          const updated = await tx.paymentOrder.updateMany({
+            where: { id: order.id, status: PaymentOrderStatus.PENDING },
+            data: { status: PaymentOrderStatus.FAILED },
+          });
+          if (!updated || updated.count > 0) {
+            await this.paymentLifecycleService.recordOrderEvent(tx, {
+              paymentOrderId: order.id,
+              eventType: PaymentOrderEventType.PAYMENT_FAILED,
+              previousStatus: PaymentOrderStatus.PENDING,
+              newStatus: PaymentOrderStatus.FAILED,
+              gatewayEventId: order.gatewayOrderId,
+              amount: order.amount,
+              metadata: { source: 'self_heal', gatewayStatus: summary.status },
+            });
+          }
         });
+        if (order.userId) {
+          this.emitAuditLog({
+            actionType: AuditActionType.PAYMENT_FAILED,
+            userId: order.userId,
+            resourceId: order.id,
+            metadata: {
+              gateway: order.gateway,
+              gatewayOrderId: order.gatewayOrderId,
+              amount: order.amount,
+              source: 'self_heal',
+              gatewayStatus: summary.status,
+            },
+          });
+        }
         this.logger.log('Self-heal: order marked FAILED from gateway status', {
           userId: order.userId,
           orderId: order.id,
           gateway: order.gateway,
-          gatewayStatus,
+          gatewayStatus: summary.status,
           step: 'self_heal_order_failed',
         });
         return { status: PaymentOrderStatus.FAILED, creditsGranted: null };
@@ -477,14 +536,23 @@ export class PaymentsService extends BaseService {
       throw new GatewayNotAvailableException(order.countryCode);
     }
 
-    if (order.gateway === PaymentGateway.CASHFREE) {
-      const orderStatus = await adapter.fetchOrderStatus(order.gatewayOrderId);
-      if (orderStatus !== GatewayOrderStatus.CAPTURED) {
-        this.logger.warn('Verify payment: Cashfree order not captured', {
+    if (
+      order.gateway === PaymentGateway.CASHFREE ||
+      order.gateway === PaymentGateway.STRIPE
+    ) {
+      const summary = adapter.fetchOrderSummary
+        ? await adapter.fetchOrderSummary(order.gatewayOrderId)
+        : {
+            status: await adapter.fetchOrderStatus(order.gatewayOrderId),
+            capturedPaymentId: null,
+          };
+
+      if (summary.status !== GatewayOrderStatus.CAPTURED) {
+        this.logger.warn('Verify payment: gateway order not captured', {
           ...ctx,
           gateway: order.gateway,
-          orderStatus,
-          step: 'verify_cashfree_status',
+          orderStatus: summary.status,
+          step: 'verify_gateway_status',
         });
         throw new UnauthorizedException(
           'Payment has not been completed or verified',
@@ -492,7 +560,8 @@ export class PaymentsService extends BaseService {
       }
 
       const capturedPaymentId =
-        (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ||
+        summary.capturedPaymentId ??
+        (await adapter.fetchCapturedPaymentId?.(order.gatewayOrderId)) ??
         order.gatewayOrderId;
 
       const creditsGranted = await this.fulfil({
@@ -500,7 +569,7 @@ export class PaymentsService extends BaseService {
         gatewayPaymentId: capturedPaymentId,
         gatewayOrderId: order.gatewayOrderId,
         ctx,
-        rawPayload: { gateway: 'CASHFREE', method: 'client_verify_poll' },
+        rawPayload: { gateway: order.gateway, method: 'client_verify_poll' },
       });
 
       return { status: PaymentOrderStatus.PAID, creditsGranted };
@@ -569,7 +638,7 @@ export class PaymentsService extends BaseService {
   async fulfil(params: {
     order: {
       id: string;
-      userId: string;
+      userId: string | null;
       planId: string;
       plan: { id: string; creditsGranted: number };
       amount: number;
@@ -601,7 +670,7 @@ export class PaymentsService extends BaseService {
         // Record the Transaction (unique constraint guards against double-grant).
         const transaction = await this.transactionsService.record(
           {
-            userId: order.userId,
+            userId: order.userId ?? undefined,
             gateway: order.gateway,
             gatewayTransactionId: gatewayPaymentId,
             gatewayEventId: gatewayOrderId,
@@ -610,7 +679,7 @@ export class PaymentsService extends BaseService {
             channel: TransactionChannel.WEB,
             productId: order.planId,
             creditsGranted: order.plan.creditsGranted,
-            amount: order.amount / 100,
+            amount: internalAmountToMajorDecimal(order.amount, order.currency),
             currency: order.currency,
             countryCode: order.countryCode,
             occurredAt: DateUtil.now().toISOString(),
@@ -626,15 +695,29 @@ export class PaymentsService extends BaseService {
         });
 
         // Grant credits — PURCHASE credits are permanent (no expiryDays).
-        await this.creditsService.grantCredits(
-          {
-            userId: order.userId,
-            amount: order.plan.creditsGranted,
-            source: CreditSource.PURCHASE,
-            referenceId: transaction.id,
-          },
-          tx,
-        );
+        if (order.userId) {
+          await this.creditsService.grantCredits(
+            {
+              userId: order.userId,
+              amount: order.plan.creditsGranted,
+              source: CreditSource.PURCHASE,
+              referenceId: transaction.id,
+            },
+            tx,
+          );
+        }
+
+        await this.paymentLifecycleService.recordOrderEvent(tx, {
+          paymentOrderId: order.id,
+          eventType: PaymentOrderEventType.PAYMENT_CAPTURED,
+          previousStatus: PaymentOrderStatus.PENDING,
+          newStatus: PaymentOrderStatus.PAID,
+          transactionId: transaction.id,
+          gatewayEventId: gatewayPaymentId,
+          amount: order.amount,
+          creditsDelta: order.plan.creditsGranted,
+          metadata: { gateway: order.gateway, gatewayOrderId },
+        });
 
         creditsGranted = order.plan.creditsGranted;
       });
@@ -679,16 +762,18 @@ export class PaymentsService extends BaseService {
     }
 
     // Emit domain event AFTER the DB transaction commits.
-    this.eventEmitter.emit(
-      PAYMENT_COMPLETED_EVENT,
-      new PaymentCompletedEvent(
-        order.userId,
-        order.id,
-        creditsGranted!,
-        order.amount,
-        order.currency,
-      ),
-    );
+    if (order.userId) {
+      this.eventEmitter.emit(
+        PAYMENT_COMPLETED_EVENT,
+        new PaymentCompletedEvent(
+          order.userId,
+          order.id,
+          creditsGranted!,
+          order.amount,
+          order.currency,
+        ),
+      );
+    }
 
     this.logger.event(LOG_EVENT.SUBSCRIPTION_PURCHASE_COMPLETED, {
       ...ctx,
@@ -699,6 +784,56 @@ export class PaymentsService extends BaseService {
     });
 
     return creditsGranted!;
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────
+  // Refunds, Chargebacks & Timeline Delegation
+  // ────────────────────────────────────────────────────────────────────────────
+
+  async processRefund(params: ProcessRefundParams): Promise<void> {
+    return this.paymentLifecycleService.processRefund(params);
+  }
+
+  async processDispute(params: ProcessDisputeParams): Promise<void> {
+    return this.paymentLifecycleService.processDispute(params);
+  }
+
+  async getOrderTimeline(
+    orderId: string,
+  ): Promise<PaymentOrderTimelineResponseDto> {
+    return this.paymentLifecycleService.getOrderTimeline(orderId);
+  }
+
+  async listDisputes(
+    query: ListPaymentDisputesQueryDto,
+  ): Promise<PaginatedPaymentDisputesResponseDto> {
+    return this.paymentLifecycleService.listDisputes(query);
+  }
+
+  async recordOrderEvent(
+    client: Prisma.TransactionClient | PrismaService,
+    params: RecordOrderEventParams,
+  ): Promise<void> {
+    return this.paymentLifecycleService.recordOrderEvent(client, params);
+  }
+
+  async resolveDisputeByAdmin(params: {
+    disputeId: string;
+    outcome: 'WON' | 'LOST';
+    reason: string;
+    gatewayNote?: string;
+    restoreAccountHold?: boolean;
+    adminActorId: string;
+  }) {
+    return this.paymentLifecycleService.resolveDisputeByAdmin(params);
+  }
+
+  async liftDisputeHoldByAdmin(params: {
+    disputeId: string;
+    reason: string;
+    adminActorId: string;
+  }) {
+    return this.paymentLifecycleService.liftDisputeHoldByAdmin(params);
   }
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -726,13 +861,18 @@ export class PaymentsService extends BaseService {
       }
     }
 
-    return this.configService.get<string>('DEFAULT_COUNTRY_CODE', 'IN');
+    return this.configService.get<string>('DEFAULT_COUNTRY_CODE', 'US');
   }
 
   private async loadActivePlan(planId: string) {
     const plan = await this.prisma.subscriptionPlan.findFirst({
       where: { id: planId, status: SubscriptionPlanStatus.ACTIVE },
-      select: { id: true, creditsGranted: true },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        creditsGranted: true,
+      },
     });
 
     if (!plan) {
@@ -747,48 +887,92 @@ export class PaymentsService extends BaseService {
   }
 
   /**
-   * Loads localized pricing for `planId` matching `countryCode`, falling back to
-   * `DEFAULT_COUNTRY_CODE` (`IN`) if no regional entry exists.
-   *
-   * @param planId - ULID of the subscription/credit plan.
-   * @param countryCode - Caller ISO 3166-1 alpha-2 country code.
-   * @returns Latest regional `SubscriptionPlanPrice` projection for checkout calculation.
-   * @throws {SubscriptionPlanPriceNotFoundException} When neither target nor default country pricing exists.
+   * Resolves a paired regional `SubscriptionPlanPrice` and highest-priority enabled
+   * `PaymentGatewayRoute`. Local pricing is used only when both an explicit plan price
+   * and an amount-eligible enabled gateway route exist for `candidateCountryCode`;
+   * otherwise checkout falls back to `DEFAULT_COUNTRY_CODE` (`US`).
    */
-  private async loadPlanPrice(planId: string, countryCode: string) {
-    const normalizedCountryCode = countryCode.toUpperCase();
+  private async resolvePriceAndGateway(
+    planId: string,
+    candidateCountryCode: string,
+  ) {
+    const normalizedCountryCode = candidateCountryCode.toUpperCase();
     const defaultCountryCode = (
-      this.configService.get<string>('DEFAULT_COUNTRY_CODE') ?? 'IN'
+      this.configService.get<string>('DEFAULT_COUNTRY_CODE') ?? 'US'
     ).toUpperCase();
 
     const targetCodes =
       normalizedCountryCode === defaultCountryCode
-        ? [normalizedCountryCode]
+        ? [defaultCountryCode]
         : [normalizedCountryCode, defaultCountryCode];
 
-    const prices = await this.prisma.subscriptionPlanPrice.findMany({
-      where: {
-        planId,
-        countryCode: { in: targetCodes },
-      },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        originalPrice: true,
-        discountedPrice: true,
-        discountStartsAt: true,
-        discountEndsAt: true,
-        currencyCode: true,
-        countryCode: true,
-      },
-    });
+    const [prices, routes] = await Promise.all([
+      this.prisma.subscriptionPlanPrice.findMany({
+        where: {
+          planId,
+          countryCode: { in: targetCodes },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          originalPrice: true,
+          discountedPrice: true,
+          discountStartsAt: true,
+          discountEndsAt: true,
+          currencyCode: true,
+          countryCode: true,
+        },
+      }),
+      this.prisma.paymentGatewayRoute.findMany({
+        where: {
+          countryCode: { in: targetCodes },
+          enabled: true,
+        },
+        orderBy: { priority: 'asc' },
+        select: {
+          gateway: true,
+          priority: true,
+          countryCode: true,
+          minAmount: true,
+          maxAmount: true,
+        },
+      }),
+    ]);
 
-    const price =
-      prices.find(
+    const now = new Date();
+
+    if (normalizedCountryCode !== defaultCountryCode) {
+      const candidatePrice = prices.find(
         (p) => p.countryCode.toUpperCase() === normalizedCountryCode,
-      ) ??
-      prices.find((p) => p.countryCode.toUpperCase() === defaultCountryCode);
+      );
 
-    if (!price) {
+      if (candidatePrice) {
+        const candidateAmounts = computePromotionalPricing(candidatePrice, now);
+        const candidateRoute = routes.find(
+          (r) =>
+            r.countryCode.toUpperCase() === normalizedCountryCode &&
+            isCurrencySupportedByGateway(
+              r.gateway,
+              candidatePrice.currencyCode,
+            ) &&
+            isRouteEligibleForAmount(r, candidateAmounts.amountInSmallestUnit),
+        );
+
+        if (candidateRoute) {
+          return {
+            planPrice: candidatePrice,
+            gateway: candidateRoute,
+            ...candidateAmounts,
+            effectiveCountryCode: candidatePrice.countryCode.toUpperCase(),
+          };
+        }
+      }
+    }
+
+    const defaultPrice = prices.find(
+      (p) => p.countryCode.toUpperCase() === defaultCountryCode,
+    );
+
+    if (!defaultPrice) {
       this.logger.warn('Create order: no price for country', {
         planId,
         countryCode: normalizedCountryCode,
@@ -798,61 +982,30 @@ export class PaymentsService extends BaseService {
       throw new SubscriptionPlanPriceNotFoundException();
     }
 
-    return price;
-  }
+    const defaultAmounts = computePromotionalPricing(defaultPrice, now);
+    const defaultRoute = routes.find(
+      (r) =>
+        r.countryCode.toUpperCase() === defaultCountryCode &&
+        isCurrencySupportedByGateway(r.gateway, defaultPrice.currencyCode) &&
+        isRouteEligibleForAmount(r, defaultAmounts.amountInSmallestUnit),
+    );
 
-  /**
-   * Selects the highest-priority enabled `PaymentGatewayRoute` matching `countryCode` and
-   * amount thresholds, falling back to `DEFAULT_COUNTRY_CODE` (`IN`) routes when unconfigured.
-   *
-   * @param countryCode - Resolved buyer ISO 3166-1 alpha-2 country code.
-   * @param amount - Payable amount used to match route `minAmount` / `maxAmount` bounds.
-   * @returns Selected gateway route configuration.
-   * @throws {GatewayNotAvailableException} When no eligible enabled route exists.
-   */
-  private async selectGateway(countryCode: string, amount: number) {
-    const normalizedCountryCode = countryCode.toUpperCase();
-    const defaultCountryCode = (
-      this.configService.get<string>('DEFAULT_COUNTRY_CODE') ?? 'IN'
-    ).toUpperCase();
-
-    const targetCodes =
-      normalizedCountryCode === defaultCountryCode
-        ? [normalizedCountryCode]
-        : [normalizedCountryCode, defaultCountryCode];
-
-    const routes = await this.prisma.paymentGatewayRoute.findMany({
-      where: {
-        countryCode: { in: targetCodes },
-        enabled: true,
-        OR: [{ minAmount: null }, { minAmount: { lte: amount } }],
-        AND: [
-          {
-            OR: [{ maxAmount: null }, { maxAmount: { gte: amount } }],
-          },
-        ],
-      },
-      orderBy: { priority: 'asc' },
-      select: { gateway: true, priority: true, countryCode: true },
-    });
-
-    const route =
-      routes.find(
-        (r) => r.countryCode.toUpperCase() === normalizedCountryCode,
-      ) ??
-      routes.find((r) => r.countryCode.toUpperCase() === defaultCountryCode);
-
-    if (!route) {
+    if (!defaultRoute) {
       this.logger.warn('No gateway route available', {
         countryCode: normalizedCountryCode,
         defaultCountryCode,
-        amount,
+        amount: defaultAmounts.amountInSmallestUnit,
         step: 'select_gateway',
       });
-      throw new GatewayNotAvailableException(normalizedCountryCode);
+      throw new GatewayNotAvailableException(defaultCountryCode);
     }
 
-    return route;
+    return {
+      planPrice: defaultPrice,
+      gateway: defaultRoute,
+      ...defaultAmounts,
+      effectiveCountryCode: defaultPrice.countryCode.toUpperCase(),
+    };
   }
 
   private async resolveUserContact(

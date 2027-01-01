@@ -18,7 +18,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
-import { CurrentAdminEmail } from '@common/decorators';
+import { CurrentAdminEmail, RequireAdminTotp } from '@common/decorators';
 import { SkipClientIdentity } from '@common/decorators/skip-client-identity.decorator';
 import { SerializeExpose } from '@common/interceptors';
 import { BaseController } from '@core/base';
@@ -66,6 +66,7 @@ export class SubscriptionsAdminController extends BaseController {
    * @returns The newly created subscription plan.
    */
   @Post('plans')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Create a new subscription plan' })
   @ApiResponse({
@@ -105,6 +106,7 @@ export class SubscriptionsAdminController extends BaseController {
    * @returns The updated subscription plan.
    */
   @Patch('plans/:id')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Update an existing subscription plan' })
   @ApiResponse({
@@ -128,6 +130,7 @@ export class SubscriptionsAdminController extends BaseController {
    * @returns The newly created price entry.
    */
   @Post('plans/:planId/prices')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Add a price entry to a subscription plan' })
   @ApiResponse({
@@ -153,6 +156,7 @@ export class SubscriptionsAdminController extends BaseController {
    * @returns The updated price entry with resolved effective pricing.
    */
   @Patch('plans/:planId/prices/:priceId')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Update a price entry, base price hike, or promotional discount',
@@ -183,6 +187,7 @@ export class SubscriptionsAdminController extends BaseController {
    * @param priceId - UUID of the price entry to remove.
    */
   @Delete('plans/:planId/prices/:priceId')
+  @RequireAdminTotp('action')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Remove a price entry from a subscription plan' })
   @ApiResponse({ status: HttpStatus.NO_CONTENT })

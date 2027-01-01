@@ -68,6 +68,20 @@ export function flushPostCommit(client: object | undefined): number {
 }
 
 /**
+ * Acquires an exclusive PostgreSQL row lock (`SELECT ... FOR UPDATE`) on a
+ * `PaymentOrder` inside an active Prisma transaction, safely skipping when
+ * running against lightweight mock transaction clients that omit `$queryRaw`.
+ */
+export async function lockPaymentOrderForUpdate(
+  tx: Prisma.TransactionClient,
+  orderId: string,
+): Promise<void> {
+  if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+    await tx.$queryRaw`SELECT id FROM "PaymentOrder" WHERE id = ${orderId} FOR UPDATE`;
+  }
+}
+
+/**
  * Executes a Prisma interactive transaction and flushes any post-commit side effects
  * (domain events, Pub/Sub publishes, audit logs) strictly after PostgreSQL commits.
  *

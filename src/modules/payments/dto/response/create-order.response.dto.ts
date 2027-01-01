@@ -50,6 +50,14 @@ export class PaymentActionDto {
   @Expose()
   paymentSessionId?: string;
 
+  @ApiPropertyOptional({
+    description:
+      '[sdk only] Stripe Checkout Session client secret required by Stripe Embedded Checkout.',
+    example: 'cs_test_a1b2c3_secret_d4e5f6...',
+  })
+  @Expose()
+  clientSecret?: string;
+
   // ── redirect fields ─────────────────────────────────────────────────────────
 
   @ApiPropertyOptional({

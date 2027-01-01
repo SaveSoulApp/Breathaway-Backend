@@ -9,7 +9,7 @@ BreathAway APIs are secured using four distinct authentication layers depending 
 1. **Client Identity Verification**: Ensures requests originate from a supported, authentic version of the mobile app.
 2. **User Session Authentication**: Authenticates and identifies the logged-in user via JWT tokens.
 3. **Internal GCP Service Authentication (OIDC)**: Authenticates automated service-to-service calls from GCP infrastructure (Cloud Scheduler and Pub/Sub) using Google-signed OpenID Connect ID tokens.
-4. **Administrative & Developer Authentication (Google OIDC + GCP IAM)**: Authenticates engineers and administrators invoking privileged routes using personal Google accounts verified against live GCP project IAM policies.
+4. **Administrative & Developer Authentication (Google OIDC + GCP IAM + `@RequireAdminTotp` Step-Up)**: Authenticates engineers and administrators invoking privileged routes using personal Google accounts verified against live GCP project IAM policies, with tiered per-user TOTP and step-up session verification for sensitive PII reads and destructive mutations.
 
 ---
 
@@ -87,7 +87,7 @@ Authorization: Bearer <your_jwt_access_token>
 To balance low latency (stateless authentication) with high security (instant revocability), BreathAway enforces an RFC 6749 and RFC 6819 compliant dual-token architecture:
 
 1. **Access Token (Short-Lived)**:
-   - **Lifespan**: Configured via `JWT_EXPIRES_IN` (Default: `15m`).
+   - **Lifespan**: Configured via `JWT_EXPIRES_IN` (Default: `60m`).
    - **Storage**: In-memory (RAM / secure mobile keystore).
    - **Verification**: Verified via `JwtStrategy` through a dual-layer architecture: cryptographic signature validation coupled with a sub-millisecond in-memory Redis Set lookup (`user:active:<userId>`). Only un-cached or cold tokens fall back to PostgreSQL, reducing warm authorization latency to ~1.16 ms.
    - **Audience**: Verified against `JWT_AUDIENCE` (e.g. `breathaway-api`).
@@ -186,7 +186,7 @@ By invalidating the entire `familyId` lineage, the backend neutralizes the attac
 
 ### ⚡ Race Condition Defense: 10-Second Grace Window & Atomic CAS
 
-In distributed client environments — such as serverless SSR proxy instances, multiple browser tabs, mobile cold starts, `bfcache` restores, and network retries — when a short-lived access token expires after 15 minutes, multiple asynchronous HTTP requests (e.g. fetching user profile, unread notification counts, and discovery cards) may fail with `401 Unauthorized` at the exact same millisecond.
+In distributed client environments — such as serverless SSR proxy instances, multiple browser tabs, mobile cold starts, `bfcache` restores, and network retries — when a short-lived access token expires after 60 minutes, multiple asynchronous HTTP requests (e.g. fetching user profile, unread notification counts, and discovery cards) may fail with `401 Unauthorized` at the exact same millisecond.
 
 If multiple parallel `/refresh` requests land on separate serverless instances carrying the same refresh token, strict zero-tolerance one-time-use RTR would falsely flag the second request as a replay attack and terminate the user's entire session lineage.
 
@@ -341,7 +341,7 @@ When a client breaches any of the configured throttler thresholds, the NestJS `T
 
 ### 🧹 Session Retention & Storage Lifecycle
 
-Because access tokens expire in 15 minutes, an active user generates approximately 4 `UserSession` records per active hour (~96 records/day). Over months across thousands of users, the table accumulates millions of rows, degrading B-tree index performance on `jti` and `userId`.
+Because access tokens expire in 60 minutes, an active user generates approximately 1 `UserSession` record per active hour (~24 records/day). Over months across thousands of users, the table accumulates large volumes of rows, degrading B-tree index performance on `jti` and `userId`.
 
 BreathAway executes an automated, chunked retention cleanup job:
 
@@ -465,11 +465,11 @@ sequenceDiagram
 
 ---
 
-## 🛠️ 4. Administrative & Developer Authentication (Google OIDC + GCP IAM)
+## 🛠️ 4. Administrative & Developer Authentication (Google OIDC + GCP IAM + Step-Up TOTP)
 
-Administrative APIs (`/api/v1/admin/*` including developer bypass `/api/v1/admin/dev-login`, `/api/v1/notifications/*`, `/api/v1/reports/*`, `/api/v1/payments/routes/*`, `/api/v1/social-identities/*`, `/api/v1/transactions/*`, `/api/v1/instagram/*`) are secured by `AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`).
+Administrative APIs (`/api/v1/admin/*`, `/api/v1/notifications/*`, `/api/v1/reports/*`, `/api/v1/payments/routes/*`, `/api/v1/social-identities/*`, `/api/v1/transactions/*`, `/api/v1/instagram/*`, `/api/v1/legal/admin/*`) are secured by `AdminOidcAuthGuard` (`src/modules/admin/guards/admin-oidc-auth.guard.ts`) paired with `@RequireAdminTotp` (`src/common/decorators/require-admin-totp.decorator.ts`) and `AdminSecurityModule`.
 
-This replaces legacy HTTP Basic Auth and shared static passwords with **Zero-Trust Google OpenID Connect (OIDC)**, delegating identity verification to Google and authorization to Google Cloud IAM.
+This replaces legacy HTTP Basic Auth and shared static passwords with **Zero-Trust Google OpenID Connect (OIDC)**, live **Google Cloud IAM** authorization, and **per-admin RFC 6238 TOTP step-up verification** for high-risk endpoints.
 
 ---
 
@@ -479,7 +479,7 @@ This replaces legacy HTTP Basic Auth and shared static passwords with **Zero-Tru
 | :---------------------------- | :-------------------------------------------------------- | :------------------------------------------------------------------------------------- |
 | **Primary Identity Provider** | Firebase Auth (Phone OTP, Apple, Google Sign-In)          | Google Accounts (`@gmail.com` or `@mycompany.com`)                                     |
 | **Token Type & Issuer**       | BreathAway Custom JWTs (HMAC/RSA issued by Backend)       | Google OIDC ID Token issued by `accounts.google.com`                                   |
-| **Token Lifetime**            | 15 minutes (Access) / 14 days (Refresh Token Family)      | 1 hour (Google standard OIDC lifetime, no refresh flow)                                |
+| **Token Lifetime**            | 60 minutes (Access) / 14 days (Refresh Token Family)      | 1 hour (Google standard OIDC lifetime, no refresh flow)                                |
 | **Client Headers Required**   | `x-api-key`, `x-client-id`, `x-user-agent`, `x-device-id` | `@SkipClientIdentity()` applied (No client app headers required)                       |
 | **Authorization Source**      | PostgreSQL database tables (`User`, `UserRole`, status)   | Live GCP Project IAM Policy (`roles/owner`, `roles/resourcemanager.organizationAdmin`) |
 | **Revocation Mechanism**      | Database session deletion / token blacklist               | Removing developer from GCP Project IAM in Google Cloud Console                        |
@@ -499,7 +499,7 @@ When a request reaches a route protected by `AdminOidcAuthGuard`:
    - Google certificates are automatically cached in-memory, requiring 0ms network latency on subsequent requests.
    - Verifies `iss` is `accounts.google.com` or `https://accounts.google.com`.
    - Verifies `aud` strictly matches configured `GCP_ADMIN_OIDC_AUDIENCE` (comma-separated allowed Web OAuth Client IDs; fails closed if unset, ignores unreplaced `REPLACE_WITH_*` placeholders, and rejects end-user OAuth client IDs such as `GOOGLE_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_ID`, and `FIREBASE_WEB_CLIENT_ID`). Does **not** fall back to `GCP_OIDC_AUDIENCE` or shared `gcloud` CLI client IDs.
-   - Verifies `email_verified: true` and extracts `payload.email`.
+   - Verifies `email_verified: true`, extracts `payload.email`, and requires a non-empty `payload.sub`.
 3. **Dynamic GCP IAM Authorization**:
    - **Step 3A (Distributed Redis Cache)**: Checks `admin:iam:authorized_emails:{projectId}` in Redis. If present, authorizes caller immediately without external network roundtrips.
    - **Step 3B (GCP Cloud Resource Manager Query on Miss)**: When the cache expires, queries the GCP Resource Manager API (`POST https://cloudresourcemanager.googleapis.com/v1/projects/{projectId}:getIamPolicy`) using Application Default Credentials (ADC) locally or Cloud Run service account in cloud environments.
@@ -510,9 +510,15 @@ When a request reaches a route protected by `AdminOidcAuthGuard`:
    - If not found, logs a warning and throws `403 Forbidden: Caller does not have administrative permissions in GCP`.
 4. **Context Propagation & Structured Audit Logging**:
    - Injects `adminEmail`, `adminSub`, and `adminEmailHash` (SHA-256) into Continuation-Local Storage (CLS) via `ClsService`.
-   - Attaches `request.adminUser = { email, sub, emailHash }`.
+   - Attaches `request.adminUser = { email, sub, emailHash, name }`.
    - Emits structured JSON log with `step: 'authenticate'`, `adminEmail`, and request details.
    - Any downstream call to `BaseService.emitAuditLog` automatically enriches audit events (`PubSubEvent.SYSTEM_AUDIT_LOG`) with the admin email for BigQuery ingestion.
+5. **Tiered Step-Up TOTP Enforcement (`@RequireAdminTotp`)**:
+   - `AdminOidcAuthGuard` injects `Reflector` and `AdminTotpService` non-optionally (failing closed if DI is misconfigured).
+   - **Tier 1 (No `@RequireAdminTotp`)**: Calls `AdminTotpService.ensureActiveIfProvisioned(identity)` so disabled `AdminUser` accounts (`isActive: false`) are blocked immediately while keeping analytics/catalog reads (`ReportsController`, `GET` routes, `/admin/security/me`, enrollment) TOTP-free.
+   - **Tier 2 (`@RequireAdminTotp('session')`)**: Accepts either a 15-minute Redis-backed `x-admin-stepup-token` (issued by `POST /api/v1/admin/security/step-up` and bound to `adminSub` + `totpEnrolledAt`) or a fresh `x-admin-totp` code. Applied to `AdminUsersController`, `TransactionsController`, and `GET /api/v1/admin/security/admins`.
+   - **Tier 3 (`@RequireAdminTotp('action')`)**: Requires a fresh single-use 6-digit TOTP (or 8-character backup recovery code) via `x-admin-totp` on every call. Enforced on pricing/promotion mutations, payment route mutations, notification dispatches, live Email/WhatsApp verification sends, credit grants/consumptions, user soft-deletes, legal version publishing, Instagram system token refresh, and admin security mutations.
+   - **RFC 7807 Problem `type` Codes**: Step-up failures return deterministic problem `type` codes (`ADMIN_TOTP_ENROLLMENT_REQUIRED`, `ADMIN_STEPUP_REQUIRED`, `ADMIN_TOTP_REQUIRED`, `ADMIN_TOTP_INVALID`, `ADMIN_TOTP_LOCKED`, `ADMIN_USER_DISABLED`, `ADMIN_SUB_MISMATCH`) so the admin dashboard can prompt enrollment, 15-minute unlock, or per-action confirmation seamlessly.
 
 ---
 
@@ -591,12 +597,13 @@ export TOKEN="<google-oidc-id-token-for-GCP_ADMIN_OIDC_AUDIENCE>"
 ```bash
 curl -X POST "http://localhost:3000/api/v1/notifications/send" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "x-admin-totp: 123456" \
   -H "Content-Type: application/json" \
   -d '{
-    "channel": "EMAIL",
-    "category": "TRANSACTIONAL",
-    "type": "USER_WELCOME",
-    "recipientUserId": "01KY9DY8M1GARMFEHXFJBZ08RM"
+    "channels": ["EMAIL"],
+    "category": "SYSTEM",
+    "type": "WELCOME",
+    "userIds": ["01KY9DY8M1GARMFEHXFJBZ08RM"]
   }'
 ```
 

@@ -28,6 +28,7 @@ import { ProfilesService } from '../profiles.service';
 describe('ProfilesService', () => {
   let service: ProfilesService;
   let prisma: MockPrismaService;
+  let eventEmitter: { emit: jest.Mock };
   let loggerServiceMock: jest.Mocked<LoggerService>;
   let identityCryptoServiceMock: jest.Mocked<IdentityCryptoService>;
   let jwtAuthCacheServiceMock: {
@@ -119,6 +120,7 @@ describe('ProfilesService', () => {
 
     service = module.get<ProfilesService>(ProfilesService);
     prisma = module.get(PrismaService);
+    eventEmitter = module.get(EventEmitter2);
   });
 
   afterEach(() => {
@@ -407,6 +409,17 @@ describe('ProfilesService', () => {
           firstName: 'enc:v1:test-key:iv:tag:wrapped:Jane',
         },
       });
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'audit.log',
+        expect.objectContaining({
+          actionType: 'PROFILE_UPDATED',
+          userId,
+          resourceId: rawPatchedProfile.id,
+          metadata: expect.objectContaining({
+            updatedFields: ['firstName'],
+          }),
+        }),
+      );
       expect(result).toEqual(rawPatchedProfile);
     });
 

@@ -62,7 +62,7 @@ describe('IdentityWorkflows (e2e)', () => {
       }),
     });
 
-    jest.spyOn(notificationsService, 'dispatch').mockResolvedValue();
+    jest.spyOn(notificationsService, 'dispatch').mockResolvedValue(1);
   });
 
   afterAll(async () => {
@@ -130,7 +130,14 @@ describe('IdentityWorkflows (e2e)', () => {
       expect(identity).toBeDefined();
 
       // Wait for async @OnEvent(INSTAGRAM_IDENTITY_LINKED_EVENT) listener
-      await new Promise((resolve) => setImmediate(resolve));
+      for (let i = 0; i < 20; i++) {
+        if (
+          (notificationsService.dispatch as jest.Mock).mock.calls.length > 0
+        ) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
 
       expect(notificationsService.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({

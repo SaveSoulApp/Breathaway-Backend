@@ -76,7 +76,7 @@ export class UserAuthResponseDto {
    */
   @ApiProperty({
     description: 'Access token expiration time in seconds',
-    example: 900,
+    example: 3600,
   })
   @Expose()
   expiresIn?: number;

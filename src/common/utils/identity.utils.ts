@@ -89,3 +89,16 @@ export function applyCountryCode(
 
   return `${countryCode}${rawPhone.trim()}`;
 }
+
+/**
+ * Masks an arbitrary platform or social identifier, keeping at most the first
+ * and last characters visible when length > 4 (matching `IdentityCryptoService`
+ * generic masking).
+ */
+export function maskIdentifierValue(value?: string | null): string {
+  const trimmed = value?.trim();
+  if (!trimmed || trimmed.length <= 4) {
+    return '••••';
+  }
+  return `${trimmed.charAt(0)}••••${trimmed.charAt(trimmed.length - 1)}`;
+}

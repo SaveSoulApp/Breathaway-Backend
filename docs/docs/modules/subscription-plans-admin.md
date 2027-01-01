@@ -135,12 +135,15 @@ When a client queries active plans (`GET /api/v1/subscriptions/plans`), the back
 
 1. **Tier 1 (User Profile `User.countryCode`)**: If the request contains an authenticated JWT Bearer token and the user's database profile contains a verified country code, it is taken as the **first source of truth**.
 2. **Tier 2 (Explicit Query Parameter `?countryCode=XX`)**: If unauthenticated or profile country is empty, explicit query parameters (e.g., from an in-app currency switcher) are respected.
-3. **Tier 3 (Public Client IP via IPinfo Lite)**: For unauthenticated web guests, the public client IP extracted from reverse proxy headers (`X-Forwarded-For`) is geolocated via `IpGeolocationService`.
-4. **Tier 4 (System Default Fallback `'IN'`)**: If geolocation fails, times out, or the IP is loopback/private, the server falls back to `DEFAULT_COUNTRY_CODE` (`'IN'`).
+3. **Tier 3 (Public Client IP via IPinfo Lite)**: For unauthenticated web guests, the public client IP extracted from reverse proxy headers (`X-Forwarded-For`) is geolocated via `IpGeolocationService` (cached in Redis).
+4. **Tier 4 (System Default Fallback `'US'`)**: If geolocation fails, times out, or the IP is loopback/private, the server falls back to `DEFAULT_COUNTRY_CODE` (`'US'`).
 
-### Graceful Fallback (Empty-Screen Prevention)
+### Route-Gated Regional Pricing & Graceful Fallback
 
-If a user visits from a country (e.g., Canada `CA`) that does not yet have a custom regional pricing row, the database query checks both `[resolvedCountryCode, defaultCountryCode]`. If no `CA` price exists, it **gracefully falls back to the default country price row**, ensuring the checkout screen never crashes or renders blank.
+When a user resolves to a non-default country (e.g., `IN` or `SG`), `GET /api/v1/subscriptions/plans` checks whether an enabled `PaymentGatewayRoute` exists for that country:
+
+- If **both** an enabled `PaymentGatewayRoute` and a regional `SubscriptionPlanPrice` exist for the resolved country, the regional price is returned.
+- If **either** the enabled route or the plan's regional price is missing, it **gracefully falls back to the `'US'` (`USD`) price row**, ensuring customers are only shown currencies that can actually be checked out.
 
 ---
 
@@ -559,11 +562,11 @@ All 7 administrative subscription plan endpoints are cataloged in the project Po
 
 #### Authentication & Environment Configuration
 
-| Scope                | Header                                  | Description                                                                                                                   |
-| :------------------- | :-------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------- |
-| **Admin Endpoints**  | `Authorization: Bearer {{DevGcpToken}}` | Generated using Google Cloud SDK: `export DevGcpToken=$(gcloud auth print-identity-token)`. Verified by `AdminOidcAuthGuard`. |
-| **Public Endpoints** | `Authorization: Bearer {{AccessToken}}` | Standard JWT bearer issued by `/api/v1/auth/*` for customer mobile/web sessions.                                              |
-| **Base URL**         | `{{Base_Url}}`                          | Points to local dev (`http://localhost:3000`) or Cloud Run staging/production environment.                                    |
+| Scope                | Header                                                                                 | Description                                                                                                                                                                        |
+| :------------------- | :------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Admin Endpoints**  | `Authorization: Bearer {{DevGcpToken}}`<br/>`x-admin-totp: <6-digit code>` (mutations) | Google OIDC ID token (`GCP_ADMIN_OIDC_AUDIENCE`) verified by `AdminOidcAuthGuard`; write endpoints (`POST`, `PATCH`, `DELETE`) additionally enforce `@RequireAdminTotp('action')`. |
+| **Public Endpoints** | `Authorization: Bearer {{AccessToken}}`                                                | Standard JWT bearer issued by `/api/v1/auth/*` for customer mobile/web sessions.                                                                                                   |
+| **Base URL**         | `{{Base_Url}}`                                                                         | Points to local dev (`http://localhost:3000`) or Cloud Run staging/production environment.                                                                                         |
 
 #### The 7 Administrative Endpoints
 

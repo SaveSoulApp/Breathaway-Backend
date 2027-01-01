@@ -30,6 +30,8 @@ export const DEFAULT_CORS_ALLOWED_HEADERS = [
   'x-request-id',
   'x-timezone',
   'x-cloud-trace-context',
+  'x-admin-totp',
+  'x-admin-stepup-token',
 ];
 
 /**
